@@ -53,6 +53,7 @@ type Service struct {
 	emergency Emergency
 	audit     *audit.Service
 	events    *core.Events
+	onPending func(ctx context.Context, request *Approval)
 
 	mu      sync.Mutex
 	waiting map[uuid.UUID]*waiting
@@ -61,6 +62,10 @@ type Service struct {
 func New(repo Repository, servers Servers, sessions Sessions, emergency Emergency, audit *audit.Service, events *core.Events) *Service {
 	return &Service{repo: repo, servers: servers, sessions: sessions, emergency: emergency, audit: audit, events: events, waiting: map[uuid.UUID]*waiting{}}
 }
+
+// OnPending sets what is told about every new request that a person has to answer. It must
+// not block. Requests during an emergency stop are left out: nobody can approve them.
+func (s *Service) OnPending(f func(ctx context.Context, request *Approval)) { s.onPending = f }
 
 // Approval is a request as the API shows it.
 type Approval struct {

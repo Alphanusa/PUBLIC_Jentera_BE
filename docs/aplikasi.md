@@ -33,14 +33,15 @@ Pengaturan yang butuh konfirmasi memakai cara yang sama lewat `PATCH /v1/setting
 Jentera memakai Web Push standar (RFC 8030, 8291, dan 8292), untuk browser maupun aplikasi. Android memakai UnifiedPush, jadi tidak butuh project Firebase.
 
 1. Ambil `public_key` dari `GET /v1/push`.
-2. Daftarkan langganan di `POST /v1/push/subscriptions`. Langganan terikat ke login yang mendaftarkannya, jadi hilang saat login itu berakhir.
+2. Daftarkan langganan di `POST /v1/push/subscriptions`. Langganan terikat ke login yang mendaftarkannya, jadi hilang saat login itu berakhir. Satu login punya satu langganan.
 
 Isi notifikasi, setelah didekripsi:
 
 ```json
-{ "type": "approval", "id": "0190...", "title": "Izin sudo menunggu", "body": "web-1", "path": "/izin?id=0190...", "expires_at": "2026-12-31T00:10:00Z" }
+{ "type": "approval", "id": "0190...", "title": "Izin sudo diminta", "body": "Ada command yang menunggu persetujuan di web-1", "path": "/izin?id=0190...", "expires_at": "2026-12-31T00:10:00Z" }
 ```
 
 - `type` sama dengan `PushKind`. Percobaan memakai `test`.
 - `id` adalah ID permintaan izin, sesi, atau task. `path` adalah halaman di web: `/izin?id=ID`, `/sesi/ID`, `/tugas/ID`, atau `/akun-ai`. Keduanya, dan `expires_at`, bisa kosong atau tidak ada.
 - Command tidak pernah ikut, karena notifikasi bisa terlihat di layar terkunci. Notifikasi bukan tempat menyetujui.
+- Endpoint harus https dan punya alamat publik. Server push di jaringan lokal hanya diterima saat `APP_ENV=development`.

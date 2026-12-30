@@ -30,6 +30,9 @@ import (
 	emergencyrepo "github.com/alphanusa/public_jentera_be/internal/modules/emergency/repository"
 	"github.com/alphanusa/public_jentera_be/internal/modules/events"
 	filescontroller "github.com/alphanusa/public_jentera_be/internal/modules/files/controller"
+	pushcontroller "github.com/alphanusa/public_jentera_be/internal/modules/push/controller"
+	pushrepo "github.com/alphanusa/public_jentera_be/internal/modules/push/repository"
+	pushservice "github.com/alphanusa/public_jentera_be/internal/modules/push/service"
 	recordingcontroller "github.com/alphanusa/public_jentera_be/internal/modules/recording/controller"
 	recordingrepo "github.com/alphanusa/public_jentera_be/internal/modules/recording/repository"
 	servercontroller "github.com/alphanusa/public_jentera_be/internal/modules/server/controller"
@@ -57,8 +60,11 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	auth := authmw.New(logins)
 	authcontroller.Register(router, logins, auth, deps.Cache, env.PUBLIC_URL, loginMaxTime)
 
-	modules := register(router, deps, setup{name: env.JENTERA_NAME, publicURL: env.PUBLIC_URL, maxSessions: env.SESSION_MAX_PER_SERVER}, auditLog, auth, logins)
-	modules.Logins = logins
+	pushes := pushservice.New(pushrepo.New(deps.DB), deps.Vault, env.PUBLIC_URL, common.IsDevelopment())
+	pushcontroller.Register(router, pushes, auth)
+
+	modules := register(router, deps, setup{name: env.JENTERA_NAME, publicURL: env.PUBLIC_URL, maxSessions: env.SESSION_MAX_PER_SERVER, notify: pushes.Send}, auditLog, auth, logins)
+	modules.Logins, modules.Push = logins, pushes
 	servercontroller.RegisterInstall(app, modules.Servers)
 	servercontroller.RegisterAgent(deps.Lifetime, router, modules.Servers, deps.Cache)
 	logins.OnPermissionsLost(func(ctx context.Context, user core.Ref, remaining permission.Set) {
@@ -75,6 +81,7 @@ type setup struct {
 	name        string
 	publicURL   string // empty: servers cannot reach this Jentera
 	maxSessions int
+	notify      func(ctx context.Context, n pushservice.Notification)
 }
 
 // register builds the modules that work the same with and without logins.
@@ -88,6 +95,14 @@ func register(router fiber.Router, deps Deps, setup setup, auditLog *audit.Servi
 	stop := emergency.New(emergencyrepo.New(deps.DB), auditLog, hub)
 	approvals := approval.New(approvalRepo, servers, terminals, stop, auditLog, hub)
 	stop.OnStop(approvals)
+	approvals.OnPending(func(ctx context.Context, request *approval.Approval) {
+		body := "Ada command yang menunggu persetujuan di " + request.Server.Name
+		if request.Session != nil {
+			body += ", sesi " + request.Session.Name
+		}
+		setup.notify(ctx, pushservice.Notification{Permission: permission.SudoApprove, Kind: pushservice.KindApproval, ID: request.ID,
+			Title: "Izin sudo diminta", Body: body, Path: "/izin?id=" + request.ID.String(), ExpiresAt: &request.ExpiresAt})
+	})
 
 	servers.OnSudo(approvals.Serve)
 	servers.OnDeleted(terminals.ServerDeleted)

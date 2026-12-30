@@ -13,6 +13,7 @@ import (
 	authcontroller "github.com/alphanusa/public_jentera_be/internal/modules/auth/controller"
 	authmw "github.com/alphanusa/public_jentera_be/internal/modules/auth/middleware"
 	authservice "github.com/alphanusa/public_jentera_be/internal/modules/auth/service"
+	pushservice "github.com/alphanusa/public_jentera_be/internal/modules/push/service"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -53,7 +54,7 @@ func RouterLocal(app *fiber.App, deps Deps, local Local) *Modules {
 	router.Get("/auth/logins", auth.Login(), func(c fiber.Ctx) error {
 		return c.JSON(types.Response{Message: "Perangkat yang sedang masuk", Data: []any{}})
 	})
-	modules := register(router, deps, setup{name: local.Name, maxSessions: local.MaxSessions}, audit.New(auditrepo.New(deps.DB)), auth, user)
+	modules := register(router, deps, setup{name: local.Name, maxSessions: local.MaxSessions, notify: func(context.Context, pushservice.Notification) {}}, audit.New(auditrepo.New(deps.DB)), auth, user)
 	modules.Servers.InstallWith(local.Install)
 	return modules
 }

@@ -7,11 +7,13 @@ API Jentera, ditulis dengan Go, [Fiber](https://gofiber.io/) v3, dan PostgreSQL.
 - **Terminal live** lewat SSH: shell biasa milik user `jentera`, boleh beberapa sekaligus, dan tetap berjalan saat browser ditutup.
 - **PC Windows** yang menghubungi Jentera sendiri lewat aplikasi desktop, tanpa port terbuka.
 - **File** di server lewat SFTP: lihat, cari, ubah, unggah sampai 10 GiB, dan unduh.
+- **Rekaman terminal**, terenkripsi, bawaan disimpan 7 hari. Yang direkam hanya output, bukan ketikan.
+- **Notifikasi** ke HP dan browser saat ada izin sudo yang menunggu.
 - **Stop darurat** untuk semua AI dan semua izin sudo.
 - **Izin sudo**: setiap command root menunggu persetujuan, dan persetujuan ditandatangani untuk command itu saja.
 - **Audit** untuk semua tindakan di atas.
 
-MCP, leader dan worker, task, pemakaian AI, dan notifikasi menyusul.
+MCP, leader dan worker, task, dan pemakaian AI menyusul.
 
 ## Mencoba tanpa Logto dan tanpa server
 

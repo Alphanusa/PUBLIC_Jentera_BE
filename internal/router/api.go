@@ -17,6 +17,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/internal/common"
 	"github.com/alphanusa/public_jentera_be/internal/common/types"
 	authservice "github.com/alphanusa/public_jentera_be/internal/modules/auth/service"
+	pushservice "github.com/alphanusa/public_jentera_be/internal/modules/push/service"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/log"
@@ -43,10 +44,11 @@ type Modules struct {
 	Approvals  *approval.Service
 	Emergency  *emergency.Service
 	Recordings *recording.Service
+	Push       *pushservice.Service
 }
 
-// Start starts the work that goes on until lifetime ends, except that of the logins and
-// the cleanup of the audit log.
+// Start starts the work that goes on until lifetime ends, except that of the logins, the
+// notifications, and the cleanup of the audit log.
 func (m *Modules) Start(lifetime context.Context) error {
 	// Before anything that could hand out a permit.
 	if err := m.Emergency.Start(lifetime); err != nil {
