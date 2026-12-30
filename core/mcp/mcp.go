@@ -209,12 +209,12 @@ func forModel(name string, err error) error {
 		}
 		return errors.New(text)
 	case errors.Is(err, core.ErrNotFound):
-		return errors.New("Not found (not_found)")
+		return errors.New("not found (not_found)")
 	case errors.Is(err, context.DeadlineExceeded):
-		return errors.New("Took too long. It may still have happened: check before trying again (timeout)")
+		return errors.New("took too long, and it may still have happened: check before trying again (timeout)")
 	}
 	slog.Error("An MCP tool failed", "tool", name, "error", err)
-	return errors.New("Jentera failed at this. Tell the user (internal_error)")
+	return errors.New("internal error of Jentera: tell the user (internal_error)")
 }
 
 func bad(format string, args ...any) error {
