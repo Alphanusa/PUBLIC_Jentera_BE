@@ -172,6 +172,9 @@ func main() {
 		log.Fatal(err)
 	}
 	modules.Approvals.Start(lifetime)
+	if err := modules.Recordings.Start(lifetime); err != nil {
+		log.Fatal(err)
+	}
 	// The terminals first: they wait for their servers to connect.
 	if err := modules.Terminals.Start(lifetime); err != nil {
 		log.Fatal(err)

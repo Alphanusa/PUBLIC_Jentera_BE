@@ -13,6 +13,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/emergency"
 	"github.com/alphanusa/public_jentera_be/core/files"
 	"github.com/alphanusa/public_jentera_be/core/permission"
+	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 	"github.com/alphanusa/public_jentera_be/internal/common"
@@ -29,8 +30,11 @@ import (
 	emergencyrepo "github.com/alphanusa/public_jentera_be/internal/modules/emergency/repository"
 	"github.com/alphanusa/public_jentera_be/internal/modules/events"
 	filescontroller "github.com/alphanusa/public_jentera_be/internal/modules/files/controller"
+	recordingcontroller "github.com/alphanusa/public_jentera_be/internal/modules/recording/controller"
+	recordingrepo "github.com/alphanusa/public_jentera_be/internal/modules/recording/repository"
 	servercontroller "github.com/alphanusa/public_jentera_be/internal/modules/server/controller"
 	serverrepo "github.com/alphanusa/public_jentera_be/internal/modules/server/repository"
+	settingscontroller "github.com/alphanusa/public_jentera_be/internal/modules/settings/controller"
 	terminalcontroller "github.com/alphanusa/public_jentera_be/internal/modules/terminal/controller"
 	terminalrepo "github.com/alphanusa/public_jentera_be/internal/modules/terminal/repository"
 )
@@ -57,7 +61,8 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 
 	servers := server.New(serverrepo.New(deps.DB), deps.Vault, auditLog, hub, deps.Agent, env.JENTERA_NAME, env.PUBLIC_URL)
 	terminalRepo := terminalrepo.New(deps.DB)
-	terminals := terminal.New(terminalRepo, servers, auditLog, hub, env.SESSION_MAX_PER_SERVER)
+	recordings := recording.New(recordingrepo.New(deps.DB), deps.Vault, auditLog)
+	terminals := terminal.New(terminalRepo, servers, auditLog, hub, recordings, env.SESSION_MAX_PER_SERVER)
 	approvalRepo := approvalrepo.New(deps.DB)
 	stop := emergency.New(emergencyrepo.New(deps.DB), auditLog, hub)
 	approvals := approval.New(approvalRepo, servers, terminals, stop, auditLog, hub)
@@ -79,9 +84,11 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	filescontroller.Register(router, files.New(servers, auditLog), auth)
 	terminalcontroller.Register(deps.Lifetime, router, terminals, terminalRepo, auth)
 	approvalcontroller.Register(router, approvals, approvalRepo, auth, logins)
+	recordingcontroller.Register(router, recordings, terminals, auth)
+	settingscontroller.Register(router, approvals, recordings, auth, logins)
 	emergencycontroller.Register(router, stop, auth)
 	auditcontroller.Register(router, auditRepo, auth)
 	events.Register(deps.Lifetime, router, hub, auth)
 
-	return &Modules{Audit: auditLog, Logins: logins, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop}
+	return &Modules{Audit: auditLog, Logins: logins, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop, Recordings: recordings}
 }

@@ -1251,7 +1251,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [recordings]
       operationId: getRecording
       summary: Rekaman terminal
@@ -1269,7 +1268,6 @@ paths:
             application/x-asciicast: { schema: { type: string } }
         "404": { $ref: "#/components/responses/Error" }
     delete:
-      x-planned: true
       tags: [recordings]
       operationId: deleteRecording
       summary: Hapus rekaman

@@ -5,6 +5,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
+	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 
@@ -35,12 +36,13 @@ type Deps struct {
 
 // Modules are the services whose background work cmd/api starts.
 type Modules struct {
-	Audit     *audit.Service
-	Logins    *authservice.Service
-	Servers   *server.Service
-	Terminals *terminal.Service
-	Approvals *approval.Service
-	Emergency *emergency.Service
+	Audit      *audit.Service
+	Logins     *authservice.Service
+	Servers    *server.Service
+	Terminals  *terminal.Service
+	Approvals  *approval.Service
+	Emergency  *emergency.Service
+	Recordings *recording.Service
 }
 
 func Init(app *fiber.App, deps Deps) *Modules {

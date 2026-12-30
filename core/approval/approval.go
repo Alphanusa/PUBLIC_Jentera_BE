@@ -272,14 +272,9 @@ func (s *Service) RevokeRule(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-// Settings are shared by everyone.
-type Settings struct {
-	SudoConfirmation string `json:"sudo_confirmation"`
-}
-
-func (s *Service) Settings(ctx context.Context) (Settings, error) {
-	level, err := s.repo.SudoConfirmation(ctx)
-	return Settings{level}, err
+// SudoConfirmation is the setting that everyone shares.
+func (s *Service) SudoConfirmation(ctx context.Context) (string, error) {
+	return s.repo.SudoConfirmation(ctx)
 }
 
 // SetSudoConfirmation changes the setting if it is still from.
