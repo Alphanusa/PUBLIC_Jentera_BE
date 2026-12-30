@@ -14,6 +14,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/permission"
+	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
 )
 
@@ -44,6 +45,7 @@ type Service struct {
 	servers      Servers
 	audit        *audit.Service
 	events       *core.Events
+	recordings   *recording.Service
 	maxPerServer int
 	ctx          context.Context
 
@@ -53,13 +55,15 @@ type Service struct {
 
 	agents  func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]any, error)
 	halting func(ctx context.Context)
+	ended   func(ctx context.Context, id uuid.UUID)
 }
 
-func New(repo Repository, servers Servers, audit *audit.Service, events *core.Events, maxPerServer int) *Service {
-	return &Service{repo: repo, servers: servers, audit: audit, events: events, maxPerServer: maxPerServer, ctx: context.Background(),
+func New(repo Repository, servers Servers, audit *audit.Service, events *core.Events, recordings *recording.Service, maxPerServer int) *Service {
+	return &Service{repo: repo, servers: servers, audit: audit, events: events, recordings: recordings, maxPerServer: maxPerServer, ctx: context.Background(),
 		terminals: map[uuid.UUID]*Terminal{}, opening: map[uuid.UUID]int{},
 		agents:  func(context.Context, []uuid.UUID) (map[uuid.UUID]any, error) { return nil, nil },
-		halting: func(context.Context) {}}
+		halting: func(context.Context) {},
+		ended:   func(context.Context, uuid.UUID) {}}
 }
 
 // OnAgents sets what tells which AI agent runs in a session. Like OnHalted, it is called
@@ -67,6 +71,9 @@ func New(repo Repository, servers Servers, audit *audit.Service, events *core.Ev
 func (s *Service) OnAgents(f func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]any, error)) {
 	s.agents = f
 }
+
+// OnEnded sets what is told of a session that ended.
+func (s *Service) OnEnded(f func(ctx context.Context, id uuid.UUID)) { s.ended = f }
 
 type control struct {
 	Holder *core.Ref  `json:"holder"`
@@ -93,11 +100,15 @@ type Session struct {
 	Chat             *core.Ref  `json:"chat"`
 	Project          *core.Ref  `json:"project"`
 	Agent            any        `json:"agent"`
+	Recording        bool       `json:"recording"`
 	CreatedBy        core.Ref   `json:"created_by"`
 	CreatedAt        time.Time  `json:"created_at"`
 	LastActivityAt   time.Time  `json:"last_activity_at"`
 	EndedAt          *time.Time `json:"ended_at"`
 }
+
+// Ref names the session.
+func (s *Session) Ref() core.Ref { return core.Ref{ID: s.ID, Name: s.Name} }
 
 func view(row *Record) *Session {
 	origin := OriginManual
@@ -106,7 +117,7 @@ func view(row *Record) *Session {
 	}
 	return &Session{ID: row.ID, Server: core.Ref{ID: row.ServerID, Name: row.ServerName}, Name: row.Name, Purpose: row.Purpose,
 		WorkingDirectory: row.WorkingDirectory, Origin: origin, Status: row.Status, EndedReason: row.EndedReason, Persistent: row.Persistent,
-		Cols: row.Cols, Rows: row.Rows, Control: control{core.RefOf(row.ControlID, row.ControlName), row.ControlKind, row.ControlSince, row.ControlLocal},
+		Cols: row.Cols, Rows: row.Rows, Control: control{core.RefOf(row.ControlID, row.ControlName), row.ControlKind, row.ControlSince, row.ControlLocal}, Recording: row.Recording,
 		Connection: core.RefOf(row.ConnectionID, row.Names.ConnectionLabel), Chat: core.RefOf(row.ChatID, row.Names.ChatLabel), Project: core.RefOf(row.Names.ProjectID, row.Names.ProjectName),
 		CreatedBy: core.Ref{ID: row.CreatedByID, Name: row.CreatedByName}, CreatedAt: row.CreatedAt, LastActivityAt: row.LastActivityAt, EndedAt: row.EndedAt}
 }
@@ -302,7 +313,7 @@ func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 
 	actor, now := core.Actor(ctx), time.Now()
 	row := Record{ID: core.NewID(), ServerID: in.ServerID, Name: in.Name, Purpose: in.Purpose, WorkingDirectory: in.WorkingDirectory,
-		Persistent: place.persistent, Status: StatusRunning, Cols: in.Cols, Rows: in.Rows, LoginID: place.login, BootID: place.boot,
+		Persistent: place.persistent, Recording: s.recordings.Days() > 0, Status: StatusRunning, Cols: in.Cols, Rows: in.Rows, LoginID: place.login, BootID: place.boot,
 		CreatedByID: actor.ID, CreatedByName: actor.Name, CreatedAt: now, LastActivityAt: now, Command: in.Command, Env: in.Env}
 	row.hold(ControlUser, actor)
 	if via := core.ViaFrom(ctx); via.Connection.ID != uuid.Nil {

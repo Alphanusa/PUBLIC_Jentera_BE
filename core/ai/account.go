@@ -87,6 +87,7 @@ func (v Viewer) CanUse(a *AccountRecord) bool {
 
 var (
 	errForbidden = core.NewError(http.StatusForbidden, "forbidden", "Akun ini milik orang lain")
+	errNoLabel   = core.NewError(http.StatusBadRequest, "validation_error", "Label tidak boleh kosong")
 	errBuiltin   = conflict("builtin_account", "Login bawaan mesin tidak diubah oleh Jentera. Ubah langsung di mesinnya")
 	errName      = conflict("name_taken", "Label itu sudah dipakai untuk akun lain dari penyedia yang sama")
 )
@@ -201,11 +202,7 @@ func (s *Service) views(ctx context.Context, viewer *Viewer, rows []AccountRecor
 				v.Active = append(v.Active, ViewRun(&runs[k]))
 			}
 		}
-		for _, u := range usage {
-			if u.AccountID == a.ID {
-				v.Today = NewUsage(u.InputTokens, u.OutputTokens, u.CachedTokens, u.CostUSD, &u.MeasuredAt)
-			}
-		}
+		v.Today = Sum(usage, func(r *RunRecord) bool { return r.AccountID == a.ID })
 		views[n] = v
 	}
 	return views, nil
@@ -285,6 +282,9 @@ func (s *Service) Create(ctx context.Context, v Viewer, in AccountInput) (*Accou
 	}
 	row := &AccountRecord{ID: core.NewID(), Provider: in.Provider, Label: strings.TrimSpace(in.Label), Email: strings.TrimSpace(in.Email), Kind: in.Kind,
 		MaxSessions: max(in.MaxSessions, 1), Models: []Model{}, CreatedAt: time.Now()}
+	if row.Label == "" {
+		return nil, errNoLabel
+	}
 	if in.Kind != KindAPIKey {
 		actor := core.Actor(ctx)
 		row.OwnerID, row.OwnerName = &actor.ID, &actor.Name
@@ -353,7 +353,9 @@ func (s *Service) Update(ctx context.Context, v Viewer, id uuid.UUID, change Acc
 	columns, details := []string{}, map[string]any{}
 	set := func(name string, value any) { columns, details[name] = append(columns, name), value }
 	if change.Label != nil {
-		row.Label = strings.TrimSpace(*change.Label)
+		if row.Label = strings.TrimSpace(*change.Label); row.Label == "" {
+			return nil, errNoLabel
+		}
 		set("label", row.Label)
 	}
 	if change.Email != nil {

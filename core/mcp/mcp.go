@@ -19,6 +19,7 @@ import (
 
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/action"
+	"github.com/alphanusa/public_jentera_be/core/ai"
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/connection"
@@ -50,6 +51,7 @@ type Deps struct {
 	Actions     *action.Service
 	Approvals   *approval.Service
 	Emergency   *emergency.Service
+	AI          *ai.Service
 	AuditLog    AuditLog
 	Name        string // of this Jentera
 	Version     string

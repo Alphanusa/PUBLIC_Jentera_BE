@@ -180,3 +180,17 @@ func (r *Repository) Granted(ctx context.Context, connectionID uuid.UUID, kind s
 		Where("connection_id = ? AND kind = ? AND status = ?", connectionID, kind, connection.StatusApproved).Distinct().Pluck("object_id", &ids).Error
 	return ids, err
 }
+
+// ChatAccounts returns, by AI account, the connections whose chat uses it as the user says.
+func (r *Repository) ChatAccounts(ctx context.Context) (map[uuid.UUID][]core.Ref, error) {
+	var rows []connection.Record
+	if err := r.db.WithContext(ctx).Table("connection.connections").Select("id", "label", "chat_account_id").
+		Where("revoked_at IS NULL AND chat_account_id IS NOT NULL").Order("label").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	accounts := map[uuid.UUID][]core.Ref{}
+	for _, c := range rows {
+		accounts[*c.ChatAccountID] = append(accounts[*c.ChatAccountID], core.Ref{ID: c.ID, Name: c.Label})
+	}
+	return accounts, nil
+}

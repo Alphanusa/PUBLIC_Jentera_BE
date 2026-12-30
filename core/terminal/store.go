@@ -35,6 +35,7 @@ type Record struct {
 	ControlKind      *string // ControlUser or ControlAI
 	ControlSince     *time.Time
 	ControlLocal     bool // a person at the PC holds control
+	Recording        bool // some of its output was recorded
 	CreatedByID      uuid.UUID
 	CreatedByName    string
 	CreatedAt        time.Time

@@ -190,7 +190,13 @@ func (s *Service) receive(ctx context.Context, server core.Ref, username string,
 	if row, err = s.changed(ctx, row.ID); err != nil {
 		return nil, err
 	}
-	return s.applyRule(ctx, row)
+	if row, err = s.applyRule(ctx, row); err != nil {
+		return nil, err
+	}
+	if row.Status == StatusPending && s.onPending != nil && s.emergency.Check() == nil {
+		s.onPending(ctx, View(row))
+	}
+	return row, nil
 }
 
 // applyRule approves the request when a person allowed exactly this command before. A

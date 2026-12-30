@@ -3,6 +3,9 @@
 // go test ./... works without a database; with REQUIRE_TEST_DATABASE=1 (set in
 // CI) they fail instead, so they cannot be skipped by mistake.
 //
+// "sqlite:" instead runs them against a new database of the Local workspace. It has no
+// logins, so only the repositories of the other modules work there.
+//
 // The database is opened and migrated, with the API's embedded migrations, once
 // per test binary. Every test then works in its own transaction, rolled back when
 // the test ends: tests leave nothing behind and do not see each other's rows. A
@@ -22,12 +25,14 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	migrations "github.com/alphanusa/public_jentera_be/db"
+	"github.com/alphanusa/public_jentera_be/internal/sqlite"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -87,6 +92,13 @@ func DB(t testing.TB) *gorm.DB {
 // up after 10 seconds unless the URL sets connect_timeout, and migrating after two
 // minutes.
 func open(dsn string) (*gorm.DB, error) {
+	if dsn == "sqlite:" {
+		dir, err := os.MkdirTemp("", "jentera-test")
+		if err != nil {
+			return nil, err
+		}
+		return sqlite.Open(context.Background(), filepath.Join(dir, "test.db"))
+	}
 	u, err := url.Parse(dsn)
 	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
 		return nil, errors.New("TEST_DATABASE_URL must be a postgres:// URL")

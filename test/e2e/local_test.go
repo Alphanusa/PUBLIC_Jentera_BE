@@ -1,0 +1,157 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/alphanusa/public_jentera_be/local"
+	"github.com/alphanusa/public_jentera_be/test/mock"
+)
+
+// TestLocal does with the Local workspace of the desktop app what the tests above do with
+// a server: same API, other database, no logins.
+func TestLocal(t *testing.T) {
+	dir := t.TempDir()
+	jentera, err := local.Start(local.Options{Dir: dir, Key: "hanya-untuk-uji", Agent: os.DirFS(filepath.Join(os.TempDir(), "jentera-e2e", "agent")),
+		Name: "Laptop Déwi", User: "Dewi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = jentera.Close()
+		}
+	}()
+	app := httptest.NewServer(&httputil.ReverseProxy{Transport: jentera, Rewrite: func(r *httputil.ProxyRequest) { r.Out.URL.Scheme, r.Out.URL.Host = "http", "lokal" }})
+	defer app.Close()
+	me := &browser{t: t, name: "Dewi", local: app.URL, http: &http.Client{Timeout: 40 * time.Second}}
+
+	if who := me.ok("GET", "/v1/auth/me", nil).object(t); who["name"] != "Dewi" || who["local"] != true || len(who["permissions"].([]any)) != 8 {
+		t.Errorf("me = %v", who)
+	}
+	if info := me.ok("GET", "/v1/info", nil).object(t); info["name"] != "Laptop Dwi" {
+		t.Errorf("info = %v", info)
+	}
+	me.refused(409, "confirmation_unsupported", "PATCH", "/v1/settings", object{"sudo_confirmation": "basic"})
+	me.refused(409, "unsupported", "POST", "/v1/servers", object{"name": "pc", "platform": "windows", "public_key": "ssh-ed25519 AAAA"})
+	events, _, err := me.dial("/v1/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = events.Close() }()
+
+	// The command brings the script along, because the server cannot fetch it.
+	body := object{"name": "web-1", "host": "127.0.0.1", "port": 12222, "tags": []string{"toko"}}
+	made := me.ok("POST", "/v1/servers", body).object(t)
+	me.refused(409, "name_taken", "POST", "/v1/servers", body)
+	server := "/v1/servers/" + made["server"].(object)["id"].(string)
+	enrollment := made["enrollment"].(object)
+	command := enrollment["command"].(string)
+	file := regexp.MustCompile(`scp -P 12222 '(` + regexp.QuoteMeta(dir) + `[^']+)' "\$\{a\}@127\.0\.0\.1:jentera-pasang\.sh" && ssh -t -p 12222 "\$\{a\}@127\.0\.0\.1" '`).FindStringSubmatch(command)
+	if enrollment["run_on"] != "computer" || file == nil {
+		t.Fatalf("enrollment = %v", enrollment)
+	}
+	if out, err := mock.Command("docker", "cp", file[1], "jentera-e2e-server:/root/jentera-pasang.sh"); err != nil {
+		t.Fatal(out)
+	}
+	remote := regexp.MustCompile(`'(if .*)'$`).FindStringSubmatch(command)[1]
+	out, err := world.Machine("cd /root; cat >/tmp/perintah <<'E'\n" + remote + "\nE\nset -o pipefail; script -qec 'bash /tmp/perintah' /dev/null < <(sleep 1; echo y; sleep 1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := world.Machine("ls /root/jentera-pasang.sh /tmp/tmp.* 2>/dev/null || true"); left != "" {
+		t.Errorf("the installer left %s", left)
+	}
+	key := me.ok("POST", server+"/host-key/scan", nil).object(t)
+	if !strings.Contains(out, key["fingerprint"].(string)) || !strings.Contains(out, "Laptop Dwi") {
+		t.Errorf("scan = %v, but the installer showed:\n%s", key, out)
+	}
+	connected := me.ok("POST", server+"/connect", object{"fingerprint": key["fingerprint"]}).object(t)
+	if connected["status"] != "connected" || connected["sudo"] != "active" {
+		t.Fatalf("connected server = %v", connected)
+	}
+	if list := me.ok("GET", "/v1/servers", nil).list(t); len(list) != 1 || list[0]["enrollment"] == nil || list[0]["last_connected_at"] == nil || list[0]["tags"].([]any)[0] != "toko" {
+		t.Errorf("servers = %v", list)
+	}
+
+	serverID = made["server"].(object)["id"].(string)
+	id := newSession(me, "lokal", object{"purpose": "uji"})
+	x := me.terminal(id, "")
+	run := func(command string) {
+		t.Helper()
+		x.screen.Reset()
+		x.types("jentera-sudo " + command + "; echo kode-$?-\r")
+	}
+	decide := func(command, decision string, body object) {
+		t.Helper()
+		run(command)
+		if a := me.ok("POST", "/v1/approvals/"+pending(me, command)["id"].(string)+"/"+decision, body).object(t); a["decided_by"].(object)["name"] != "Dewi" {
+			t.Errorf("%s = %v", decision, a)
+		}
+	}
+	decide("id -u", "approve", object{})
+	x.shows("kode-0-")
+	decide("id -G", "deny", nil)
+	x.shows("kode-77-")
+	decide("id -un", "approve", object{"always": true})
+	x.shows("kode-0-")
+	run("id -un")
+	eventually(t, "the permit of the rule", 10*time.Second, func() bool {
+		newest := me.ok("GET", "/v1/approvals?size=1", nil).list(t)[0]
+		return newest["command"] == "id -un" && newest["rule_id"] != nil && newest["status"] == "approved" && newest["delivered_at"] != nil
+	})
+	run("id -g")
+	pending(me, "id -g")
+	if state := me.ok("POST", "/v1/emergency/stop", object{"note": "uji"}).object(t); state["stopped"] != true {
+		t.Errorf("state = %v", state)
+	}
+	x.shows("kode-77-")
+	me.ok("POST", "/v1/emergency/resume", object{})
+	rules := me.ok("GET", "/v1/approval-rules", nil).list(t)
+	if len(rules) != 1 || rules[0]["command"] != "id -un" {
+		t.Fatalf("rules = %v", rules)
+	}
+	me.ok("DELETE", "/v1/approval-rules/"+rules[0]["id"].(string), nil)
+	if list := me.ok("GET", "/v1/approvals?size=2", nil).list(t); len(list) != 2 || list[0]["command"] != "id -g" {
+		t.Errorf("approvals = %v", list)
+	}
+	if list := me.ok("GET", "/v1/sessions?active=true&server_id="+serverID, nil).list(t); len(list) != 1 || list[0]["purpose"] != "uji" {
+		t.Errorf("sessions = %v", list)
+	}
+	if out, err := world.Machine("rm -rf /tmp/uji-lokal; mkdir -m 755 /tmp/uji-lokal; chown jentera: /tmp/uji-lokal"); err != nil {
+		t.Fatal(out)
+	}
+	testFiles(t, me, serverID, "/tmp/uji-lokal")
+	if log := me.ok("GET", "/v1/audit?action=sudo.approve&size=100", nil).list(t); len(log) == 0 {
+		t.Error("the audit log has no approvals")
+	}
+	_ = events.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, _, err := events.ReadMessage(); err != nil {
+		t.Errorf("no events: %v", err)
+	}
+
+	eventually(t, "a recording", 15*time.Second, func() bool {
+		_, raw := me.send("GET", "/v1/sessions/"+id+"/recording", nil, nil)
+		return strings.Contains(string(raw), "kode-77-")
+	})
+	me.refused(409, "server_has_sessions", "DELETE", server, nil)
+	me.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
+	me.ok("DELETE", server, nil)
+	if list := me.ok("GET", "/v1/servers", nil).list(t); len(list) != 0 {
+		t.Errorf("servers after deleting = %v", list)
+	}
+	closed = true
+	if err := jentera.Close(); err != nil {
+		t.Error(err)
+	}
+}

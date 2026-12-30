@@ -35,3 +35,8 @@ start_postgres
 export TEST_DATABASE_URL="postgres://$DB_USER@127.0.0.1:$PGPORT/$DB_NAME?sslmode=disable"
 echo "==> go test ${*:-./...}"
 go test "${@:-./...}"
+
+# The same queries on the database of the Local workspace.
+if [ $# -eq 0 ]; then
+  TEST_DATABASE_URL=sqlite: go test ./internal/modules/audit/repository
+fi

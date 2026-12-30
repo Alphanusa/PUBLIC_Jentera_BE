@@ -13,6 +13,7 @@ import (
 
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
 )
 
@@ -27,8 +28,9 @@ const (
 
 // Terminal is a session in memory: its output, its connection, and its row.
 type Terminal struct {
-	svc    *Service
-	Stream string // names the buffer; offsets of another stream mean nothing
+	svc      *Service
+	recorder *recording.Recorder
+	Stream   string // names the buffer; offsets of another stream mean nothing
 
 	// saving keeps the writes of row in the order of its changes.
 	saving sync.Mutex
@@ -48,7 +50,7 @@ type Terminal struct {
 }
 
 func newTerminal(svc *Service, row Record) *Terminal {
-	return &Terminal{svc: svc, Stream: core.NewID().String(), row: row, changed: make(chan struct{})}
+	return &Terminal{svc: svc, recorder: svc.recordings.Recorder(row.ID, row.Cols, row.Rows), Stream: core.NewID().String(), row: row, changed: make(chan struct{})}
 }
 
 func (t *Terminal) signal() {
@@ -77,6 +79,9 @@ func (t *Terminal) update(ctx context.Context, change func(*Record) error) error
 		return err
 	}
 	row := t.row
+	if before.Cols != row.Cols || before.Rows != row.Rows {
+		t.recorder.Resize(row.Cols, row.Rows)
+	}
 	t.revision++
 	t.signal()
 	t.mu.Unlock()
@@ -147,6 +152,7 @@ func (o output) Write(p []byte) (int, error) {
 	o.t.mu.Lock()
 	o.t.received += uint64(len(p))
 	o.t.mu.Unlock()
+	o.t.recorder.Output(p)
 	return writer(o).Write(p)
 }
 
@@ -161,6 +167,7 @@ func (w writer) Write(p []byte) (int, error) {
 	stale := now.Sub(t.row.LastActivityAt) > activityEvery
 	if stale {
 		t.row.LastActivityAt = now
+		t.row.Recording = t.row.Recording || t.recorder.On()
 	}
 	t.signal()
 	t.mu.Unlock()
@@ -192,6 +199,7 @@ func (t *Terminal) wait() (code int, lost bool) {
 // attaches to tmux again when only the connection was lost. attached says that start
 // already succeeded.
 func (t *Terminal) follow(ctx context.Context, attached bool) {
+	defer t.recorder.Flush()
 	id, m := t.row.ID.String(), machineOf(t.row.ServerPlatform)
 	for {
 		if attached {
@@ -326,6 +334,7 @@ func (t *Terminal) end(ctx context.Context, reason string) {
 	}
 	t.svc.servers.Changed(ctx, t.row.ServerID)
 	t.haltedChanged(ctx)
+	t.svc.ended(ctx, t.row.ID)
 	t.svc.forget(t)
 }
 

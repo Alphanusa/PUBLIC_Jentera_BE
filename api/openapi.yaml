@@ -215,7 +215,7 @@ paths:
       operationId: createServer
       summary: Daftarkan server dan buat link instalasi
       description: |
-        Butuh `server:write`. `409 name_taken` kalau nama sudah dipakai.
+        Butuh `server:write`. `409 name_taken` kalau nama sudah dipakai. Di workspace Lokal, `409 unsupported` untuk `windows`.
 
         PC Windows didaftarkan oleh aplikasi Jentera di PC itu sendiri, dengan login user, nama, deskripsi, dan
         `public_key` yang dibuat di sana. Web tidak bisa mendaftarkannya, karena key-nya hanya ada di PC.
@@ -1262,7 +1262,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [recordings]
       operationId: getRecording
       summary: Rekaman terminal
@@ -1280,7 +1279,6 @@ paths:
             application/x-asciicast: { schema: { type: string } }
         "404": { $ref: "#/components/responses/Error" }
     delete:
-      x-planned: true
       tags: [recordings]
       operationId: deleteRecording
       summary: Hapus rekaman
@@ -1292,7 +1290,6 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
   /v1/push:
     get:
-      x-planned: true
       tags: [push]
       operationId: getPush
       summary: Kunci dan perangkat untuk notifikasi
@@ -1311,13 +1308,12 @@ paths:
                   data: { $ref: "#/components/schemas/Push" }
   /v1/push/subscriptions:
     post:
-      x-planned: true
       tags: [push]
       operationId: subscribePush
       summary: Daftarkan perangkat ini
       description: |
-        Isinya hasil `PushSubscription.toJSON()`. Mendaftarkan `endpoint` yang sama memperbaruinya. Berhenti
-        sendiri saat login perangkat itu berakhir.
+        Isinya hasil `PushSubscription.toJSON()`. Mendaftarkan `endpoint` yang sama memperbaruinya. Satu login
+        punya satu langganan, jadi yang baru menggantikan yang lama. Berhenti sendiri saat login itu berakhir.
       requestBody:
         required: true
         content:
@@ -1339,7 +1335,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     patch:
-      x-planned: true
       tags: [push]
       operationId: updatePush
       summary: Pilih jenis notifikasi
@@ -1364,7 +1359,6 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     delete:
-      x-planned: true
       tags: [push]
       operationId: unsubscribePush
       summary: Hentikan notifikasi di perangkat itu
@@ -1377,7 +1371,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [push]
       operationId: testPush
       summary: Kirim notifikasi percobaan
@@ -2000,7 +1993,6 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
   /v1/ai/accounts:
     get:
-      x-planned: true
       tags: [ai]
       operationId: listAIAccounts
       summary: Akun AI beserta status dan pemakaiannya
@@ -2015,7 +2007,6 @@ paths:
               schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { type: array, items: { $ref: "#/components/schemas/AIAccount" } } } }
         "403": { $ref: "#/components/responses/Error" }
     post:
-      x-planned: true
       tags: [ai]
       operationId: createAIAccount
       summary: Tambah akun
@@ -2045,7 +2036,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [ai]
       operationId: getAIAccount
       summary: Detail akun
@@ -2054,7 +2044,6 @@ paths:
         "200": { $ref: "#/components/responses/AIAccount" }
         "404": { $ref: "#/components/responses/Error" }
     patch:
-      x-planned: true
       tags: [ai]
       operationId: updateAIAccount
       summary: Ubah akun
@@ -2089,7 +2078,6 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
     delete:
-      x-planned: true
       tags: [ai]
       operationId: deleteAIAccount
       summary: Hapus akun dari Jentera
@@ -2105,7 +2093,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [ai]
       operationId: listAIModels
       summary: Model yang tersedia untuk akun ini
@@ -2135,7 +2122,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [ai]
       operationId: checkAIAccount
       summary: Cek status login sekarang
@@ -2147,7 +2133,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [ai]
       operationId: startAILogin
       summary: Mulai login lewat browser
@@ -2181,7 +2166,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [ai]
       operationId: getAILogin
       summary: Keadaan login
@@ -2190,7 +2174,6 @@ paths:
         "200": { $ref: "#/components/responses/AILogin" }
         "404": { $ref: "#/components/responses/Error" }
     delete:
-      x-planned: true
       tags: [ai]
       operationId: cancelAILogin
       summary: Batalkan login
@@ -2202,7 +2185,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [ai]
       operationId: sendAILoginCode
       summary: Kirim kode dari browser (Claude Code)
@@ -2220,7 +2202,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [ai]
       operationId: logoutAIAccount
       summary: Keluarkan akun dari satu server
@@ -2240,7 +2221,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     put:
-      x-planned: true
       tags: [ai]
       operationId: installAIKey
       summary: Pasang atau ganti API key
@@ -2264,7 +2244,6 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     delete:
-      x-planned: true
       tags: [ai]
       operationId: removeAIKey
       summary: Hapus API key dari server
@@ -2282,7 +2261,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [ai]
       operationId: getServerAI
       summary: Akun AI di satu server
@@ -2291,7 +2269,6 @@ paths:
         "200": { $ref: "#/components/responses/ServerAI" }
         "404": { $ref: "#/components/responses/Error" }
     put:
-      x-planned: true
       tags: [ai]
       operationId: updateServerAI
       summary: Pilih akun yang boleh dipakai di server ini, dan urutan prioritasnya
@@ -2317,7 +2294,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [ai]
       operationId: installAICLI
       summary: Pasang atau perbarui Codex atau Claude Code
@@ -2336,7 +2312,6 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
   /v1/ai/runs:
     get:
-      x-planned: true
       tags: [ai]
       operationId: listAIRuns
       summary: Sesi Codex dan Claude Code beserta pemakaiannya
@@ -2361,7 +2336,6 @@ paths:
                   meta: { $ref: "#/components/schemas/PageMeta" }
         "403": { $ref: "#/components/responses/Error" }
     post:
-      x-planned: true
       tags: [ai]
       operationId: startAIRun
       summary: Mulai Codex atau Claude Code sendiri
@@ -2579,7 +2553,7 @@ components:
         message: { type: string }
         data:
           type: object
-          required: [id, name, email, permissions]
+          required: [id, name, email, permissions, local]
           properties:
             id: { type: string, format: uuid }
             name: { type: string }
@@ -2588,6 +2562,11 @@ components:
               type: array
               description: Untuk admin sudah berisi semua permission, jadi cukup dicek satu per satu
               items: { $ref: "#/components/schemas/Permission" }
+            local:
+              type: boolean
+              description: |
+                `true` hanya di workspace Lokal aplikasi desktop. Di sana hanya ada satu user tanpa login, jadi
+                sembunyikan logout, daftar perangkat, dan verifikasi ulang sebelum sudo.
     Environment:
       type: string
       enum: [development, staging, production]
@@ -2622,12 +2601,19 @@ components:
         fingerprint: { type: string, examples: ["SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"] }
     EnrollmentCommand:
       type: object
-      required: [command, expires_at]
+      required: [command, run_on, expires_at]
       properties:
         command:
           type: string
           description: Hanya muncul sekali, tidak bisa diambil lagi
           examples: ["curl -fsSL https://jentera.contoh.id/s/7Kq2mX9d | sudo bash"]
+        run_on:
+          type: string
+          enum: [server, computer]
+          description: |
+            Tempat menempel `command`. `server` di terminal server itu. `computer` di terminal komputer user
+            sendiri (PowerShell di Windows), hanya di workspace Lokal: server tidak bisa menghubungi komputer
+            itu, jadi script-nya dikirim dari sana lewat SSH.
         expires_at: { type: string, format: date-time }
     Platform:
       type: string

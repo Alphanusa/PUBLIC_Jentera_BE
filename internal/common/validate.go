@@ -38,12 +38,13 @@ func NewValidator() *Validator {
 		}
 		return f.Name
 	})
-	// osuser is a username that the install script accepts.
-	osUser := regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
-	if err := v.RegisterValidation("osuser", func(fl validator.FieldLevel) bool {
-		return osUser.MatchString(fl.Field().String())
-	}); err != nil {
-		panic(err)
+	for name, pattern := range map[string]*regexp.Regexp{
+		"osuser":  regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`), // that the install script accepts
+		"aimodel": regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*$`),
+	} {
+		if err := v.RegisterValidation(name, func(fl validator.FieldLevel) bool { return pattern.MatchString(fl.Field().String()) }); err != nil {
+			panic(err)
+		}
 	}
 	return &Validator{validate: v}
 }

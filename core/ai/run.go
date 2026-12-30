@@ -45,6 +45,33 @@ func NewUsage(input, output, cached *int64, cost *float64, at *time.Time) *Usage
 	return u
 }
 
+// Sum adds up what the chosen runs used.
+func Sum(runs []RunRecord, chosen func(*RunRecord) bool) *Usage {
+	var sum RunRecord
+	for i := range runs {
+		r := &runs[i]
+		if !chosen(r) || r.MeasuredAt == nil {
+			continue
+		}
+		for _, n := range []struct{ to, from **int64 }{{&sum.InputTokens, &r.InputTokens}, {&sum.OutputTokens, &r.OutputTokens}, {&sum.CachedTokens, &r.CachedTokens}} {
+			if *n.from != nil {
+				plus(n.to, **n.from)
+			}
+		}
+		if r.CostUSD != nil {
+			cost := *r.CostUSD
+			if sum.CostUSD != nil {
+				cost += *sum.CostUSD
+			}
+			sum.CostUSD = &cost
+		}
+		if sum.MeasuredAt == nil || r.MeasuredAt.After(*sum.MeasuredAt) {
+			sum.MeasuredAt = r.MeasuredAt
+		}
+	}
+	return sum.usage()
+}
+
 // Run is one Codex or Claude Code in a terminal session, as the API shows it.
 type Run struct {
 	ID        uuid.UUID  `json:"id"`

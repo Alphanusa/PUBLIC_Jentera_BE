@@ -60,9 +60,9 @@ func main() {
 	if err := common.ValidateTrustedProxies(common.ENV.TRUSTED_PROXIES); err != nil {
 		log.Fatal(err)
 	}
-	agent, err := server.LoadAgentFiles(common.ENV.AGENT_DIR)
+	agent, err := server.LoadAgentFiles(os.DirFS(common.ENV.AGENT_DIR))
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("AGENT_DIR: %v", err)
 	}
 	vault, err := core.NewVault(common.ENV.SECRET_KEY)
 	if err != nil {
@@ -168,23 +168,10 @@ func main() {
 	}
 	modules.Logins.StartChecks(lifetime)
 	modules.Apps.StartCleanup(lifetime)
-	// Before anything that could hand out a permit.
-	if err := modules.Emergency.Start(lifetime); err != nil {
+	if err := modules.Push.Start(lifetime); err != nil {
 		log.Fatal(err)
 	}
-	modules.Approvals.Start(lifetime)
-	// The terminals first: they wait for their servers to connect.
-	if err := modules.Terminals.Start(lifetime); err != nil {
-		log.Fatal(err)
-	}
-	if err := modules.Actions.Start(lifetime); err != nil {
-		log.Fatal(err)
-	}
-	// Ctrl+C may not have reached every session before Jentera stopped.
-	if modules.Emergency.Check() != nil {
-		_ = modules.Terminals.Halt(lifetime)
-	}
-	if err := modules.Servers.Start(lifetime); err != nil {
+	if err := modules.Start(lifetime); err != nil {
 		log.Fatal(err)
 	}
 

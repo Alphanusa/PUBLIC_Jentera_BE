@@ -3,9 +3,12 @@ package router
 import (
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/action"
+	"github.com/alphanusa/public_jentera_be/core/ai"
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
+	"github.com/alphanusa/public_jentera_be/core/files"
+	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 
@@ -18,6 +21,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/internal/common/types"
 	authservice "github.com/alphanusa/public_jentera_be/internal/modules/auth/service"
 	"github.com/alphanusa/public_jentera_be/internal/modules/oauth"
+	pushservice "github.com/alphanusa/public_jentera_be/internal/modules/push/service"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/log"
@@ -35,16 +39,52 @@ type Deps struct {
 	Agent    *server.AgentFiles
 }
 
-// Modules are the services whose background work cmd/api starts.
+// Modules are the services whose background work cmd/api starts. The Local workspace has
+// no Logins, Push, and Apps.
 type Modules struct {
-	Audit     *audit.Service
-	Logins    *authservice.Service
-	Servers   *server.Service
-	Terminals *terminal.Service
-	Approvals *approval.Service
-	Emergency *emergency.Service
-	Apps      *oauth.Service
-	Actions   *action.Service
+	Audit      *audit.Service
+	Logins     *authservice.Service
+	Servers    *server.Service
+	Terminals  *terminal.Service
+	Approvals  *approval.Service
+	Emergency  *emergency.Service
+	Recordings *recording.Service
+	Actions    *action.Service
+	AI         *ai.Service
+	Push       *pushservice.Service
+	Apps       *oauth.Service
+
+	// Shared with the modules that only a server has.
+	files *files.Service
+	hub   *core.Events
+}
+
+// Start starts the work that goes on until lifetime ends, except that of the logins, the
+// notifications, and the cleanup of the audit log.
+func (m *Modules) Start(lifetime context.Context) error {
+	// Before anything that could hand out a permit.
+	if err := m.Emergency.Start(lifetime); err != nil {
+		return err
+	}
+	m.Approvals.Start(lifetime)
+	if err := m.Recordings.Start(lifetime); err != nil {
+		return err
+	}
+	// The terminals first: they wait for their servers to connect.
+	if err := m.Terminals.Start(lifetime); err != nil {
+		return err
+	}
+	if err := m.Actions.Start(lifetime); err != nil {
+		return err
+	}
+	// Ctrl+C may not have reached every session before Jentera stopped.
+	if m.Emergency.Check() != nil {
+		_ = m.Terminals.Halt(lifetime)
+	}
+	if err := m.AI.Start(lifetime); err != nil {
+		return err
+	}
+	return m.Servers.Start(lifetime)
 }
 
 func Init(app *fiber.App, deps Deps) *Modules {

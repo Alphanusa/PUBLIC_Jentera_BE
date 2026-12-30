@@ -180,16 +180,6 @@ type RunFilter struct {
 	SessionIDs []uuid.UUID
 }
 
-// AccountUsage is the sum of the runs of an account.
-type AccountUsage struct {
-	AccountID    uuid.UUID
-	InputTokens  *int64
-	OutputTokens *int64
-	CachedTokens *int64
-	CostUSD      *float64 `gorm:"column:cost_usd"`
-	MeasuredAt   time.Time
-}
-
 // Repository keeps the accounts, programs, and runs.
 type Repository interface {
 	Accounts(ctx context.Context) ([]AccountRecord, error)
@@ -219,5 +209,6 @@ type Repository interface {
 	Run(ctx context.Context, id uuid.UUID) (*RunRecord, error)
 	// Runs lists the newest first.
 	Runs(ctx context.Context, filter RunFilter, limit int) ([]RunRecord, error)
-	Usage(ctx context.Context, since time.Time) ([]AccountUsage, error)
+	// Usage returns the account and numbers of the runs that used something since then.
+	Usage(ctx context.Context, since time.Time) ([]RunRecord, error)
 }

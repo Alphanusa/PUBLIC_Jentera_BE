@@ -12,6 +12,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/api"
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/action"
+	"github.com/alphanusa/public_jentera_be/core/ai"
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/connection"
@@ -19,12 +20,15 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/files"
 	"github.com/alphanusa/public_jentera_be/core/mcp"
 	"github.com/alphanusa/public_jentera_be/core/permission"
+	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 	"github.com/alphanusa/public_jentera_be/internal/common"
 	"github.com/alphanusa/public_jentera_be/internal/common/types"
 	actioncontroller "github.com/alphanusa/public_jentera_be/internal/modules/action/controller"
 	actionrepo "github.com/alphanusa/public_jentera_be/internal/modules/action/repository"
+	aicontroller "github.com/alphanusa/public_jentera_be/internal/modules/ai/controller"
+	airepo "github.com/alphanusa/public_jentera_be/internal/modules/ai/repository"
 	approvalcontroller "github.com/alphanusa/public_jentera_be/internal/modules/approval/controller"
 	approvalrepo "github.com/alphanusa/public_jentera_be/internal/modules/approval/repository"
 	auditcontroller "github.com/alphanusa/public_jentera_be/internal/modules/audit/controller"
@@ -40,8 +44,14 @@ import (
 	"github.com/alphanusa/public_jentera_be/internal/modules/events"
 	filescontroller "github.com/alphanusa/public_jentera_be/internal/modules/files/controller"
 	"github.com/alphanusa/public_jentera_be/internal/modules/oauth"
+	pushcontroller "github.com/alphanusa/public_jentera_be/internal/modules/push/controller"
+	pushrepo "github.com/alphanusa/public_jentera_be/internal/modules/push/repository"
+	pushservice "github.com/alphanusa/public_jentera_be/internal/modules/push/service"
+	recordingcontroller "github.com/alphanusa/public_jentera_be/internal/modules/recording/controller"
+	recordingrepo "github.com/alphanusa/public_jentera_be/internal/modules/recording/repository"
 	servercontroller "github.com/alphanusa/public_jentera_be/internal/modules/server/controller"
 	serverrepo "github.com/alphanusa/public_jentera_be/internal/modules/server/repository"
+	settingscontroller "github.com/alphanusa/public_jentera_be/internal/modules/settings/controller"
 	terminalcontroller "github.com/alphanusa/public_jentera_be/internal/modules/terminal/controller"
 	terminalrepo "github.com/alphanusa/public_jentera_be/internal/modules/terminal/repository"
 )
@@ -54,10 +64,7 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	router.Get("/info", func(c fiber.Ctx) error {
 		return c.JSON(types.Response{Message: "Jentera", Data: fiber.Map{"name": env.JENTERA_NAME, "api_version": api.Version(), "apps_url": env.APPS_URL}})
 	})
-	hub := core.NewEvents()
-
-	auditRepo := auditrepo.New(deps.DB)
-	auditLog := audit.New(auditRepo)
+	auditLog := audit.New(auditrepo.New(deps.DB))
 
 	loginMaxTime := time.Duration(env.LOGIN_MAX_DAYS) * 24 * time.Hour
 	logins := authservice.New(authrepo.New(deps.DB), deps.Provider, deps.Cache, deps.Vault, auditLog, authservice.Config{
@@ -65,59 +72,133 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 		CheckEvery: time.Duration(env.PERMISSION_CHECK_MINUTES) * time.Minute, LoginMaxTime: loginMaxTime,
 	})
 	auth := authmw.New(logins)
+	authcontroller.Register(router, logins, auth, deps.Cache, env.PUBLIC_URL, loginMaxTime)
 
-	servers := server.New(serverrepo.New(deps.DB), deps.Vault, auditLog, hub, deps.Agent, env.JENTERA_NAME, env.PUBLIC_URL)
+	pushes := pushservice.New(pushrepo.New(deps.DB), deps.Vault, env.PUBLIC_URL, common.IsDevelopment())
+	pushcontroller.Register(router, pushes, auth)
+
+	modules := register(router, deps, setup{name: env.JENTERA_NAME, publicURL: env.PUBLIC_URL, maxSessions: env.SESSION_MAX_PER_SERVER, notify: pushes.Send}, auditLog, auth, logins)
+	modules.Logins, modules.Push = logins, pushes
+	servercontroller.RegisterInstall(app, modules.Servers)
+	servercontroller.RegisterAgent(deps.Lifetime, router, modules.Servers, deps.Cache)
+	logins.OnPermissionsLost(func(ctx context.Context, user core.Ref, remaining permission.Set) {
+		if !remaining.Has(permission.SessionControl) {
+			modules.Terminals.ReleaseAll(ctx, user)
+		}
+	})
+	registerConnections(app, router, deps, modules, auth)
+	return modules
+}
+
+// registerConnections builds what lets AI apps in over MCP. Those apps have to reach
+// Jentera and log in there, so the Local workspace does without.
+func registerConnections(app *fiber.App, router fiber.Router, deps Deps, m *Modules, auth *authmw.Auth) {
+	env := common.ENV
+	connectionRepo := connectionrepo.New(deps.DB)
+	connections := connection.New(connectionRepo, m.Logins, m.Servers.Name, m.Audit, m.hub)
+	m.Logins.OnEnd(connections.HasOwner)
+	connections.Accounts(m.AI.Name)
+	connections.OnRenamed(func(ctx context.Context) { m.Terminals.Refresh(ctx, nil) })
+	connections.OnHandover(m.Terminals.Handover)
+	connections.OnRevoked(func(_ context.Context, id uuid.UUID) { m.Actions.StopConnection(id) })
+	m.AI.Chats(connectionRepo.ChatAccounts)
+	m.Apps = oauth.New(oauth.NewRepository(deps.DB), connections, oauth.NewDocumentClient(), env.PUBLIC_URL)
+
+	tools := mcp.New(mcp.Deps{Files: m.files, Tokens: m.Apps, Connections: connections, Servers: m.Servers, Terminals: m.Terminals, Sessions: terminalrepo.New(deps.DB).Recent,
+		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, AuditLog: auditrepo.New(deps.DB).OfConnection,
+		Name: env.JENTERA_NAME, Version: api.Version(), MetadataURL: env.PUBLIC_URL + oauth.MetadataPath})
+	handler := adaptor.HTTPHandler(tools.Handler())
+	app.Post("/mcp", handler)
+	app.Get("/mcp", handler)
+	app.Delete("/mcp", handler)
+
+	connectioncontroller.Register(router, connections, auth)
+	oauth.Register(app, router, m.Apps, auth, deps.Cache)
+	actioncontroller.Register(router, actionrepo.New(deps.DB), auth)
+}
+
+// setup is what differs between a Jentera server and the Local workspace of the desktop
+// app, next to the logins.
+type setup struct {
+	name        string
+	publicURL   string // empty: servers cannot reach this Jentera
+	maxSessions int
+	notify      func(ctx context.Context, n pushservice.Notification)
+}
+
+// register builds the modules that work the same with and without logins.
+func register(router fiber.Router, deps Deps, setup setup, auditLog *audit.Service, auth *authmw.Auth, confirmer authservice.Confirmer) *Modules {
+	hub := core.NewEvents()
+	servers := server.New(serverrepo.New(deps.DB), deps.Vault, auditLog, hub, deps.Agent, setup.name, setup.publicURL)
 	terminalRepo := terminalrepo.New(deps.DB)
-	terminals := terminal.New(terminalRepo, servers, auditLog, hub, env.SESSION_MAX_PER_SERVER)
+	recordings := recording.New(recordingrepo.New(deps.DB), deps.Vault, auditLog)
+	terminals := terminal.New(terminalRepo, servers, auditLog, hub, recordings, setup.maxSessions)
 	approvalRepo := approvalrepo.New(deps.DB)
 	stop := emergency.New(emergencyrepo.New(deps.DB), auditLog, hub)
-	actionRepo := actionrepo.New(deps.DB)
-	actions := action.New(actionRepo, servers, auditLog)
+	actions := action.New(actionrepo.New(deps.DB), servers, auditLog)
 	approvals := approval.New(approvalRepo, servers, origins{terminals, actions}, stop, auditLog, hub)
 	stop.OnStop(approvals)
 	stop.OnStop(terminals)
 	stop.OnStop(actions)
 	terminals.OnHalted(stop.Changed)
+	approvals.OnPending(func(ctx context.Context, request *approval.Approval) {
+		body := "Ada command yang menunggu persetujuan di " + request.Server.Name
+		if request.Session != nil {
+			body += ", sesi " + request.Session.Name
+		}
+		setup.notify(ctx, pushservice.Notification{Permission: permission.SudoApprove, Kind: pushservice.KindApproval, ID: request.ID,
+			Title: "Izin sudo diminta", Body: body, Path: "/izin?id=" + request.ID.String(), ExpiresAt: &request.ExpiresAt})
+	})
+
+	agents := ai.New(airepo.New(deps.DB), servers, terminals, auditLog, hub)
+	terminals.OnAgents(agents.Agents)
+	terminals.OnEnded(agents.SessionEnded)
+	agents.OnRun(func(ctx context.Context, r *ai.RunRecord) { notifyRun(ctx, setup, r) })
 
 	servers.OnSudo(approvals.Serve)
 	servers.OnDeleted(terminals.ServerDeleted)
 	servers.OnLocalControl(terminals.LocalControl)
-	logins.OnPermissionsLost(func(ctx context.Context, user core.Ref, remaining permission.Set) {
-		if !remaining.Has(permission.SessionControl) {
-			terminals.ReleaseAll(ctx, user)
-		}
-	})
-
-	connections := connection.New(connectionrepo.New(deps.DB), logins, servers.Name, auditLog, hub)
-	logins.OnEnd(connections.HasOwner)
-	connections.OnRenamed(func(ctx context.Context) { terminals.Refresh(ctx, nil) })
-	connections.OnHandover(terminals.Handover)
-	connections.OnRevoked(func(_ context.Context, id uuid.UUID) { actions.StopConnection(id) })
-	apps := oauth.New(oauth.NewRepository(deps.DB), connections, oauth.NewDocumentClient(), env.PUBLIC_URL)
+	servers.OnConnected(agents.Connected)
 
 	serverFiles := files.New(servers, auditLog)
-	tools := mcp.New(mcp.Deps{Files: serverFiles, Tokens: apps, Connections: connections, Servers: servers, Terminals: terminals, Sessions: terminalRepo.Recent, Actions: actions,
-		Approvals: approvals, Emergency: stop, AuditLog: auditRepo.OfConnection, Name: env.JENTERA_NAME, Version: api.Version(), MetadataURL: env.PUBLIC_URL + oauth.MetadataPath})
-	mcpHandler := adaptor.HTTPHandler(tools.Handler())
-	app.Post("/mcp", mcpHandler)
-	app.Get("/mcp", mcpHandler)
-	app.Delete("/mcp", mcpHandler)
-
-	authcontroller.Register(router, logins, auth, deps.Cache, env.PUBLIC_URL, loginMaxTime)
-	servercontroller.RegisterInstall(app, servers)
 	servercontroller.Register(router, servers, auth)
-	servercontroller.RegisterAgent(deps.Lifetime, router, servers, deps.Cache)
 	filescontroller.Register(router, serverFiles, auth)
 	terminalcontroller.Register(deps.Lifetime, router, terminals, terminalRepo, auth)
-	approvalcontroller.Register(router, approvals, approvalRepo, auth, logins)
+	approvalcontroller.Register(router, approvals, approvalRepo, auth, confirmer)
+	recordingcontroller.Register(router, recordings, terminals, auth)
+	settingscontroller.Register(router, approvals, recordings, auth, confirmer)
 	emergencycontroller.Register(router, stop, auth)
-	connectioncontroller.Register(router, connections, auth)
-	oauth.Register(app, router, apps, auth, deps.Cache)
-	actioncontroller.Register(router, actionRepo, auth)
-	auditcontroller.Register(router, auditRepo, auth)
+	aicontroller.Register(router, agents, airepo.New(deps.DB), auth)
+	auditcontroller.Register(router, auditrepo.New(deps.DB), auth)
 	events.Register(deps.Lifetime, router, hub, auth)
 
-	return &Modules{Audit: auditLog, Logins: logins, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop, Apps: apps, Actions: actions}
+	return &Modules{Audit: auditLog, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop, Recordings: recordings, Actions: actions, AI: agents,
+		files: serverFiles, hub: hub}
+}
+
+// notifyRun tells who started an agent that it needs them.
+func notifyRun(ctx context.Context, setup setup, r *ai.RunRecord) {
+	n := pushservice.Notification{UserID: r.StartedByID, ID: r.ID, Body: r.SessionName + " di " + r.ServerName}
+	if r.SessionID != nil {
+		n.Path = "/sesi/" + r.SessionID.String()
+	}
+	switch {
+	case r.TaskID != nil: // the task tells
+		return
+	case r.State == ai.LoggedOut:
+		n.Kind, n.Title, n.Path = pushservice.KindAILogin, "Akun AI perlu login", "/akun-ai/login?account="+r.AccountID.String()+"&server="+r.ServerID.String()
+	case r.State == ai.WaitingInput:
+		n.Kind, n.Title = pushservice.KindAgentWaiting, "Agent menunggu jawaban"
+	case r.State == ai.Limited:
+		n.Kind, n.Title = pushservice.KindAgentWaiting, "Agent kena limit akun"
+	case r.State == ai.Idle && r.Turns > 0:
+		n.Kind, n.Title = pushservice.KindAgentDone, "Agent selesai"
+	case r.State == ai.Failed:
+		n.Kind, n.Title = pushservice.KindAgentFailed, "Agent berhenti karena gagal"
+	default:
+		return
+	}
+	setup.notify(ctx, n)
 }
 
 // origins finds the session or command that asks for sudo.

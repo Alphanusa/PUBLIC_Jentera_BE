@@ -90,5 +90,5 @@ func (r *Repository) Create(ctx context.Context, session *terminal.Record) error
 // Save writes everything that changes during a session's life.
 func (r *Repository) Save(ctx context.Context, session *terminal.Record) error {
 	return r.db.WithContext(ctx).Table("terminal.sessions").Where("id = ?", session.ID).Select("status", "ended_reason", "cols", "rows",
-		"control_id", "control_name", "control_kind", "control_since", "control_local", "chat_id", "last_activity_at", "ended_at").Updates(session).Error
+		"control_id", "control_name", "control_kind", "control_since", "control_local", "chat_id", "recording", "last_activity_at", "ended_at").Updates(session).Error
 }
