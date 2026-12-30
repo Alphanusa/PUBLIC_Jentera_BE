@@ -1,6 +1,9 @@
--- What the server got after 00001: who added a server, and the sessions and agents of AI.
+-- What the server got after 00001: who added a server, whether a computer connects with its
+-- agent, and the sessions and agents of AI.
 --
 -- +goose Up
+ALTER TABLE server_servers ADD COLUMN agent BOOLEAN NOT NULL DEFAULT FALSE;
+UPDATE server_servers SET agent = TRUE WHERE platform = 'windows';
 ALTER TABLE server_servers ADD COLUMN created_by_id TEXT;
 ALTER TABLE server_servers ADD COLUMN created_by_name TEXT;
 

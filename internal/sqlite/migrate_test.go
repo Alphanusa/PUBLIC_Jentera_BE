@@ -1,6 +1,9 @@
 package sqlite
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -70,5 +73,27 @@ func TestFailedMigrationLeavesTheDataAsItWas(t *testing.T) {
 	}
 	if got := strings.Join(names, " "); got != "jentera.db jentera.db.sebelum-migrasi-1" {
 		t.Errorf("files left: %s", got)
+	}
+}
+
+// TestReleasedMigrationsStay fails when a migration changes that a released desktop app
+// already ran: a database from that app would never get the change. Add a new file instead,
+// and its hash here once an app is released with it.
+func TestReleasedMigrationsStay(t *testing.T) {
+	for name, want := range map[string]string{
+		"00001_start.sql": "6d47344d16f1999244a6e85f3d8436ba7589e9dc43d579b388191e69ed55278e",
+		"00002_ai.sql":    "0ab4917495d49e398e1a473d185b0efa63f67e224d1e83e8e025a80750723933",
+		"00003_task.sql":  "3a2d24ba62064be8cbec82e5db893d4c116922c4b10424fa997a3f6f683ffddb",
+	} {
+		content, err := migrations.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Error(err)
+			continue
+		}
+		// Git on Windows can change the ends of lines.
+		sum := sha256.Sum256(bytes.ReplaceAll(content, []byte("\r\n"), []byte("\n")))
+		if got := hex.EncodeToString(sum[:]); got != want {
+			t.Errorf("%s has changed after its release: its hash is %s", name, got)
+		}
 	}
 }
