@@ -1,0 +1,849 @@
+//go:build e2e
+
+// Package e2e tests the whole of Jentera against a pretend login provider and a real
+// sshd in a container, with the real Jentera Agent: make e2e.
+package e2e
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fasthttp/websocket"
+
+	"github.com/alphanusa/public_jentera_be/test/mock"
+)
+
+const base = "http://localhost:18080"
+
+var world = &mock.World{Root: "../..", Issuer: "http://localhost:19400", SSHPort: "12222", DBPort: "15434", API: base, PublicURL: base, Race: true,
+	Env: []string{"PERMISSION_CHECK_MINUTES=1", "LOG_LEVEL=warn"}}
+
+func TestMain(m *testing.M) {
+	code := 1
+	if err := world.Start("jentera-e2e"); err != nil {
+		fmt.Println(err)
+	} else if err := world.StartAPI(); err != nil {
+		fmt.Println(err)
+	} else {
+		code = m.Run()
+	}
+	world.Stop()
+	os.Exit(code)
+}
+
+// ---- a browser
+
+type browser struct {
+	t    *testing.T
+	http *http.Client
+	name string
+}
+
+type object = map[string]any
+
+type answer struct {
+	status int
+	Error  string          `json:"error"`
+	Data   json.RawMessage `json:"data"`
+}
+
+func (a answer) object(t *testing.T) object {
+	t.Helper()
+	var o object
+	if err := json.Unmarshal(a.Data, &o); err != nil {
+		t.Fatalf("data %s: %v", a.Data, err)
+	}
+	return o
+}
+
+func (a answer) list(t *testing.T) (l []object) {
+	t.Helper()
+	if err := json.Unmarshal(a.Data, &l); err != nil {
+		t.Fatalf("data %s: %v", a.Data, err)
+	}
+	return l
+}
+
+var loggedIn = map[string]*browser{}
+
+// open returns a browser that is logged in as name, or a new one for "". The same
+// person keeps their browser, because logins are limited per minute.
+func open(t *testing.T, name string) *browser {
+	t.Helper()
+	if b := loggedIn[name]; b != nil {
+		return &browser{t: t, name: name, http: b.http}
+	}
+	jar, _ := cookiejar.New(nil)
+	b := &browser{t: t, name: name, http: &http.Client{Jar: jar, Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if name != "" {
+		if to := b.follow(base + "/v1/auth/login?return_to=/server"); to != "/server" {
+			t.Fatalf("login of %s ended at %s", name, to)
+		}
+		loggedIn[name] = b
+	}
+	return b
+}
+
+// follow goes from address to the provider, chooses the browser's user there, and
+// returns the path in the web app where it ends.
+func (b *browser) follow(address string) string { return b.followAs(address, b.name) }
+
+func (b *browser) followAs(address, user string) string {
+	b.t.Helper()
+	for range 6 {
+		if strings.HasPrefix(address, world.Issuer+"/auth") {
+			address += "&user=" + user
+		}
+		res, err := b.http.Get(address)
+		if err != nil {
+			b.t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		to := res.Header.Get("Location")
+		if to == "" {
+			b.t.Fatalf("GET %s: %s", address, res.Status)
+		}
+		if strings.HasPrefix(to, "/") && !strings.HasPrefix(to, "/v1/") {
+			return to
+		}
+		address = to
+	}
+	b.t.Fatal("too many redirects")
+	return ""
+}
+
+func (b *browser) call(method, path string, body any) answer {
+	b.t.Helper()
+	return b.callFrom(base, method, path, body)
+}
+
+func (b *browser) callFrom(origin, method, path string, body any) answer {
+	b.t.Helper()
+	raw, _ := json.Marshal(body)
+	req, _ := http.NewRequest(method, base+path, bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	res, err := b.http.Do(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	a := answer{status: res.StatusCode}
+	text, _ := io.ReadAll(res.Body)
+	_ = json.Unmarshal(text, &a)
+	return a
+}
+
+// ok is call for a request that must succeed.
+func (b *browser) ok(method, path string, body any) answer {
+	b.t.Helper()
+	a := b.call(method, path, body)
+	if a.status/100 != 2 {
+		b.t.Fatalf("%s %s: %d %s %s", method, path, a.status, a.Error, a.Data)
+	}
+	return a
+}
+
+func (b *browser) refused(status int, code, method, path string, body any) answer {
+	b.t.Helper()
+	a := b.call(method, path, body)
+	if a.status != status || a.Error != code {
+		b.t.Errorf("%s %s by %q: %d %q, want %d %q", method, path, b.name, a.status, a.Error, status, code)
+	}
+	return a
+}
+
+func eventually(t *testing.T, what string, within time.Duration, f func() bool) {
+	t.Helper()
+	for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if f() {
+			return
+		}
+	}
+	t.Fatalf("not within %s: %s", within, what)
+}
+
+// ---- a terminal tab
+
+type tab struct {
+	t        *testing.T
+	conn     *websocket.Conn
+	hello    object
+	screen   strings.Builder
+	next     uint64
+	stream   string
+	messages []object
+	errors   []string
+	session  object
+}
+
+func (b *browser) dial(path string) (*websocket.Conn, *http.Response, error) {
+	u, _ := url.Parse(base)
+	header := http.Header{"Origin": {base}}
+	for _, c := range b.http.Jar.Cookies(u) {
+		header.Add("Cookie", c.String())
+	}
+	return websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(base, "http")+path, header)
+}
+
+func (b *browser) terminal(id, query string) *tab {
+	b.t.Helper()
+	conn, _, err := b.dial("/v1/sessions/" + id + "/terminal" + query)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	x := &tab{t: b.t, conn: conn}
+	x.read(5 * time.Second)
+	if len(x.messages) != 1 || x.messages[0]["type"] != "hello" {
+		b.t.Fatalf("first message is %v, want hello", x.messages)
+	}
+	x.hello, x.session = x.messages[0], x.messages[0]["session"].(object)
+	x.next, x.stream = uint64(x.hello["offset"].(float64)), x.hello["stream"].(string)
+	b.t.Cleanup(func() { _ = conn.Close() })
+	return x
+}
+
+// read handles one message. It returns false when none came in time.
+func (x *tab) read(within time.Duration) bool {
+	x.t.Helper()
+	_ = x.conn.SetReadDeadline(time.Now().Add(within))
+	kind, data, err := x.conn.ReadMessage()
+	if err != nil {
+		return false
+	}
+	if kind == websocket.BinaryMessage {
+		if offset := binary.BigEndian.Uint64(data); offset != x.next {
+			x.t.Errorf("output at offset %d, want %d", offset, x.next)
+		}
+		x.next += uint64(len(data) - 8)
+		x.screen.Write(data[8:])
+		return true
+	}
+	var m object
+	if err := json.Unmarshal(data, &m); err != nil {
+		x.t.Fatal(err)
+	}
+	x.messages = append(x.messages, m)
+	switch m["type"] {
+	case "session":
+		x.session = m["session"].(object)
+	case "error":
+		x.errors = append(x.errors, m["code"].(string))
+	}
+	return true
+}
+
+func (x *tab) until(what string, f func() bool) {
+	x.t.Helper()
+	for end := time.Now().Add(20 * time.Second); !f(); {
+		if time.Now().After(end) || !x.read(time.Until(end)) {
+			x.t.Fatalf("terminal never showed %s; errors %v, session %v, screen:\n%s", what, x.errors, x.session, x.screen.String())
+		}
+	}
+}
+
+func (x *tab) shows(text string) {
+	x.t.Helper()
+	x.until(text, func() bool { return strings.Contains(x.screen.String(), text) })
+}
+
+func (x *tab) types(text string) {
+	x.t.Helper()
+	if err := x.conn.WriteMessage(websocket.BinaryMessage, []byte(text)); err != nil {
+		x.t.Fatal(err)
+	}
+}
+
+// ---- the tests, in the order a person would do these things
+
+var serverID string
+
+func newSession(b *browser, name string, more object) string {
+	b.t.Helper()
+	body := object{"server_id": serverID, "name": name, "cols": 100, "rows": 30}
+	for k, v := range more {
+		body[k] = v
+	}
+	return b.ok("POST", "/v1/sessions", body).object(b.t)["id"].(string)
+}
+
+func TestLogin(t *testing.T) {
+	nobody := open(t, "")
+	nobody.refused(401, "unauthenticated", "GET", "/v1/auth/me", nil)
+	nobody.refused(401, "unauthenticated", "GET", "/v1/servers", nil)
+	if to := nobody.followAs(base+"/v1/auth/login", "tamu"); to != "/masuk?error=no_access" {
+		t.Errorf("a user without permissions ended at %s", to)
+	}
+	if to := nobody.followAs(base+"/v1/auth/login", "batal"); to != "/masuk?error=login_cancelled" {
+		t.Errorf("a cancelled login ended at %s", to)
+	}
+	for _, evil := range []string{"https://evil.example/", "//evil.example", `/\evil.example`} {
+		if to := nobody.followAs(base+"/v1/auth/login?return_to="+url.QueryEscape(evil), "admin"); to != "/" {
+			t.Errorf("return_to %s ended at %s", evil, to)
+		}
+	}
+
+	admin := open(t, "admin")
+	me := admin.ok("GET", "/v1/auth/me", nil).object(t)
+	if me["name"] != "Admin" || len(me["permissions"].([]any)) != 8 {
+		t.Errorf("me = %v", me)
+	}
+	if a := admin.callFrom("https://evil.example", "POST", "/v1/auth/logout", nil); a.status != 403 || a.Error != "bad_origin" {
+		t.Errorf("a request of another site: %d %s", a.status, a.Error)
+	}
+	if a := admin.callFrom("", "POST", "/v1/auth/logout", nil); a.Error != "bad_origin" {
+		t.Errorf("a request without Origin: %d %s", a.status, a.Error)
+	}
+	admin.ok("POST", "/v1/auth/logout", nil)
+	admin.refused(401, "unauthenticated", "GET", "/v1/auth/me", nil)
+	delete(loggedIn, "admin")
+
+	// Someone else's login link must not log this browser in.
+	attacker, victim := open(t, ""), open(t, "")
+	res, err := attacker.http.Get(base + "/v1/auth/login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if to := victim.followAs(res.Header.Get("Location"), "admin"); to != "/masuk?error=login_expired" {
+		t.Errorf("a login started in another browser ended at %s", to)
+	}
+}
+
+func TestAddServer(t *testing.T) {
+	admin, viewer := open(t, "admin"), open(t, "pengamat")
+	body := object{"name": "web-1", "host": "127.0.0.1", "port": 12222, "environment": "production", "description": "web toko, jangan untuk uji beban"}
+	viewer.refused(403, "forbidden", "POST", "/v1/servers", body)
+	admin.refused(400, "validation_error", "POST", "/v1/servers", object{"name": "x", "host": "a b"})
+	admin.refused(400, "validation_error", "POST", "/v1/servers", object{"name": "x", "host": "a", "username": "root"})
+
+	events, _, err := viewer.dial("/v1/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = events.Close() }()
+
+	made := admin.ok("POST", "/v1/servers", body).object(t)
+	server := made["server"].(object)
+	serverID = server["id"].(string)
+	if server["description"] != body["description"] {
+		t.Errorf("description = %v", server["description"])
+	}
+	if server["status"] != "pending" {
+		t.Errorf("status = %v, want pending", server["status"])
+	}
+	admin.refused(409, "name_taken", "POST", "/v1/servers", body)
+
+	command := made["enrollment"].(object)["command"].(string)
+	if !regexp.MustCompile(`^curl -fsSL http://localhost:18080/s/[\w-]{43} \| sudo bash$`).MatchString(command) {
+		t.Fatalf("install command = %s", command)
+	}
+	// "yes" to sudo needs a terminal, which script gives.
+	out, err := world.Machine("set -o pipefail; script -qec " + "'" + command + "'" + " /dev/null < <(sleep 1; echo y; sleep 1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fingerprint := regexp.MustCompile(`SHA256:[\w+/]{43}`).FindString(out)
+	if fingerprint == "" {
+		t.Fatalf("the installer shows no fingerprint:\n%s", out)
+	}
+	if out, err := world.Machine(strings.Replace(command, "| sudo bash", "", 1)); err == nil {
+		t.Errorf("the link worked twice:\n%s", out)
+	}
+	used := false
+	for !used {
+		_ = events.SetReadDeadline(time.Now().Add(5 * time.Second))
+		var event struct {
+			Type string
+			Data struct{ Enrollment *struct{ Used_at *string } }
+		}
+		if err := events.ReadJSON(&event); err != nil {
+			t.Fatalf("no server.updated event for the used link: %v", err)
+		}
+		used = event.Data.Enrollment != nil && event.Data.Enrollment.Used_at != nil
+	}
+
+	key := admin.ok("POST", "/v1/servers/"+serverID+"/host-key/scan", nil).object(t)
+	if key["trusted"] != false || !strings.Contains(out, key["fingerprint"].(string)) {
+		t.Errorf("scan = %v, but the installer showed:\n%s", key, out)
+	}
+	admin.refused(409, "fingerprint_mismatch", "POST", "/v1/servers/"+serverID+"/connect", object{"fingerprint": "SHA256:" + strings.Repeat("A", 43)})
+	server = admin.ok("POST", "/v1/servers/"+serverID+"/connect", object{"fingerprint": key["fingerprint"]}).object(t)
+	if server["status"] != "connected" || server["sudo"] != "active" || server["agent_version"] != server["latest_agent_version"] {
+		t.Errorf("connected server = %v", server)
+	}
+	for _, file := range server["readiness"].(object)["files"].([]any) {
+		if f := file.(object); f["ok"] != true {
+			t.Errorf("readiness: %v", f)
+		}
+	}
+	viewer.ok("GET", "/v1/servers/"+serverID, nil)
+	viewer.refused(403, "forbidden", "DELETE", "/v1/servers/"+serverID, nil)
+}
+
+func TestTerminal(t *testing.T) {
+	operator, admin, viewer := open(t, "operator"), open(t, "admin"), open(t, "pengamat")
+	viewer.refused(403, "forbidden", "POST", "/v1/sessions", object{"server_id": serverID, "name": "x"})
+	operator.refused(400, "working_directory_missing", "POST", "/v1/sessions", object{"server_id": serverID, "name": "x", "working_directory": "/tidak/ada"})
+
+	id := newSession(operator, "kerja", object{"working_directory": "/tmp"})
+	x := operator.terminal(id, "")
+	if x.session["persistent"] != true || x.session["status"] != "running" {
+		t.Errorf("session = %v", x.session)
+	}
+	x.types("echo hasil-$((40+2)) $(whoami) $PWD $JENTERA_SESSION\r")
+	x.shows("hasil-42 jentera /tmp " + id)
+
+	// A browser that comes back gets exactly what it missed.
+	x.types("(sleep 1; echo sesudah-$((1+1))) &\r")
+	x.shows("&\r\n")
+	next, stream := x.next, x.stream
+	_ = x.conn.Close()
+	time.Sleep(1500 * time.Millisecond)
+	y := operator.terminal(id, fmt.Sprintf("?stream=%s&after=%d", stream, next))
+	if y.hello["reset"] != false || uint64(y.hello["offset"].(float64)) != next || y.hello["end"].(float64) <= float64(next) {
+		t.Errorf("hello after coming back = %v, want to continue at %d", y.hello, next)
+	}
+	y.shows("sesudah-2")
+	if strings.Contains(y.screen.String(), "hasil-42") {
+		t.Error("output came twice")
+	}
+
+	// Watching is not typing.
+	v := viewer.terminal(id, "?stream=lain&after=5")
+	if v.hello["reset"] != true {
+		t.Errorf("hello of another stream = %v, want a reset", v.hello)
+	}
+	v.shows("hasil-42")
+	v.types("echo penyusup\r")
+	v.until("an error", func() bool { return len(v.errors) == 1 && v.errors[0] == "not_in_control" })
+	viewer.refused(403, "forbidden", "POST", "/v1/sessions/"+id+"/control", object{"action": "take"})
+
+	// Taking over cuts off the previous holder at once.
+	admin.ok("POST", "/v1/sessions/"+id+"/control", object{"action": "take", "note": "bantu"})
+	y.until("the new holder", func() bool {
+		holder, _ := y.session["control"].(object)["holder"].(object)
+		return holder["name"] == "Admin"
+	})
+	y.types("echo operator-lama\r")
+	y.until("an error", func() bool { return len(y.errors) == 1 && y.errors[0] == "not_in_control" })
+	operator.refused(409, "not_in_control", "POST", "/v1/sessions/"+id+"/control", object{"action": "release"})
+	a := admin.terminal(id, "")
+	_ = a.conn.WriteJSON(object{"type": "resize", "cols": 120, "rows": 40})
+	a.until("the new size", func() bool { return a.session["cols"] == 120.0 })
+	a.types("clear; stty size\r")
+	a.shows("40 120")
+	_ = a.conn.WriteJSON(object{"type": "apa"})
+	a.until("bad_message", func() bool { return len(a.errors) == 1 && a.errors[0] == "bad_message" })
+	if strings.Contains(a.screen.String(), "penyusup") || strings.Contains(a.screen.String(), "operator-lama") {
+		t.Errorf("refused input reached the terminal:\n%s", a.screen.String())
+	}
+
+	// Ctrl+C from someone who does not hold control.
+	a.types("sleep 100; echo selesai-$?\r")
+	time.Sleep(500 * time.Millisecond)
+	operator.ok("POST", "/v1/sessions/"+id+"/interrupt", nil)
+	a.types("echo kode-$?\r")
+	a.shows("kode-130")
+
+	// Lots of output keeps its order: read checks every offset.
+	a.types("seq 1 200000 | tail -n 100000; echo habis-$((3*3))\r")
+	a.shows("habis-9")
+
+	// "exit" ends it.
+	a.types("exit\r")
+	a.until("the end", func() bool { return a.session["status"] == "ended" })
+	if a.session["ended_reason"] != "exited" {
+		t.Errorf("ended_reason = %v, want exited", a.session["ended_reason"])
+	}
+	operator.refused(409, "session_ended", "POST", "/v1/sessions/"+id+"/terminate", nil)
+}
+
+func TestSeveralTerminalsAndTerminate(t *testing.T) {
+	operator := open(t, "operator")
+	one, two := newSession(operator, "satu", nil), newSession(operator, "dua", nil)
+	x, y := operator.terminal(one, ""), operator.terminal(two, "")
+	x.types("export RAHASIA=satu; echo siap-$RAHASIA\r")
+	x.shows("siap-satu")
+	y.types("echo isi-[$RAHASIA]\r")
+	y.shows("isi-[]")
+	if n := open(t, "admin").ok("GET", "/v1/servers/"+serverID, nil).object(t)["active_sessions"]; n != 2.0 {
+		t.Errorf("active_sessions = %v, want 2", n)
+	}
+	open(t, "admin").refused(409, "server_has_sessions", "DELETE", "/v1/servers/"+serverID, nil)
+
+	// Also a process that ignores the hangup.
+	x.types("trap '' HUP TERM; echo pid-$$-\r")
+	x.until("its pid", func() bool { return regexp.MustCompile(`pid-\d+-`).MatchString(x.screen.String()) })
+	pid := strings.Trim(regexp.MustCompile(`pid-\d+-`).FindString(x.screen.String()), "pid-")
+	ended := operator.ok("POST", "/v1/sessions/"+one+"/terminate", nil).object(t)
+	if ended["status"] != "ended" || ended["ended_reason"] != "terminated" {
+		t.Errorf("terminated session = %v", ended)
+	}
+	if out, err := world.Machine("kill -0 " + pid); err == nil {
+		t.Errorf("process %s survived: %s", pid, out)
+	}
+	y.types("echo masih-$((5+5))\r")
+	y.shows("masih-10")
+	operator.ok("POST", "/v1/sessions/"+two+"/terminate", nil)
+}
+
+func TestTerminalSurvivesRestartsAndLostConnections(t *testing.T) {
+	operator := open(t, "operator")
+	id := newSession(operator, "tahan", nil)
+	x := operator.terminal(id, "")
+	x.types("for i in $(seq 1 60); do echo baris-$i; done; X=masih-ada; echo dimulai-$((2+2))\r")
+	x.shows("dimulai-4")
+
+	// Every SSH connection drops.
+	if _, err := world.Machine("pkill -u jentera sshd"); err != nil {
+		t.Fatal(err)
+	}
+	x.until("the loss", func() bool { return x.session["status"] == "disconnected" })
+	x.until("the return", func() bool { return x.session["status"] == "running" })
+	x.types("echo $X-$((6+1))\r")
+	x.shows("masih-ada-7")
+
+	for _, kill := range []bool{false, true} {
+		if err := world.StopAPI(kill); err != nil {
+			t.Fatalf("Jentera did not stop cleanly: %v", err)
+		}
+		if err := world.StartAPI(); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "session running again", 20*time.Second, func() bool {
+			return operator.ok("GET", "/v1/sessions/"+id, nil).object(t)["status"] == "running"
+		})
+		y := operator.terminal(id, fmt.Sprintf("?stream=%s&after=%d", x.stream, x.next))
+		if y.hello["reset"] != true {
+			t.Error("the buffer is new, so the browser must reset")
+		}
+		y.shows("baris-5\r\n") // scrolled away long ago
+		y.types("echo $X-$((7+1))\r")
+		y.shows("masih-ada-8")
+		_ = y.conn.Close()
+	}
+
+	// tmux is gone while Jentera cannot see it: never replaced by a new shell.
+	if err := world.StopAPI(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.Machine("pkill -KILL -u jentera tmux"); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.StartAPI(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "session ended", 20*time.Second, func() bool {
+		s := operator.ok("GET", "/v1/sessions/"+id, nil).object(t)
+		return s["status"] == "ended" && s["ended_reason"] == "not_found"
+	})
+}
+
+func TestTerminalWithoutTmux(t *testing.T) {
+	if _, err := world.Machine("mv /usr/bin/tmux /usr/bin/tmux.off"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = world.Machine("mv /usr/bin/tmux.off /usr/bin/tmux") }()
+	operator := open(t, "operator")
+	id := newSession(operator, "polos", nil)
+	x := operator.terminal(id, "")
+	if x.session["persistent"] != false {
+		t.Errorf("session = %v, want persistent false", x.session)
+	}
+	x.types("echo polos-$((4+4)) $JENTERA_SESSION\r")
+	x.shows("polos-8 " + id)
+	if _, err := world.Machine("pkill -u jentera sshd"); err != nil {
+		t.Fatal(err)
+	}
+	x.until("the end", func() bool { return x.session["status"] == "ended" })
+	if x.session["ended_reason"] != "connection_lost" {
+		t.Errorf("ended_reason = %v", x.session["ended_reason"])
+	}
+	eventually(t, "server connected again", 20*time.Second, func() bool {
+		return operator.ok("GET", "/v1/servers/"+serverID, nil).object(t)["status"] == "connected"
+	})
+}
+
+// pending waits for the request of a command and returns it.
+func pending(b *browser, command string) object {
+	b.t.Helper()
+	var found object
+	eventually(b.t, "request for "+command, 10*time.Second, func() bool {
+		for _, a := range b.ok("GET", "/v1/approvals?status=pending", nil).list(b.t) {
+			if a["command"] == command {
+				found = a
+				return true
+			}
+		}
+		return false
+	})
+	return found
+}
+
+func TestSudo(t *testing.T) {
+	admin, operator, approver := open(t, "admin"), open(t, "operator"), open(t, "penyetuju")
+	id := newSession(admin, "izin", nil)
+	x := admin.terminal(id, "")
+	run := func(command string) {
+		t.Helper()
+		x.screen.Reset()
+		x.types("jentera-sudo " + command + "; echo kode-$?-\r")
+	}
+	approve := func(r object) string { return "/v1/approvals/" + r["id"].(string) + "/approve" }
+
+	run("-r 'cek siapa' id -u")
+	r := pending(admin, "id -u")
+	if r["reason"] != "cek siapa" || r["exe"] != "/usr/bin/id" || r["can_always_allow"] != true || r["session"].(object)["id"] != id {
+		t.Errorf("request = %v", r)
+	}
+	t.Logf("session_check = %v", r["session_check"])
+	operator.refused(403, "forbidden", "POST", approve(r), object{})
+	done := approver.ok("POST", approve(r), object{}).object(t)
+	if done["status"] != "approved" || done["decided_by"].(object)["name"] != "Penyetuju" {
+		t.Errorf("approved = %v", done)
+	}
+	x.shows("0\r\nkode-0-")
+	if a := admin.refused(409, "already_decided", "POST", "/v1/approvals/"+r["id"].(string)+"/deny", nil); a.object(t)["status"] != "approved" {
+		t.Errorf("already_decided carries %s", a.Data)
+	}
+	eventually(t, "delivery", 5*time.Second, func() bool {
+		return admin.ok("GET", "/v1/approvals/"+r["id"].(string), nil).object(t)["delivered_at"] != nil
+	})
+
+	run("touch /root/bukti")
+	r = pending(admin, "touch /root/bukti")
+	approver.ok("POST", "/v1/approvals/"+r["id"].(string)+"/deny", nil)
+	x.shows("kode-77-")
+	if _, err := world.Machine("test -e /root/bukti"); err == nil {
+		t.Error("a denied command ran")
+	}
+
+	// A lie about the session is noticed where the kernel numbers the logins.
+	x.screen.Reset()
+	other := newSession(admin, "lain", nil)
+	x.types("JENTERA_SESSION=" + other + " jentera-sudo id -g; echo kode-$?-\r")
+	lie := pending(admin, "id -g")
+	if r["session_check"] == "match" && lie["session_check"] != "mismatch" {
+		t.Errorf("session_check of a lie = %v", lie["session_check"])
+	}
+
+	// Giving up cancels it.
+	x.types("\x03")
+	eventually(t, "cancellation", 10*time.Second, func() bool {
+		return admin.ok("GET", "/v1/approvals/"+lie["id"].(string), nil).object(t)["status"] == "cancelled"
+	})
+	admin.ok("POST", "/v1/sessions/"+other+"/terminate", nil)
+
+	// "Always" covers exactly this command, until it is revoked.
+	run("id -un")
+	admin.ok("POST", approve(pending(admin, "id -un")), object{"always": true})
+	x.shows("root\r\nkode-0-")
+	run("id -un")
+	x.shows("root\r\nkode-0-")
+	rules := admin.ok("GET", "/v1/approval-rules", nil).list(t)
+	if len(rules) != 1 || rules[0]["command"] != "id -un" {
+		t.Fatalf("rules = %v", rules)
+	}
+	run("id -un root")
+	r = pending(admin, "id -un root")
+	admin.ok("POST", "/v1/approvals/"+r["id"].(string)+"/deny", nil)
+	x.shows("kode-77-")
+	admin.ok("DELETE", "/v1/approval-rules/"+rules[0]["id"].(string), nil)
+	run("id -un")
+	r = pending(admin, "id -un")
+	admin.ok("POST", "/v1/approvals/"+r["id"].(string)+"/deny", nil)
+	x.shows("kode-77-")
+
+	// A file that the user can still change is never "always".
+	run("cat /tmp/skrip")
+	r = pending(admin, "cat /tmp/skrip")
+	if r["can_always_allow"] != false {
+		t.Errorf("request with a writable file = %v", r)
+	}
+	admin.refused(409, "always_not_allowed", "POST", approve(r), object{"always": true})
+	admin.ok("POST", "/v1/approvals/"+r["id"].(string)+"/deny", nil)
+	x.shows("kode-77-")
+
+	// A request outlives a restart of Jentera.
+	run("id -G")
+	r = pending(admin, "id -G")
+	if err := world.StopAPI(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.StartAPI(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "server connected again", 20*time.Second, func() bool {
+		return admin.ok("GET", "/v1/servers/"+serverID, nil).object(t)["status"] == "connected"
+	})
+	admin.ok("POST", approve(r), object{})
+	eventually(t, "session running again", 20*time.Second, func() bool {
+		return admin.ok("GET", "/v1/sessions/"+id, nil).object(t)["status"] == "running"
+	})
+	x = admin.terminal(id, "")
+	x.shows("kode-0-")
+
+	// Permits are held while the server's files are not safe.
+	if _, err := world.Machine("chown jentera /etc/jentera/izin.pub"); err != nil {
+		t.Fatal(err)
+	}
+	if s := admin.ok("POST", "/v1/servers/"+serverID+"/check", nil).object(t); s["sudo"] != "held" || s["sudo_held_reason"] == nil {
+		t.Errorf("server with an unsafe key = %v", s)
+	}
+	if _, err := world.Machine("chown root /etc/jentera/izin.pub"); err != nil {
+		t.Fatal(err)
+	}
+	if s := admin.ok("POST", "/v1/servers/"+serverID+"/check", nil).object(t); s["sudo"] != "active" {
+		t.Errorf("server after the repair = %v", s)
+	}
+}
+
+func TestConfirmation(t *testing.T) {
+	admin := open(t, "admin")
+	confirm := func(a answer, as string) string {
+		t.Helper()
+		if a.status != 403 || a.Error != "confirmation_required" {
+			t.Fatalf("answer %d %s, want confirmation_required", a.status, a.Error)
+		}
+		return admin.followAs(a.object(t)["confirmation_url"].(string), as)
+	}
+	set := func(level string) answer {
+		return admin.call("PATCH", "/v1/settings", object{"sudo_confirmation": level, "return_to": "/pengaturan?tab=izin"})
+	}
+	level := func() any { return admin.ok("GET", "/v1/settings", nil).object(t)["sudo_confirmation"] }
+
+	// A provider that cannot do it is found out before the switch is on.
+	world.Provider.SetMFA(false)
+	if to := confirm(set("mfa"), "admin"); to != "/pengaturan?confirmation=confirmation_unsupported&tab=izin" || level() != "off" {
+		t.Errorf("without MFA: ended at %s with %v", to, level())
+	}
+	world.Provider.SetMFA(true)
+	if to := confirm(set("mfa"), "admin"); to != "/pengaturan?confirmation=ok&tab=izin" || level() != "mfa" {
+		t.Errorf("with MFA: ended at %s with %v", to, level())
+	}
+
+	id := newSession(admin, "konfirmasi", nil)
+	x := admin.terminal(id, "")
+	x.types("jentera-sudo id -u; echo kode-$?-\r")
+	r := pending(admin, "id -u")
+	path := "/v1/approvals/" + r["id"].(string)
+	status := func() any { return admin.ok("GET", path, nil).object(t)["status"] }
+	if to := confirm(admin.call("POST", path+"/approve", object{"return_to": "/izin"}), "batal"); to != "/izin?confirmation=confirmation_cancelled" {
+		t.Errorf("cancelled: ended at %s", to)
+	}
+	if to := confirm(admin.call("POST", path+"/approve", object{"return_to": "/izin"}), "penyetuju"); to != "/izin?confirmation=confirmation_failed" || status() != "pending" {
+		t.Errorf("as someone else: ended at %s with %v", to, status())
+	}
+	// Someone else's browser cannot use the link.
+	a := admin.call("POST", path+"/approve", object{"return_to": "/izin"})
+	if to := open(t, "penyetuju").followAs(a.object(t)["confirmation_url"].(string), "admin"); to != "/izin?confirmation=confirmation_expired" || status() != "pending" {
+		t.Errorf("in another browser: ended at %s with %v", to, status())
+	}
+	if to := confirm(admin.call("POST", path+"/approve", object{"return_to": "/izin"}), "admin"); to != "/izin?confirmation=ok" || status() != "approved" {
+		t.Errorf("confirmed: ended at %s with %v", to, status())
+	}
+	x.shows("0\r\nkode-0-")
+
+	if to := confirm(set("off"), "admin"); !strings.Contains(to, "confirmation=ok") || level() != "off" {
+		t.Errorf("turning it off: ended at %s with %v", to, level())
+	}
+	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
+}
+
+func TestLostPermissions(t *testing.T) {
+	operator := open(t, "operator")
+	id := newSession(operator, "dicabut", nil)
+	x := operator.terminal(id, "")
+	// Reading all the while, as a browser does: that is what answers the pings.
+	world.Provider.SetPermissions("operator", "server:read", "session:read")
+	for end := time.Now().Add(100 * time.Second); x.session["control"].(object)["holder"] != nil; {
+		if !x.read(time.Until(end)) {
+			t.Fatal("control was not released")
+		}
+	}
+	operator.refused(403, "forbidden", "POST", "/v1/sessions/"+id+"/interrupt", nil)
+
+	world.Provider.SetPermissions("operator")
+	_ = x.conn.SetReadDeadline(time.Now().Add(110 * time.Second))
+	for {
+		if _, _, err := x.conn.ReadMessage(); err != nil {
+			if !websocket.IsCloseError(err, 4401) {
+				t.Errorf("the open terminal closed with %v, want 4401", err)
+			}
+			break
+		}
+	}
+	operator.refused(401, "unauthenticated", "GET", "/v1/auth/me", nil)
+	open(t, "admin").ok("POST", "/v1/sessions/"+id+"/terminate", nil)
+}
+
+func TestDisableAndDeleteServer(t *testing.T) {
+	admin := open(t, "admin")
+	for _, s := range admin.ok("GET", "/v1/sessions?active=true&size=100", nil).list(t) {
+		admin.ok("POST", "/v1/sessions/"+s["id"].(string)+"/terminate", nil)
+	}
+	id := newSession(admin, "nonaktif", nil)
+	x := admin.terminal(id, "")
+	if s := admin.ok("PATCH", "/v1/servers/"+serverID, object{"enabled": false, "description": "istirahat"}).object(t); s["status"] != "disabled" || s["description"] != "istirahat" {
+		t.Errorf("server = %v, want disabled", s)
+	}
+	x.until("the loss", func() bool { return x.session["status"] == "disconnected" })
+	admin.refused(409, "server_not_connected", "POST", "/v1/sessions", object{"server_id": serverID, "name": "x"})
+	admin.refused(409, "server_not_connected", "POST", "/v1/sessions/"+id+"/terminate", nil)
+	admin.ok("PATCH", "/v1/servers/"+serverID, object{"enabled": true})
+	x.until("the return", func() bool { return x.session["status"] == "running" })
+
+	// Another machine at the same address.
+	if _, err := world.Machine("rm /etc/ssh/ssh_host_*; ssh-keygen -A >/dev/null; kill -HUP $(cat /run/sshd.pid); sleep 0.5; pkill -u jentera sshd"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "host_key_changed", 20*time.Second, func() bool {
+		return admin.ok("GET", "/v1/servers/"+serverID, nil).object(t)["status"] == "host_key_changed"
+	})
+	key := admin.ok("POST", "/v1/servers/"+serverID+"/host-key/scan", nil).object(t)
+	if key["trusted"] != false {
+		t.Errorf("scan of the new key = %v", key)
+	}
+	admin.ok("POST", "/v1/servers/"+serverID+"/connect", object{"fingerprint": key["fingerprint"]})
+	eventually(t, "session running again", 20*time.Second, func() bool {
+		return admin.ok("GET", "/v1/sessions/"+id, nil).object(t)["status"] == "running"
+	})
+	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
+
+	admin.ok("DELETE", "/v1/servers/"+serverID, nil)
+	_ = x.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for {
+		if _, _, err := x.conn.ReadMessage(); err != nil {
+			if !websocket.IsCloseError(err, 4404) {
+				t.Errorf("the terminal of a deleted server closed with %v, want 4404", err)
+			}
+			break
+		}
+	}
+	admin.refused(404, "not_found", "GET", "/v1/sessions/"+id, nil)
+
+	seen := map[any]bool{}
+	for _, e := range admin.ok("GET", "/v1/audit?size=1000", nil).list(t) {
+		seen[e["action"]] = true
+	}
+	for _, action := range strings.Fields(`auth.login auth.logout auth.access_revoked server.create server.update server.delete server.enrollment_create
+		server.enrollment_use server.connect server.host_key_changed session.create session.control_take session.interrupt session.terminate session.end
+		sudo.request sudo.approve sudo.deny sudo.cancel sudo.rule_create sudo.rule_revoke settings.update`) {
+		if !seen[action] {
+			t.Errorf("the audit log has no %s", action)
+		}
+	}
+}
