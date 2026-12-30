@@ -1899,7 +1899,7 @@ components:
       type: object
       required: [path, entries, truncated]
       properties:
-        path: { type: string, description: Path lengkap yang sebenarnya, symlink sudah diurai }
+        path: { type: string, description: "Path lengkap yang sebenarnya, symlink sudah diurai" }
         entries: { type: array, items: { $ref: "#/components/schemas/File" } }
         truncated: { type: boolean }
     Upload:
