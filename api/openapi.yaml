@@ -1279,7 +1279,6 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
   /v1/push:
     get:
-      x-planned: true
       tags: [push]
       operationId: getPush
       summary: Kunci dan perangkat untuk notifikasi
@@ -1298,13 +1297,12 @@ paths:
                   data: { $ref: "#/components/schemas/Push" }
   /v1/push/subscriptions:
     post:
-      x-planned: true
       tags: [push]
       operationId: subscribePush
       summary: Daftarkan perangkat ini
       description: |
-        Isinya hasil `PushSubscription.toJSON()`. Mendaftarkan `endpoint` yang sama memperbaruinya. Berhenti
-        sendiri saat login perangkat itu berakhir.
+        Isinya hasil `PushSubscription.toJSON()`. Mendaftarkan `endpoint` yang sama memperbaruinya. Satu login
+        punya satu langganan, jadi yang baru menggantikan yang lama. Berhenti sendiri saat login itu berakhir.
       requestBody:
         required: true
         content:
@@ -1326,7 +1324,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     patch:
-      x-planned: true
       tags: [push]
       operationId: updatePush
       summary: Pilih jenis notifikasi
@@ -1351,7 +1348,6 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     delete:
-      x-planned: true
       tags: [push]
       operationId: unsubscribePush
       summary: Hentikan notifikasi di perangkat itu
@@ -1364,7 +1360,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [push]
       operationId: testPush
       summary: Kirim notifikasi percobaan

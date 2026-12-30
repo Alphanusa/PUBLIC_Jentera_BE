@@ -30,6 +30,9 @@ import (
 	emergencyrepo "github.com/alphanusa/public_jentera_be/internal/modules/emergency/repository"
 	"github.com/alphanusa/public_jentera_be/internal/modules/events"
 	filescontroller "github.com/alphanusa/public_jentera_be/internal/modules/files/controller"
+	pushcontroller "github.com/alphanusa/public_jentera_be/internal/modules/push/controller"
+	pushrepo "github.com/alphanusa/public_jentera_be/internal/modules/push/repository"
+	pushservice "github.com/alphanusa/public_jentera_be/internal/modules/push/service"
 	recordingcontroller "github.com/alphanusa/public_jentera_be/internal/modules/recording/controller"
 	recordingrepo "github.com/alphanusa/public_jentera_be/internal/modules/recording/repository"
 	servercontroller "github.com/alphanusa/public_jentera_be/internal/modules/server/controller"
@@ -67,6 +70,15 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	stop := emergency.New(emergencyrepo.New(deps.DB), auditLog, hub)
 	approvals := approval.New(approvalRepo, servers, terminals, stop, auditLog, hub)
 	stop.OnStop(approvals)
+	pushes := pushservice.New(pushrepo.New(deps.DB), deps.Vault, env.PUBLIC_URL, common.IsDevelopment())
+	approvals.OnPending(func(ctx context.Context, request *approval.Approval) {
+		body := "Ada command yang menunggu persetujuan di " + request.Server.Name
+		if request.Session != nil {
+			body += ", sesi " + request.Session.Name
+		}
+		pushes.Send(ctx, pushservice.Notification{Permission: permission.SudoApprove, Kind: pushservice.KindApproval, ID: request.ID,
+			Title: "Izin sudo diminta", Body: body, Path: "/izin?id=" + request.ID.String(), ExpiresAt: &request.ExpiresAt})
+	})
 
 	servers.OnSudo(approvals.Serve)
 	servers.OnDeleted(terminals.ServerDeleted)
@@ -86,9 +98,10 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	approvalcontroller.Register(router, approvals, approvalRepo, auth, logins)
 	recordingcontroller.Register(router, recordings, terminals, auth)
 	settingscontroller.Register(router, approvals, recordings, auth, logins)
+	pushcontroller.Register(router, pushes, auth)
 	emergencycontroller.Register(router, stop, auth)
 	auditcontroller.Register(router, auditRepo, auth)
 	events.Register(deps.Lifetime, router, hub, auth)
 
-	return &Modules{Audit: auditLog, Logins: logins, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop, Recordings: recordings}
+	return &Modules{Audit: auditLog, Logins: logins, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop, Recordings: recordings, Push: pushes}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/internal/common/types"
 	authservice "github.com/alphanusa/public_jentera_be/internal/modules/auth/service"
 
+	pushservice "github.com/alphanusa/public_jentera_be/internal/modules/push/service"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/log"
 	"gorm.io/gorm"
@@ -43,6 +44,7 @@ type Modules struct {
 	Approvals  *approval.Service
 	Emergency  *emergency.Service
 	Recordings *recording.Service
+	Push       *pushservice.Service
 }
 
 func Init(app *fiber.App, deps Deps) *Modules {

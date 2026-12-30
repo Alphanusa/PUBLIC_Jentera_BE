@@ -1484,6 +1484,129 @@ func TestRecording(t *testing.T) {
 	admin.ok("PATCH", "/v1/settings", object{"recording_days": 7})
 }
 
+func TestPush(t *testing.T) {
+	admin, approver, viewer := open(t, "admin"), open(t, "penyetuju"), open(t, "pengamat")
+	kinds := []string{"approval", "agent_done", "approval"}
+	subscribe := func(b *browser, phone *mock.Phone) object {
+		endpoint, keys := phone.Subscription()
+		return b.ok("POST", "/v1/push/subscriptions", object{"endpoint": endpoint, "keys": keys, "name": "HP " + b.name, "kinds": kinds}).object(t)
+	}
+	key := admin.ok("GET", "/v1/push", nil).object(t)["public_key"].(string)
+	phones := []*mock.Phone{must(mock.NewPhone(key)), must(mock.NewPhone(key)), must(mock.NewPhone(key))}
+	for _, phone := range phones {
+		defer phone.Close()
+	}
+	got := func(phone *mock.Phone, within time.Duration) object {
+		t.Helper()
+		select {
+		case message := <-phone.Received:
+			return message
+		case <-time.After(within):
+			return nil
+		}
+	}
+
+	endpoint, keys := phones[0].Subscription()
+	for name, bad := range map[string]object{
+		"kind":   {"endpoint": endpoint, "keys": keys, "name": "x", "kinds": []string{"semua"}},
+		"key":    {"endpoint": endpoint, "keys": object{"p256dh": "AAAA", "auth": keys["auth"]}, "name": "x", "kinds": kinds},
+		"secret": {"endpoint": endpoint, "keys": object{"p256dh": keys["p256dh"], "auth": "AAAA"}, "name": "x", "kinds": kinds},
+		"none":   {"endpoint": endpoint, "name": "x", "kinds": kinds},
+	} {
+		if a := admin.call("POST", "/v1/push/subscriptions", bad); a.status != 400 {
+			t.Errorf("a bad %s was accepted: %d", name, a.status)
+		}
+	}
+	first := subscribe(admin, phones[0])
+	if first["current"] != true || len(first["kinds"].([]any)) != 2 || first["endpoint"] != endpoint {
+		t.Errorf("subscription = %v", first)
+	}
+	if again := subscribe(admin, phones[0]); again["id"] != first["id"] {
+		t.Error("subscribing again made another subscription")
+	}
+	subscribe(approver, phones[1])
+	seen := subscribe(viewer, phones[2])
+	path := "/v1/push/subscriptions/" + first["id"].(string)
+	viewer.refused(404, "not_found", "PATCH", path, object{"kinds": kinds})
+	viewer.refused(404, "not_found", "DELETE", path, nil)
+	viewer.refused(404, "not_found", "POST", path+"/test", nil)
+	if list := viewer.ok("GET", "/v1/push", nil).object(t)["subscriptions"].([]any); len(list) != 1 || list[0].(object)["id"] != seen["id"] {
+		t.Errorf("subscriptions of the viewer = %v", list)
+	}
+
+	admin.ok("POST", path+"/test", nil)
+	if m := got(phones[0], 5*time.Second); m["type"] != "test" || m["id"] != nil || m["title"] == "" {
+		t.Errorf("test message = %v", m)
+	}
+	phones[0].Answer <- 403
+	admin.refused(502, "push_failed", "POST", path+"/test", nil)
+
+	// A request reaches those who can approve, also when the push service fails at first.
+	id := newSession(admin, "pemberitahuan", nil)
+	x := admin.terminal(id, "")
+	phones[1].Answer <- 503
+	x.types("jentera-sudo id -un\r")
+	request := pending(admin, "id -un")
+	for _, phone := range phones[:2] {
+		m := got(phone, 10*time.Second)
+		if m["type"] != "approval" || m["id"] != request["id"] || m["path"] != "/izin?id="+request["id"].(string) || m["expires_at"] == nil ||
+			!strings.Contains(m["body"].(string), "pemberitahuan") || strings.Contains(fmt.Sprint(m), "id -un") {
+			t.Errorf("message = %v", m)
+		}
+	}
+	admin.ok("POST", "/v1/approvals/"+request["id"].(string)+"/approve", object{"always": true})
+	x.shows("root")
+	// What the rule answers bothers nobody, and neither does a kind that was turned off.
+	x.screen.Reset()
+	x.types("jentera-sudo id -un\r")
+	x.shows("root")
+	admin.ok("PATCH", path, object{"kinds": []string{}})
+	x.types("jentera-sudo id -gn\r")
+	request = pending(admin, "id -gn")
+	if m := got(phones[1], 10*time.Second); m["id"] != request["id"] {
+		t.Errorf("message = %v", m)
+	}
+	for i, phone := range phones {
+		if m := got(phone, 500*time.Millisecond); m != nil {
+			t.Errorf("phone %d also got %v", i, m)
+		}
+	}
+	admin.ok("POST", "/v1/approvals/"+request["id"].(string)+"/deny", nil)
+	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
+
+	// The keys survive a restart, and a device that is gone is forgotten.
+	if err := world.StopAPI(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.StartAPI(); err != nil {
+		t.Fatal(err)
+	}
+	if admin.ok("GET", "/v1/push", nil).object(t)["public_key"] != key {
+		t.Error("a restart changed the key")
+	}
+	admin.ok("POST", path+"/test", nil)
+	phones[0].Answer <- 410
+	admin.refused(502, "push_failed", "POST", path+"/test", nil)
+	admin.refused(404, "not_found", "POST", path+"/test", nil)
+
+	// It ends with the login. The endpoint moves to the next login on that device.
+	delete(loggedIn, "penyetuju")
+	next := open(t, "penyetuju")
+	subscribe(next, phones[1])
+	if list := next.ok("GET", "/v1/push", nil).object(t)["subscriptions"].([]any); len(list) != 1 || list[0].(object)["current"] != true {
+		t.Errorf("subscriptions after another login = %v", list)
+	}
+	next.ok("POST", "/v1/auth/logout", nil)
+	delete(loggedIn, "penyetuju")
+	if list := open(t, "penyetuju").ok("GET", "/v1/push", nil).object(t)["subscriptions"].([]any); len(list) != 0 {
+		t.Errorf("subscriptions after the logout = %v", list)
+	}
+	viewer.ok("DELETE", "/v1/push/subscriptions/"+seen["id"].(string), nil)
+	for _, rule := range admin.ok("GET", "/v1/approval-rules", nil).list(t) {
+		admin.ok("DELETE", "/v1/approval-rules/"+rule["id"].(string), nil)
+	}
+}
+
 func TestLostPermissions(t *testing.T) {
 	operator := open(t, "operator")
 	id := newSession(operator, "dicabut", nil)
