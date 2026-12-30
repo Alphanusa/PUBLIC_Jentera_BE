@@ -5,10 +5,13 @@ API Jentera, ditulis dengan Go, [Fiber](https://gofiber.io/) v3, dan PostgreSQL.
 - **Login** lewat Logto atau penyedia OpenID Connect lain, dengan permission yang dicek di backend.
 - **Tambah server** lewat [Jentera Agent](https://github.com/Alphanusa/PUBLIC_Jentera_Agent): satu link instalasi sekali pakai, lalu fingerprint server dicocokkan.
 - **Terminal live** lewat SSH: shell biasa milik user `jentera`, boleh beberapa sekaligus, dan tetap berjalan saat browser ditutup.
+- **PC Windows** yang menghubungi Jentera sendiri lewat aplikasi desktop, tanpa port terbuka.
+- **File** di server lewat SFTP: lihat, cari, ubah, unggah sampai 10 GiB, dan unduh.
+- **Stop darurat** untuk semua AI dan semua izin sudo.
 - **Izin sudo**: setiap command root menunggu persetujuan, dan persetujuan ditandatangani untuk command itu saja.
 - **Audit** untuk semua tindakan di atas.
 
-MCP, leader dan worker, task, pemakaian AI, rekaman terminal, dan emergency stop belum ada di tahap ini.
+MCP, leader dan worker, task, pemakaian AI, rekaman terminal, dan notifikasi menyusul.
 
 ## Mencoba tanpa Logto dan tanpa server
 
@@ -134,6 +137,7 @@ core/                 Inti, dipakai bersama aplikasi desktop nanti
 ├── terminal/         Terminal di server Linux (tmux) dan PC Windows (Agent), buffer output, kendali
 ├── approval/         Permintaan izin sudo dan tanda tangannya
 ├── emergency/        Stop darurat
+├── files/            File di server lewat SFTP
 ├── audit/            Catatan audit
 └── permission/       Nama permission
 internal/             Khusus server

@@ -23,6 +23,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
+	"github.com/alphanusa/public_jentera_be/core/files"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 )
@@ -45,6 +46,7 @@ type Deps struct {
 	Servers     *server.Service
 	Terminals   *terminal.Service
 	Sessions    func(ctx context.Context, filter terminal.Filter, limit int) ([]terminal.Record, error)
+	Files       *files.Service
 	Actions     *action.Service
 	Approvals   *approval.Service
 	Emergency   *emergency.Service
@@ -79,6 +81,7 @@ func New(deps Deps) *Server {
 	s.addServers()
 	s.addSessions()
 	s.addCommands()
+	s.addFiles()
 	s.addReviews()
 	return s
 }

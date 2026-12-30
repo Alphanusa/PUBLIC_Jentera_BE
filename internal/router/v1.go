@@ -16,6 +16,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
+	"github.com/alphanusa/public_jentera_be/core/files"
 	"github.com/alphanusa/public_jentera_be/core/mcp"
 	"github.com/alphanusa/public_jentera_be/core/permission"
 	"github.com/alphanusa/public_jentera_be/core/server"
@@ -37,6 +38,7 @@ import (
 	emergencycontroller "github.com/alphanusa/public_jentera_be/internal/modules/emergency/controller"
 	emergencyrepo "github.com/alphanusa/public_jentera_be/internal/modules/emergency/repository"
 	"github.com/alphanusa/public_jentera_be/internal/modules/events"
+	filescontroller "github.com/alphanusa/public_jentera_be/internal/modules/files/controller"
 	"github.com/alphanusa/public_jentera_be/internal/modules/oauth"
 	servercontroller "github.com/alphanusa/public_jentera_be/internal/modules/server/controller"
 	serverrepo "github.com/alphanusa/public_jentera_be/internal/modules/server/repository"
@@ -93,14 +95,19 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	connections.OnRevoked(func(_ context.Context, id uuid.UUID) { actions.StopConnection(id) })
 	apps := oauth.New(oauth.NewRepository(deps.DB), connections, oauth.NewDocumentClient(), env.PUBLIC_URL)
 
-	tools := mcp.New(mcp.Deps{Tokens: apps, Connections: connections, Servers: servers, Terminals: terminals, Sessions: terminalRepo.Recent, Actions: actions,
+	serverFiles := files.New(servers, auditLog)
+	tools := mcp.New(mcp.Deps{Files: serverFiles, Tokens: apps, Connections: connections, Servers: servers, Terminals: terminals, Sessions: terminalRepo.Recent, Actions: actions,
 		Approvals: approvals, Emergency: stop, AuditLog: auditRepo.OfConnection, Name: env.JENTERA_NAME, Version: api.Version(), MetadataURL: env.PUBLIC_URL + oauth.MetadataPath})
-	app.All("/mcp", adaptor.HTTPHandler(tools.Handler()))
+	mcpHandler := adaptor.HTTPHandler(tools.Handler())
+	app.Post("/mcp", mcpHandler)
+	app.Get("/mcp", mcpHandler)
+	app.Delete("/mcp", mcpHandler)
 
 	authcontroller.Register(router, logins, auth, deps.Cache, env.PUBLIC_URL, loginMaxTime)
 	servercontroller.RegisterInstall(app, servers)
 	servercontroller.Register(router, servers, auth)
 	servercontroller.RegisterAgent(deps.Lifetime, router, servers, deps.Cache)
+	filescontroller.Register(router, serverFiles, auth)
 	terminalcontroller.Register(deps.Lifetime, router, terminals, terminalRepo, auth)
 	approvalcontroller.Register(router, approvals, approvalRepo, auth, logins)
 	emergencycontroller.Register(router, stop, auth)

@@ -878,7 +878,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [files]
       operationId: listFiles
       summary: Isi folder
@@ -905,7 +904,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [files]
       operationId: statFile
       summary: Keterangan satu file
@@ -931,7 +929,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [files]
       operationId: searchFiles
       summary: Cari nama file di dalam folder
@@ -958,7 +955,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [files]
       operationId: readFile
       summary: Baca atau unduh file
@@ -983,7 +979,6 @@ paths:
         "416": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
     put:
-      x-planned: true
       tags: [files]
       operationId: writeFile
       summary: Simpan file kecil, misalnya dari editor
@@ -1021,7 +1016,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [files]
       operationId: makeDirectory
       summary: Buat folder
@@ -1051,12 +1045,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [files]
       operationId: moveFile
       summary: Pindahkan atau ganti nama
       description: |
-        Butuh `session:control`. `409 file_exists` kalau tujuan sudah ada.
+        Butuh `session:control`. `409 file_exists` kalau tujuan sudah ada. `overwrite` hanya menimpa file, tidak pernah folder.
       requestBody:
         required: true
         content:
@@ -1081,12 +1074,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [files]
       operationId: copyFile
       summary: Salin file atau folder
       description: |
-        Butuh `session:control`. `409 file_exists` kalau tujuan sudah ada. Folder disalin beserta isinya.
+        Butuh `session:control`. `409 file_exists` kalau tujuan sudah ada. `overwrite` hanya menimpa file, tidak pernah folder. Folder disalin beserta isinya.
       requestBody:
         required: true
         content:
@@ -1111,7 +1103,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [files]
       operationId: chmodFile
       summary: Ubah izin file
@@ -1141,7 +1132,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [files]
       operationId: deleteFile
       summary: Hapus file atau folder
@@ -1161,7 +1151,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [files]
       operationId: startUpload
       summary: Mulai mengunggah file besar
@@ -1193,7 +1182,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [files]
       operationId: getUpload
       summary: Sampai mana unggahan ini
@@ -1212,7 +1200,6 @@ paths:
                   data: { $ref: "#/components/schemas/Upload" }
         "404": { $ref: "#/components/responses/Error" }
     put:
-      x-planned: true
       tags: [files]
       operationId: uploadChunk
       summary: Kirim satu potongan
@@ -1240,7 +1227,6 @@ paths:
         "413": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
     delete:
-      x-planned: true
       tags: [files]
       operationId: cancelUpload
       summary: Batalkan
@@ -1253,7 +1239,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [files]
       operationId: completeUpload
       summary: Selesaikan
@@ -1572,6 +1557,24 @@ paths:
       responses:
         "200": { description: Jawaban JSON-RPC, content: { application/json: { schema: { type: object } } } }
         "401": { description: "Token tidak ada atau tidak berlaku. `WWW-Authenticate` menunjuk metadata." }
+    get:
+      tags: [connections]
+      operationId: mcpStream
+      summary: Selalu dijawab 405
+      description: Jentera tidak mengirim pesan lebih dulu. Client MCP mencoba alamat ini dan menerima 405 sebagai jawaban itu.
+      security: [{ mcp: [] }]
+      responses:
+        "401": { description: Token tidak ada atau tidak berlaku }
+        "405": { description: Tidak didukung }
+    delete:
+      tags: [connections]
+      operationId: mcpEnd
+      summary: Selalu dijawab 405
+      description: Tidak ada sesi MCP yang disimpan, jadi tidak ada yang perlu diakhiri.
+      security: [{ mcp: [] }]
+      responses:
+        "401": { description: Token tidak ada atau tidak berlaku }
+        "405": { description: Tidak didukung }
   /v1/connection-requests/{id}:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string }, description: "`request` dari alamat halaman" }
@@ -3421,7 +3424,7 @@ components:
         path: { type: string }
         size: { type: integer }
         received: { type: integer, description: Offset potongan berikutnya }
-        chunk_size: { type: integer, examples: [2097152] }
+        chunk_size: { type: integer, examples: [1048576], description: "Potongan terbesar. Kirim yang lebih kecil kalau koneksi lambat: satu request harus selesai dalam 15 detik" }
         expires_at: { type: string, format: date-time }
     PushKind:
       type: string

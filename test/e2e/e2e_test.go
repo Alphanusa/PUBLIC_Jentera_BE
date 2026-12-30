@@ -26,8 +26,12 @@ import (
 	"time"
 
 	"github.com/fasthttp/websocket"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/files"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/test/mock"
 )
@@ -35,7 +39,7 @@ import (
 const base = "http://localhost:18080"
 
 var world = &mock.World{Root: "../..", Issuer: "http://localhost:19400", SSHPort: "12222", DBPort: "15434", API: base, PublicURL: base, Race: true,
-	Env: []string{"PERMISSION_CHECK_MINUTES=1", "LOG_LEVEL=warn", "TRUSTED_PROXY_HEADER=X-Real-Ip", "TRUSTED_PROXIES=127.0.0.1,::1"}}
+	Env: []string{"PERMISSION_CHECK_MINUTES=1", "LOG_LEVEL=warn", "HTTP_WRITE_TIMEOUT_SECONDS=2", "REQUEST_TIMEOUT_SECONDS=30", "TRUSTED_PROXY_HEADER=X-Real-Ip", "TRUSTED_PROXIES=127.0.0.1,::1"}}
 
 func TestMain(m *testing.M) {
 	code := 1
@@ -1007,22 +1011,214 @@ func TestEmergencyStop(t *testing.T) {
 	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
 }
 
-// Commands without a terminal have no route of their own yet: AI connections use them.
-func TestExec(t *testing.T) {
-	_, private, err := ed25519.GenerateKey(rand.Reader)
+// send makes a request with a raw body and returns the whole answer.
+func (b *browser) send(method, path string, body []byte, header http.Header) (*http.Response, []byte) {
+	b.t.Helper()
+	req := must(http.NewRequest(method, base+path, bytes.NewReader(body)))
+	for name, values := range header {
+		req.Header[name] = values
+	}
+	req.Header.Set("Origin", base)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	res, err := b.http.Do(req)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	return res, must(io.ReadAll(res.Body))
+}
+
+func TestFiles(t *testing.T) {
+	admin := open(t, "admin")
+	if out, err := world.Machine("rm -rf /tmp/uji; mkdir -m 755 /tmp/uji; chown jentera: /tmp/uji; ln -s /etc /tmp/uji/keluar; echo rahasia >/tmp/uji/root.txt; chmod 600 /tmp/uji/root.txt"); err != nil {
+		t.Fatal(out)
+	}
+	open(t, "pengamat").refused(403, "forbidden", "GET", "/v1/servers/"+serverID+"/files", nil)
+	if home := admin.ok("GET", "/v1/servers/"+serverID+"/files", nil).object(t); home["path"] != "/home/jentera" {
+		t.Errorf("home = %v", home["path"])
+	}
+	testFiles(t, admin, serverID, "/tmp/uji")
+
+	at := func(p string) string {
+		return "/v1/servers/" + serverID + "/files/content?path=" + url.QueryEscape("/tmp/uji/"+p)
+	}
+	admin.refused(409, "file_permission_denied", "GET", at("root.txt"), nil)
+	admin.refused(409, "not_a_file", "GET", at("keluar"), nil)
+	list := admin.ok("GET", "/v1/servers/"+serverID+"/files?path=/tmp/uji/keluar", nil).object(t)
+	if list["path"] != "/etc" {
+		t.Errorf("a symlink leads to %v", list["path"])
+	}
+	api := "/v1/servers/" + serverID + "/files/"
+	if f := admin.ok("GET", api+"stat?path=/tmp/uji/keluar", nil).object(t); f["type"] != "symlink" || f["target"] != "/etc" || f["target_type"] != "directory" {
+		t.Errorf("stat = %v", f)
+	}
+	// Permissions stay when a file is saved, and a link stays a link.
+	if out, err := world.Machine("cd /tmp/uji && echo a >jalan.sh && chown jentera: jalan.sh && chmod 750 jalan.sh && ln -s jalan.sh link.sh"); err != nil {
+		t.Fatal(out)
+	}
+	if res, body := admin.send("PUT", at("link.sh"), []byte("isi baru"), http.Header{"If-Match": {"*"}}); res.StatusCode != 200 {
+		t.Errorf("saving through a link: %s %s", res.Status, body)
+	}
+	if out, _ := world.Machine("cd /tmp/uji && stat -c '%a %U' jalan.sh && cat link.sh && readlink link.sh"); out != "750 jentera\nisi barujalan.sh\n" {
+		t.Errorf("after saving: %q", out)
+	}
+	if f := admin.ok("POST", api+"chmod", object{"path": "/tmp/uji/jalan.sh", "mode": "0600"}).object(t); f["mode"] != "0600" {
+		t.Errorf("chmod = %v", f)
+	}
+	admin.ok("POST", api+"copy", object{"from": "/tmp/uji/keluar", "to": "/tmp/uji/salinan"})
+	admin.ok("POST", api+"delete", object{"path": "/tmp/uji/salinan", "recursive": true})
+	if _, err := world.Machine("test -L /tmp/uji/keluar && test -e /etc/passwd && test ! -e /tmp/uji/salinan"); err != nil {
+		t.Error("deleting a link touched its target")
+	}
+	for _, p := range []string{"/", "/home", "/home/jentera"} {
+		admin.refused(409, "file_permission_denied", "POST", api+"delete", object{"path": p, "recursive": true})
+	}
+
+	large := make([]byte, 5<<20+123)
+	_, _ = rand.Read(large)
+	path := upload(t, admin, serverID, "/tmp/uji/besar.bin", large)
+	res, got := admin.send("GET", path+"&download=true", nil, nil)
+	if res.StatusCode != 200 || !bytes.Equal(got, large) || !strings.HasPrefix(res.Header.Get("Content-Disposition"), "attachment") {
+		t.Errorf("download: %s, %d bytes, %v", res.Status, len(got), res.Header)
+	}
+	res, got = admin.send("GET", path, nil, http.Header{"Range": {"bytes=3000000-"}})
+	if res.StatusCode != 206 || !bytes.Equal(got, large[3000000:]) {
+		t.Errorf("range: %s, %d bytes", res.Status, len(got))
+	}
+	if res, _ = admin.send("GET", path, nil, http.Header{"Range": {"bytes=99999999-"}}); res.StatusCode != 416 {
+		t.Errorf("range after the end: %s", res.Status)
+	}
+
+	// A download may take longer than the write timeout.
+	if out, err := world.Machine("head -c 60000000 /dev/zero >/tmp/uji/panjang && chmod 644 /tmp/uji/panjang"); err != nil {
+		t.Fatal(out)
+	}
+	slow, err := admin.http.Get(base + at("panjang"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	total := int64(0)
+	for range 4 {
+		time.Sleep(time.Second)
+		n, _ := io.CopyN(io.Discard, slow.Body, 10_000_000)
+		total += n
+	}
+	n, err := io.Copy(io.Discard, slow.Body)
+	_ = slow.Body.Close()
+	if total += n; total != 60_000_000 {
+		t.Errorf("a slow download ended after %d bytes: %v", total, err)
+	}
+
+	// The folders that an AI connection may use.
+	svc := files.New(oneServer{t}, audit.New(nil))
+	roots := []string{"/tmp/uji"}
+	if _, err := svc.List(t.Context(), uuid.Nil, roots, "/tmp/uji"); err != nil {
+		t.Error(err)
+	}
+	for _, p := range []string{"/tmp", "/etc/passwd", "/tmp/uji/keluar/passwd", "/tmp/uji/../../etc/passwd", "/tmp/ujian"} {
+		if _, err := svc.Read(t.Context(), uuid.Nil, roots, p, 0, 100); core.ErrorCode(err) != "file_permission_denied" {
+			t.Errorf("reading %s outside the roots: %v", p, err)
+		}
+	}
+}
+
+// upload sends data in chunks and returns the address to read it.
+func upload(t *testing.T, b *browser, server, p string, data []byte) string {
+	t.Helper()
+	u := b.ok("POST", "/v1/servers/"+server+"/uploads", object{"path": p, "size": len(data), "purpose": "uji unggah"}).object(t)
+	path, chunk := "/v1/uploads/"+u["id"].(string), int(u["chunk_size"].(float64))
+	b.refused(409, "upload_incomplete", "POST", path+"/complete", nil)
+	open(t, "operator").refused(404, "not_found", "GET", path, nil)
+	for offset := 0; offset < len(data); offset += chunk {
+		part := data[offset:min(offset+chunk, len(data))]
+		address := fmt.Sprintf("%s?offset=%d", path, offset)
+		if res, body := b.send("PUT", address, part, nil); res.StatusCode != 200 {
+			t.Fatalf("chunk at %d: %s %s", offset, res.Status, body)
+		}
+		if res, body := b.send("PUT", address, part, nil); res.StatusCode != 409 && res.StatusCode != 413 {
+			t.Fatalf("the same chunk again: %s %s", res.Status, body)
+		}
+	}
+	b.ok("POST", path+"/complete", nil)
+	b.refused(409, "file_exists", "POST", "/v1/servers/"+server+"/uploads", object{"path": p, "size": 1})
+	return "/v1/servers/" + server + "/files/content?path=" + url.QueryEscape(p)
+}
+
+// testFiles does what works the same on every platform in folder, which is empty or not.
+func testFiles(t *testing.T, b *browser, server, folder string) {
+	t.Helper()
+	api := "/v1/servers/" + server + "/files"
+	at := func(p string) string {
+		return api + "/content?path=" + url.QueryEscape(folder+"/"+p) + "&purpose=catatan"
+	}
+	status := func(want int, res *http.Response, body []byte) {
+		t.Helper()
+		if res.StatusCode != want {
+			t.Errorf("%s: %s %s, want %d", res.Request.URL, res.Status, body, want)
+		}
+	}
+	b.refused(404, "file_not_found", "GET", at("tidak ada"), nil)
+	b.refused(400, "validation_error", "GET", api+"?path=relatif", nil)
+	b.ok("POST", api+"/mkdir", object{"path": folder + "/Baru"})
+	b.refused(409, "file_exists", "POST", api+"/mkdir", object{"path": folder + "/Baru"})
+
+	name := "Baru/catatan é.txt"
+	res, body := b.send("PUT", at(name), []byte("satu"), nil)
+	status(200, res, body)
+	first := res.Header.Get("ETag")
+	res, body = b.send("PUT", at(name), []byte("dua"), nil)
+	status(409, res, body) // exists
+	res, body = b.send("GET", at(name), nil, nil)
+	status(200, res, body)
+	if string(body) != "satu" || res.Header.Get("ETag") != first || res.Header.Get("Content-Type") != "application/octet-stream" {
+		t.Errorf("read %q %v", body, res.Header)
+	}
+	res, body = b.send("PUT", at(name), []byte("dua"), http.Header{"If-Match": {first}})
+	status(200, res, body)
+	res, body = b.send("PUT", at(name), []byte("tiga"), http.Header{"If-Match": {first}})
+	status(409, res, body) // changed
+	res, body = b.send("PUT", at("besar"), make([]byte, 2<<20+1), nil)
+	status(413, res, body)
+
+	b.ok("POST", api+"/move", object{"from": folder + "/" + name, "to": folder + "/Baru/pindah.txt"})
+	list := b.ok("GET", api+"?path="+url.QueryEscape(folder+"/Baru"), nil).object(t)["entries"].([]any)
+	if len(list) != 1 || list[0].(object)["name"] != "pindah.txt" || list[0].(object)["size"] != 3.0 {
+		t.Errorf("list = %v", list)
+	}
+	found := b.ok("GET", api+"/search?q=PINDAH&path="+url.QueryEscape(folder), nil).object(t)["entries"].([]any)
+	if len(found) != 1 || found[0].(object)["path"] != folder+"/Baru/pindah.txt" {
+		t.Errorf("found = %v", found)
+	}
+	b.refused(409, "directory_not_empty", "POST", api+"/delete", object{"path": folder + "/Baru"})
+	b.ok("POST", api+"/delete", object{"path": folder + "/Baru", "recursive": true})
+	b.refused(404, "file_not_found", "GET", api+"/stat?path="+url.QueryEscape(folder+"/Baru"), nil)
+}
+
+// oneServer is the pretend server for tests of what has no route yet.
+type oneServer struct{ t *testing.T }
+
+func (s oneServer) Name(context.Context, uuid.UUID) (string, error) { return "uji", nil }
+
+func (s oneServer) Dial(context.Context, uuid.UUID) (*server.Conn, error) {
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
 	}
 	key := must(ssh.NewSignerFromKey(private))
 	if out, err := world.Machine("echo '" + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey()))) + "' >>/etc/ssh/jentera/authorized_keys"); err != nil {
-		t.Fatal(out)
+		s.t.Fatal(out)
 	}
 	client, err := ssh.Dial("tcp", "127.0.0.1:12222", &ssh.ClientConfig{User: "jentera", Auth: []ssh.AuthMethod{ssh.PublicKeys(key)},
 		HostKeyCallback: ssh.InsecureIgnoreHostKey()}) //nolint:gosec // the pretend server
+	return &server.Conn{Client: client, Platform: server.PlatformLinux}, err
+}
+
+// Commands without a terminal have no route of their own yet: AI connections use them.
+func TestExec(t *testing.T) {
+	conn, err := oneServer{t}.Dial(t.Context(), uuid.Nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := &server.Conn{Client: client, Platform: server.PlatformLinux}
 	defer func() { _ = conn.Close() }()
 	run := func(in server.ExecInput) (string, int) {
 		t.Helper()
@@ -1100,6 +1296,8 @@ func TestWindowsPC(t *testing.T) {
 		t.Errorf("server = %v", s)
 	}
 	admin.ok("POST", path+"/check", nil)
+	testFiles(t, admin, pc.ServerID, t.TempDir())
+	upload(t, admin, pc.ServerID, t.TempDir()+"/unggahan", []byte("lewat PC"))
 
 	admin.refused(400, "working_directory_missing", "POST", "/v1/sessions", object{"server_id": pc.ServerID, "name": "x", "working_directory": "/tidak/ada"})
 	id := admin.ok("POST", "/v1/sessions", object{"server_id": pc.ServerID, "name": "di pc", "working_directory": "/tmp", "cols": 90, "rows": 20}).object(t)["id"].(string)
