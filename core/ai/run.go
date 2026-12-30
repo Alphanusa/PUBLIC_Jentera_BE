@@ -1,0 +1,574 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/server"
+	"github.com/alphanusa/public_jentera_be/core/terminal"
+)
+
+// maxArgument is how long a prompt on a command line may be. Linux allows 128 KiB.
+const maxArgument = 60_000
+
+// Usage is what the programs say was used. Nil means that they did not say.
+type Usage struct {
+	InputTokens  *int64    `json:"input_tokens"` // with the cached ones
+	OutputTokens *int64    `json:"output_tokens"`
+	CachedTokens *int64    `json:"cached_tokens"`
+	TotalTokens  *int64    `json:"total_tokens"`
+	CostUSD      *float64  `json:"cost_usd"`
+	MeasuredAt   time.Time `json:"measured_at"`
+}
+
+// NewUsage returns nil when nothing was measured.
+func NewUsage(input, output, cached *int64, cost *float64, at *time.Time) *Usage {
+	if at == nil || input == nil && output == nil && cost == nil {
+		return nil
+	}
+	u := &Usage{InputTokens: input, OutputTokens: output, CachedTokens: cached, CostUSD: cost, MeasuredAt: *at}
+	if input != nil && output != nil {
+		total := *input + *output
+		u.TotalTokens = &total
+	}
+	return u
+}
+
+// Run is one Codex or Claude Code in a terminal session, as the API shows it.
+type Run struct {
+	ID        uuid.UUID  `json:"id"`
+	Session   core.Ref   `json:"session"`
+	Server    core.Ref   `json:"server"`
+	Provider  string     `json:"provider"`
+	Account   core.Ref   `json:"account"`
+	Model     string     `json:"model"`
+	ModelUsed *string    `json:"model_used"`
+	Effort    *string    `json:"effort"`
+	State     string     `json:"state"`
+	Chat      *core.Ref  `json:"chat"`
+	Task      *core.Ref  `json:"task"`
+	StartedBy core.Ref   `json:"started_by"`
+	Usage     *Usage     `json:"usage"`
+	StartedAt time.Time  `json:"started_at"`
+	EndedAt   *time.Time `json:"ended_at"`
+}
+
+// ViewRun returns a stored run as the API shows it.
+func ViewRun(r *RunRecord) *Run {
+	v := &Run{ID: r.ID, Session: core.Ref{Name: r.SessionName}, Server: core.Ref{ID: r.ServerID, Name: r.ServerName}, Provider: r.Provider,
+		Account: core.Ref{ID: r.AccountID, Name: r.AccountLabel}, Model: r.Model, ModelUsed: r.ModelUsed, Effort: r.Effort, State: r.State,
+		Chat: core.RefOf(r.ChatID, r.ChatName), Task: core.RefOf(r.TaskID, r.TaskTitle), StartedBy: core.Ref{ID: r.StartedByID, Name: r.StartedByName},
+		Usage: r.usage(), StartedAt: r.StartedAt, EndedAt: r.EndedAt}
+	if r.SessionID != nil {
+		v.Session.ID = *r.SessionID
+	}
+	return v
+}
+
+func (r *RunRecord) usage() *Usage {
+	return NewUsage(r.InputTokens, r.OutputTokens, r.CachedTokens, r.CostUSD, r.MeasuredAt)
+}
+
+// StartInput is a new run.
+type StartInput struct {
+	ServerID   uuid.UUID
+	AccountID  uuid.UUID
+	Model      string // "" for the default of the account
+	Effort     string
+	Name       string // "" for the names of the program and account
+	Purpose    string
+	Folder     string
+	Prompt     string
+	Cols, Rows int
+	Task       *core.Ref
+	// Resume is the conversation of an earlier run that goes on.
+	Resume string
+}
+
+func conflict(code, message string) *core.APIError { return core.Conflict(code, message) }
+
+var (
+	errNotAllowed = conflict("account_not_allowed", "Akun itu tidak boleh dipakai di server ini, atau milik orang lain")
+	errFull       = conflict("account_full", "Akun itu sudah mencapai batas sesinya")
+	errMissing    = conflict("cli_missing", "Program resminya belum terpasang di server itu")
+	// ErrFull is errFull before it has a text.
+	ErrFull = errors.New("the account has its number of runs already")
+	// ErrInUse means that runs of the account have not ended.
+	ErrInUse = errors.New("the account is in use")
+)
+
+// choose returns the model for a run, if the account may use it.
+func (a *AccountRecord) choose(model, effort string) (string, error) {
+	if model == "" && a.DefaultModel != nil {
+		model = *a.DefaultModel
+	}
+	if len(a.Models) == 0 {
+		return model, nil
+	}
+	i := slices.IndexFunc(a.Models, func(m Model) bool { return m.ID == model })
+	if i < 0 || effort != "" && len(a.Models[i].Efforts) > 0 && !slices.Contains(a.Models[i].Efforts, effort) {
+		err := conflict("model_not_allowed", "Model atau effort itu tidak diizinkan untuk akun ini")
+		err.Data = map[string]any{"models": a.Models}
+		return "", err
+	}
+	return model, nil
+}
+
+// ready reports why an account cannot start on a server now, by what is known.
+func ready(i *InstallRecord) error {
+	switch i.Status {
+	case LoggedIn:
+		return nil
+	case OtherAccount:
+		return conflict("other_account", "Program di server itu login dengan akun lain. Pilih Login ulang atau Pakai akun ini di halaman Akun AI")
+	case CLIMissing:
+		return errMissing
+	case Unknown:
+		return conflict("account_logged_out", "Status login akun itu di server ini tidak bisa dipastikan. Coba Cek status")
+	}
+	return conflict("account_logged_out", "Akun itu belum login di server ini, atau loginnya sudah habis")
+}
+
+// Run opens a terminal with Codex or Claude Code. The account and its login are checked
+// right before, and never replaced by another.
+func (s *Service) Run(ctx context.Context, v Viewer, in StartInput) (*terminal.Session, error) {
+	session, err := s.run(ctx, v, in)
+	details := map[string]any{"account_id": in.AccountID, "model": in.Model, "working_directory": in.Folder}
+	entry := audit.Entry{Action: "ai.run", Server: core.Ref{ID: in.ServerID}, Details: details}
+	if err != nil {
+		var known *core.APIError
+		if !errors.As(err, &known) {
+			return nil, err
+		}
+		entry.Outcome, details["error"] = audit.Failed, known.Code
+	} else {
+		entry.Server, entry.Session = session.Server, core.Ref{ID: session.ID, Name: session.Name}
+	}
+	s.audit.Record(ctx, entry)
+	return session, err
+}
+
+func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (*terminal.Session, error) {
+	account, err := s.repo.Account(ctx, in.AccountID)
+	if errors.Is(err, core.ErrNotFound) || err == nil && !v.CanUse(account) {
+		return nil, errNotAllowed
+	}
+	if err != nil {
+		return nil, err
+	}
+	install, err := s.repo.Install(ctx, account.ID, in.ServerID)
+	if errors.Is(err, core.ErrNotFound) || err == nil && !install.Enabled {
+		return nil, errNotAllowed
+	}
+	if err != nil {
+		return nil, err
+	}
+	model, err := account.choose(in.Model, in.Effort)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := s.servers.Dial(ctx, in.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+	found, err := lookAt(ctx, conn)
+	if err != nil {
+		return nil, failed("Looking for the program failed", in.ServerID, err)
+	}
+	if err := s.checkInstall(ctx, conn, found, account, install); err != nil {
+		return nil, err
+	}
+	if err := ready(install); err != nil {
+		return nil, err
+	}
+
+	actor, via, now := core.Actor(ctx), core.ViaFrom(ctx), time.Now()
+	run := &RunRecord{ID: core.NewID(), SessionName: in.Name, ServerID: in.ServerID, ServerName: install.ServerName, Provider: account.Provider,
+		AccountID: account.ID, AccountLabel: account.Label, Model: model, Effort: text(in.Effort), State: Starting, StateAt: now,
+		StartedByID: actor.ID, StartedByName: actor.Name, Conversation: in.Resume, Folder: in.Folder, StartedAt: now}
+	if run.SessionName == "" {
+		run.SessionName = productName[account.Provider] + " · " + account.Label
+	}
+	if via.Connection.ID != uuid.Nil {
+		run.ConnectionID = &via.Connection.ID
+	}
+	if via.Chat != nil {
+		run.ChatID, run.ChatName = &via.Chat.ID, &via.Chat.Name
+	}
+	if in.Task != nil {
+		run.TaskID, run.TaskTitle = &in.Task.ID, &in.Task.Name
+	}
+	if err := s.repo.StartRun(ctx, run); errors.Is(err, ErrFull) {
+		return nil, errFull
+	} else if err != nil {
+		return nil, err
+	}
+	undo := func() {
+		if err := s.repo.DeleteRun(context.WithoutCancel(ctx), run.ID); err != nil {
+			slog.Error("Removing a run that did not start failed", "error", err)
+		}
+	}
+	p := found.programs[account.Provider].of(found.home, account)
+	command, env, err := p.command(ctx, conn, found, run, in)
+	if err != nil {
+		undo()
+		return nil, failed("Preparing a run failed", in.ServerID, err)
+	}
+	session, err := s.terminals.Create(ctx, terminal.Input{ServerID: in.ServerID, Name: run.SessionName, Purpose: in.Purpose, WorkingDirectory: in.Folder,
+		Cols: in.Cols, Rows: in.Rows, Command: command, Env: env})
+	if err != nil {
+		undo()
+		return nil, err
+	}
+	run.SessionID = &session.ID
+	columns := []string{"session_id"}
+	if conn.Platform == server.PlatformWindows {
+		// shortcut: the hooks were not tried on Windows, so what the agent does there
+		// is not known. Add them when they were.
+		run.State, columns = Unknown, append(columns, "state")
+	}
+	if err := s.repo.UpdateRun(context.WithoutCancel(ctx), run, columns...); err != nil {
+		return nil, err
+	}
+	s.runChanged(ctx, run)
+	s.watch(in.ServerID)
+	return s.terminals.Get(ctx, session.ID)
+}
+
+func failed(what string, serverID uuid.UUID, err error) error {
+	slog.Error(what, "server_id", serverID, "error", err)
+	return core.NewError(http.StatusBadGateway, "terminal_failed", "Program tidak bisa dimulai di server")
+}
+
+// hook is what the programs run for every event: it adds the event to a file that Jentera
+// reads. The programs give it on stdin.
+const hook = `line=$(tr -d '\n'); printf '%s\n' "$line" >> "$JENTERA_EVENTS"`
+
+// The events that say what the agent is doing.
+var hookEvents = map[string][]string{
+	Codex:  {"SessionStart", "UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop", "Interrupt", "PostModelRequest"},
+	Claude: {"SessionStart", "UserPromptSubmit", "PermissionRequest", "Notification", "PostToolUse", "Stop", "StopFailure", "Interrupt"},
+}
+
+// codexHooks returns the options that set the hooks for one run, without a change to the
+// settings of the person. Codex runs only hooks whose hash it was told to trust.
+func (p program) codexHooks(ctx context.Context, conn *server.Conn, folder string) []string {
+	quote := func(v string) string { raw, _ := json.Marshal(v); return string(raw) } // also a string of TOML
+	options := []string{}
+	for _, event := range hookEvents[Codex] {
+		options = append(options, "-c", "hooks."+event+`=[{hooks=[{type="command",command=`+quote(hook)+`}]}]`)
+	}
+	results, err := p.ask(ctx, conn, options, request{"hooks/list", map[string]any{"cwds": []string{folder}}})
+	var answer struct {
+		Data []struct {
+			Hooks []struct {
+				Key, Command, Source, CurrentHash string
+			}
+		}
+	}
+	if err != nil || json.Unmarshal(results[0], &answer) != nil {
+		slog.Warn("Codex takes no hooks, so what it does stays unknown", "error", err)
+		return nil
+	}
+	trusted := []string{}
+	for _, d := range answer.Data {
+		for _, h := range d.Hooks {
+			if h.Source == "sessionFlags" && h.Command == hook {
+				trusted = append(trusted, quote(h.Key)+"={trusted_hash="+quote(h.CurrentHash)+"}")
+			}
+		}
+	}
+	return append(options, "-c", "hooks.state={"+strings.Join(trusted, ",")+"}")
+}
+
+// command writes the files of a run to the server and returns what the terminal runs.
+func (p program) command(ctx context.Context, conn *server.Conn, found *survey, run *RunRecord, in StartInput) (command []string, env map[string]string, err error) {
+	windows := conn.Platform == server.PlatformWindows
+	args, prompt := []string{}, in.Prompt
+	if p.provider == Codex {
+		if run.Conversation != "" {
+			args = append(args, "resume")
+		}
+		args = append(args, "--no-daemon", "-c", "check_for_update_on_startup=false")
+		if run.Model != "" {
+			args = append(args, "-m", run.Model)
+		}
+		if run.Effort != nil {
+			args = append(args, "-c", "model_reasoning_effort="+*run.Effort)
+		}
+		if !windows {
+			args = append(args, p.codexHooks(ctx, conn, in.Folder)...)
+		}
+		if run.Conversation != "" {
+			args = append(args, run.Conversation)
+		}
+	} else {
+		if run.Conversation != "" {
+			args = append(args, "--resume", run.Conversation)
+		} else {
+			run.Conversation = run.ID.String()
+			args = append(args, "--session-id", run.Conversation)
+		}
+		if run.Model != "" {
+			args = append(args, "--model", run.Model)
+		}
+		if run.Effort != nil {
+			args = append(args, "--effort", *run.Effort)
+		}
+	}
+	if windows {
+		if prompt != "" {
+			args = append(args, "--", prompt)
+		}
+		return append([]string{p.path}, args...), p.env(), nil
+	}
+
+	dir := found.home + "/.jentera/runs/" + run.ID.String()
+	if p.provider == Claude {
+		args = append(args, "--settings", dir+"/settings.json")
+	}
+	start := "#!/bin/sh\n" + p.shell() + "JENTERA_EVENTS=" + server.Quote(dir+"/events") + "; export JENTERA_EVENTS\n" + server.Quote(p.path)
+	for _, arg := range args {
+		start += " " + server.Quote(arg)
+	}
+	switch {
+	case len(prompt) > maxArgument:
+		start += " -- " + server.Quote("Read the file "+dir+"/prompt and do what it says.")
+	case prompt != "":
+		start += ` -- "$(cat ` + server.Quote(dir+"/prompt") + `)"`
+	}
+	start += "\ncode=$?\nprintf '{\"jentera_exit\":%s}\\n' \"$code\" >> \"$JENTERA_EVENTS\"\nexit \"$code\"\n"
+	script := "set -e; umask 077; mkdir -p " + server.Quote(dir) + "; cd " + server.Quote(dir) + "; cat > prompt; : > events\n" +
+		"find .. -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + 2>/dev/null || true\n" +
+		"printf %s " + server.Quote(start) + " > start\n"
+	if p.provider == Claude {
+		settings, err := json.Marshal(p.settings(found.folders[run.AccountID.String()].key))
+		if err != nil {
+			return nil, nil, err
+		}
+		script += "printf %s " + server.Quote(string(settings)) + " > settings.json\n"
+	}
+	if _, err := output(ctx, conn, server.ExecInput{Script: script, Stdin: strings.NewReader(prompt)}); err != nil {
+		return nil, nil, err
+	}
+	// Through the shell of the user, so that the agent finds the same programs as they do.
+	inner := "exec /bin/sh " + server.Quote(dir+"/start")
+	return []string{"/bin/sh", "-c", `exec "${SHELL:-/bin/sh}" -ilc ` + server.Quote(inner)}, nil, nil
+}
+
+// settings are those of Claude Code for one run.
+func (p program) settings(key bool) map[string]any {
+	command := map[string]any{"type": "command", "command": hook}
+	hooks := map[string]any{}
+	for _, event := range hookEvents[Claude] {
+		hooks[event] = []any{map[string]any{"hooks": []any{command}}}
+	}
+	settings := map[string]any{"hooks": hooks, "statusLine": command}
+	if key {
+		settings["apiKeyHelper"] = "cat " + server.Quote(p.dir+"/key")
+	}
+	return settings
+}
+
+// event is what the hooks and the status line of both programs write.
+type event struct {
+	Exit        *int            `json:"jentera_exit"`
+	Name        string          `json:"hook_event_name"`
+	SessionID   string          `json:"session_id"`
+	Model       json.RawMessage `json:"model"` // a name, or an object in the status line
+	LastMessage string          `json:"last_assistant_message"`
+	Kind        string          `json:"notification_type"`
+	Status      string          `json:"status"`
+	Error       json.RawMessage `json:"error"`
+	TokenUsage  *struct {
+		Input  int64 `json:"input_tokens"`
+		Cached int64 `json:"cached_input_tokens"`
+		Output int64 `json:"output_tokens"`
+	} `json:"token_usage"`
+	Cost *struct {
+		TotalUSD float64 `json:"total_cost_usd"`
+		APIMs    int64   `json:"total_api_duration_ms"`
+	} `json:"cost"`
+	Context *struct {
+		Usage *struct {
+			Input   int64 `json:"input_tokens"`
+			Output  int64 `json:"output_tokens"`
+			Created int64 `json:"cache_creation_input_tokens"`
+			Cached  int64 `json:"cache_read_input_tokens"`
+		} `json:"current_usage"`
+	} `json:"context_window"`
+	RateLimits map[string]*claudeWindow `json:"rate_limits"`
+}
+
+type claudeWindow struct {
+	UsedPercentage float64 `json:"used_percentage"`
+	ResetsAt       any     `json:"resets_at"`
+}
+
+func (w *claudeWindow) limit() *Limit {
+	if w == nil {
+		return nil
+	}
+	return &Limit{UsedPercent: w.UsedPercentage, ResetsAt: moment(w.ResetsAt)}
+}
+
+func plus(sum **int64, n int64) {
+	if *sum != nil {
+		n += **sum
+	}
+	*sum = &n
+}
+
+// follower is what is remembered of a run between two looks at its events.
+type follower struct {
+	apiMs    int64     // of Claude Code, to count every answer of the model once
+	retrying time.Time // since Codex failed at a request, which it tries again by itself
+	sent     time.Time // when a prompt was typed that no event answered yet
+	limits   *Limits
+}
+
+// apply changes the run by one event.
+func (r *RunRecord) apply(e *event, f *follower, now time.Time) {
+	state := func(state string) {
+		if r.State != state {
+			r.State, r.StateAt = state, now
+		}
+	}
+	problem := func(what string) { r.Problem = text(strings.Join(strings.Fields(what), " ")) }
+	if e.Exit != nil {
+		r.ExitCode = e.Exit
+		return
+	}
+	if e.Name != "" {
+		f.sent = time.Time{}
+	}
+	if e.SessionID != "" {
+		r.Conversation = e.SessionID
+	}
+	var model string
+	var object struct{ ID string }
+	if json.Unmarshal(e.Model, &model) != nil && json.Unmarshal(e.Model, &object) == nil {
+		model = object.ID
+	}
+	if model != "" {
+		r.ModelUsed = &model
+	}
+	var reason string
+	_ = json.Unmarshal(e.Error, &reason)
+
+	switch e.Name {
+	case "SessionStart":
+		if r.State == Starting {
+			state(Idle)
+		}
+	case "UserPromptSubmit":
+		state(Working)
+		r.Problem = nil
+	case "PermissionRequest":
+		state(WaitingInput)
+	case "Notification":
+		if e.Kind != "idle_prompt" && e.Kind != "auth_success" && r.State != Idle {
+			state(WaitingInput)
+		}
+	case "PostToolUse":
+		state(Working)
+	case "Stop":
+		state(Idle)
+		r.Turns, r.Message, r.Problem = r.Turns+1, e.LastMessage, nil
+	case "Interrupt":
+		state(Idle)
+		r.Turns++
+		problem("Dihentikan")
+	case "StopFailure": // of Claude Code, after its own retries
+		r.Turns++
+		problem(e.LastMessage)
+		switch reason {
+		case "rate_limit", "billing_error":
+			state(Limited)
+		case "authentication_failed", "oauth_org_not_allowed":
+			state(LoggedOut)
+		default:
+			state(Idle)
+		}
+	case "PostModelRequest": // of Codex
+		if e.Status == "failed" {
+			problem(reason)
+			switch low := strings.ToLower(reason); {
+			case strings.Contains(low, "usage limit"), strings.Contains(low, "quota"):
+				state(Limited)
+			case strings.Contains(low, "401 unauthorized"), strings.Contains(low, "log in"), strings.Contains(low, "sign in"):
+				state(LoggedOut)
+			default:
+				f.retrying = now
+			}
+			break
+		}
+		f.retrying, r.Problem = time.Time{}, nil
+		if r.State != WaitingInput {
+			state(Working)
+		}
+		if u := e.TokenUsage; u != nil {
+			plus(&r.InputTokens, u.Input)
+			plus(&r.CachedTokens, u.Cached)
+			plus(&r.OutputTokens, u.Output)
+			r.MeasuredAt = &now
+		}
+	case "": // the status line of Claude Code
+		if e.Cost != nil && e.Cost.APIMs != f.apiMs {
+			if e.Cost.APIMs > f.apiMs && e.Context != nil && e.Context.Usage != nil {
+				u := e.Context.Usage
+				plus(&r.InputTokens, u.Input+u.Created+u.Cached)
+				plus(&r.CachedTokens, u.Cached)
+				plus(&r.OutputTokens, u.Output)
+			}
+			f.apiMs, r.CostUSD, r.MeasuredAt = e.Cost.APIMs, &e.Cost.TotalUSD, &now
+		}
+		if five, seven := e.RateLimits["five_hour"].limit(), e.RateLimits["seven_day"].limit(); five != nil || seven != nil {
+			f.limits = &Limits{FiveHour: five, SevenDay: seven, MeasuredAt: now}
+		}
+	}
+}
+
+// silent is how long a program may say nothing before a person has to look at it: a new
+// folder, for example, has to be trusted first, and no event tells of that.
+const silent = 20 * time.Second
+
+// quiet notices what no event tells.
+func (r *RunRecord) quiet(f *follower, now time.Time) {
+	switch {
+	case r.State == Starting && now.Sub(r.StateAt) > silent,
+		r.State == Working && !f.sent.IsZero() && now.Sub(f.sent) > silent,
+		r.State == Working && !f.retrying.IsZero() && now.Sub(f.retrying) > 3*silent:
+		r.State, r.StateAt = WaitingInput, now
+		f.sent, f.retrying = time.Time{}, time.Time{}
+	}
+}
+
+// finish ends the run after its terminal ended.
+func (r *RunRecord) finish(now time.Time) {
+	r.EndedAt = &now
+	switch {
+	case r.ExitCode == nil:
+		r.State = Unknown
+	case *r.ExitCode == 0:
+		r.State = Finished
+	default:
+		r.State = Failed
+		if r.Problem == nil {
+			r.Problem = text(fmt.Sprintf("Program berhenti dengan kode %d", *r.ExitCode))
+		}
+	}
+	r.StateAt = now
+}

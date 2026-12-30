@@ -377,3 +377,6 @@ func (s *Service) Dial(ctx context.Context, id uuid.UUID) (*Conn, error) {
 	}()
 	return &Conn{client, PlatformLinux, false}, nil
 }
+
+// Connected reports whether a server is connected now.
+func (s *Service) Connected(id uuid.UUID) bool { return s.connected(id) != nil }

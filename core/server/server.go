@@ -49,6 +49,8 @@ type Service struct {
 	sudo      SudoHandler
 	deleted   func(id uuid.UUID)
 
+	onConnected func(ctx context.Context, id uuid.UUID)
+
 	localControl func(serverID uuid.UUID, c LocalControl)
 
 	mu    sync.Mutex
