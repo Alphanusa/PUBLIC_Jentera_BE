@@ -1613,6 +1613,7 @@ func TestPush(t *testing.T) {
 }
 
 func TestLostPermissions(t *testing.T) {
+	defer world.Provider.SetPermissions("operator", "server:read", "session:read", "session:control")
 	operator := open(t, "operator")
 	id := newSession(operator, "dicabut", nil)
 	x := operator.terminal(id, "")
