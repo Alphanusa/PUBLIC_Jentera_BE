@@ -11,7 +11,7 @@ API Jentera, ditulis dengan Go, [Fiber](https://gofiber.io/) v3, dan PostgreSQL.
 - **Izin sudo**: setiap command root menunggu persetujuan, dan persetujuan ditandatangani untuk command itu saja.
 - **Audit** untuk semua tindakan di atas.
 
-MCP, leader dan worker, task, pemakaian AI, rekaman terminal, dan notifikasi menyusul.
+MCP, leader dan worker, task, pemakaian AI, dan notifikasi menyusul.
 
 ## Mencoba tanpa Logto dan tanpa server
 

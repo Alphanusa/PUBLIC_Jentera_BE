@@ -100,7 +100,7 @@ func (c *client) describe(p string, info os.FileInfo) File {
 		if target, err := c.ReadLink(p); err == nil {
 			f.Target = &target
 		}
-		if info, err := c.Client.Stat(p); err == nil {
+		if info, err := c.Stat(p); err == nil {
 			kind := typeOf(info.Mode())
 			f.TargetType = &kind
 		}
@@ -167,7 +167,7 @@ func (f File) folder() bool {
 }
 
 func (c *client) folder(p string) error {
-	info, err := c.Client.Stat(p)
+	info, err := c.Stat(p)
 	if err == nil && !info.IsDir() {
 		err = errNotFolder
 	}
@@ -300,7 +300,7 @@ func (c *client) openFile(p string, roots []string) (*Reader, error) {
 	if info.Type != typeFile { // opening a FIFO would wait forever
 		return nil, errNotFile
 	}
-	file, err := c.Client.Open(p)
+	file, err := c.Open(p)
 	if err != nil {
 		return nil, err
 	}
