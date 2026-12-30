@@ -207,7 +207,11 @@ paths:
       tags: [servers]
       operationId: createServer
       summary: Daftarkan server dan buat link instalasi
-      description: Butuh `server:write`. `409 name_taken` kalau nama sudah dipakai.
+      description: |
+        Butuh `server:write`. `409 name_taken` kalau nama sudah dipakai.
+
+        PC Windows didaftarkan oleh aplikasi Jentera di PC itu sendiri, dengan login user, nama, deskripsi, dan
+        `public_key` yang dibuat di sana. Web tidak bisa mendaftarkannya, karena key-nya hanya ada di PC.
       requestBody:
         required: true
         content:
@@ -225,10 +229,15 @@ paths:
                   message: { type: string }
                   data:
                     type: object
-                    required: [server, enrollment]
+                    required: [server, enrollment, agent]
                     properties:
                       server: { $ref: "#/components/schemas/Server" }
-                      enrollment: { $ref: "#/components/schemas/EnrollmentCommand" }
+                      enrollment:
+                        description: null untuk `windows`
+                        oneOf: [{ $ref: "#/components/schemas/EnrollmentCommand" }, { type: "null" }]
+                      agent:
+                        description: Untuk aplikasi di PC yang didaftarkan. null untuk `linux`
+                        oneOf: [{ $ref: "#/components/schemas/AgentAccess" }, { type: "null" }]
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
@@ -273,6 +282,35 @@ paths:
         "200": { $ref: "#/components/responses/Message" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/agent-key:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      tags: [servers]
+      operationId: replaceAgentKey
+      summary: Ganti key PC Windows
+      description: |
+        Dipanggil aplikasi di PC, bukan web, misalnya setelah dipasang ulang. Butuh `server:write`.
+        Koneksi dengan key lama langsung putus. `409 unsupported` untuk server Linux.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [public_key], properties: { public_key: { $ref: "#/components/schemas/PublicKey" } } }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/AgentAccess" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /v1/servers/{id}/enrollments:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -280,7 +318,7 @@ paths:
       tags: [servers]
       operationId: createEnrollment
       summary: Buat link instalasi baru
-      description: Butuh `server:write`. Link lama yang belum dipakai langsung tidak berlaku. Dipakai juga untuk memperbarui Jentera Agent.
+      description: Butuh `server:write`. Link lama yang belum dipakai langsung tidak berlaku. Dipakai juga untuk memperbarui Jentera Agent. `409 unsupported` untuk PC Windows.
       responses:
         "201":
           description: Perintah instalasi
@@ -1330,32 +1368,6 @@ paths:
         "200": { $ref: "#/components/responses/Message" }
         "404": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
-  /v1/agent/pair:
-    post:
-      tags: [system]
-      operationId: pairAgent
-      summary: Pairing Agent Windows
-      description: |
-        Dipanggil Agent, bukan frontend. Alurnya ada di `docs/agent-windows.md`. `400 invalid_code` kalau kode salah, sudah dipakai, atau kedaluwarsa.
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/Pair" }
-      responses:
-        "200":
-          description: Berhasil
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [message, data]
-                properties:
-                  message: { type: string }
-                  data: { $ref: "#/components/schemas/Paired" }
-        "400": { $ref: "#/components/responses/Error" }
-        "429": { $ref: "#/components/responses/Error" }
   /v1/agent/connect:
     get:
       tags: [system]
@@ -1546,6 +1558,7 @@ components:
         name: { type: string, maxLength: 100 }
         platform: { $ref: "#/components/schemas/Platform" }
         host: { type: string, maxLength: 253, description: "IP atau nama domain. Wajib untuk `linux`. Untuk `windows`, `host`, `port`, dan `username` tidak diisi; Agent yang menghubungi Jentera." }
+        public_key: { $ref: "#/components/schemas/PublicKey" }
         port: { type: integer, minimum: 1, maximum: 65535, default: 22 }
         username: { type: string, pattern: "^[a-z_][a-z0-9_-]{0,31}$", default: jentera, description: Tidak bisa diubah setelah dibuat }
         environment: { $ref: "#/components/schemas/Environment" }
@@ -1569,15 +1582,11 @@ components:
         fingerprint: { type: string, examples: ["SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"] }
     EnrollmentCommand:
       type: object
-      required: [command, code, expires_at]
+      required: [command, expires_at]
       properties:
-        code:
-          type: [string, "null"]
-          description: Hanya untuk `windows`. Kode pairing sekali pakai yang diketik di Agent, bersama alamat Jentera (`PUBLIC_URL`).
-          examples: ["K7QMX-2RTVB"]
         command:
-          type: [string, "null"]
-          description: Hanya untuk `linux`. Hanya muncul sekali, tidak bisa diambil lagi
+          type: string
+          description: Hanya muncul sekali, tidak bisa diambil lagi
           examples: ["curl -fsSL https://jentera.contoh.id/s/7Kq2mX9d | sudo bash"]
         expires_at: { type: string, format: date-time }
     Platform:
@@ -1598,7 +1607,7 @@ components:
         id: { type: string, format: uuid }
         name: { type: string }
         platform: { $ref: "#/components/schemas/Platform" }
-        host: { type: string, description: "Untuk `windows`: nama PC, kosong sebelum pairing" }
+        host: { type: string, description: "Untuk `windows`: nama PC, kosong sebelum tersambung pertama kali" }
         port: { type: integer, description: "0 untuk `windows`" }
         username: { type: string }
         environment: { $ref: "#/components/schemas/Environment" }
@@ -1813,7 +1822,7 @@ components:
         - file.delete
         - recording.read
         - recording.delete
-        - server.pair
+        - server.agent_key
     AuditOutcome:
       type: string
       enum: [success, denied, failed]
@@ -1951,21 +1960,13 @@ components:
         kinds: { type: array, items: { $ref: "#/components/schemas/PushKind" } }
         current: { type: boolean, description: Didaftarkan oleh login ini }
         created_at: { type: string, format: date-time }
-    Pair:
+    PublicKey: { type: string, description: "Public key Ed25519 PC dalam format OpenSSH. Private key-nya tidak pernah meninggalkan PC", examples: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."] }
+    AgentAccess:
       type: object
-      required: [code, public_key, hostname, username, agent_version]
+      description: Yang disimpan Agent di PC. Tidak ada rahasia di dalamnya.
+      required: [jentera_id, jentera_name, server_id, login_key]
       properties:
-        code: { type: string, description: Huruf kecil dan tanda hubung boleh berbeda }
-        public_key: { type: string, examples: ["ssh-ed25519 AAAA..."], description: Key identitas PC. Private key-nya tidak pernah meninggalkan PC. }
-        hostname: { type: string, maxLength: 253 }
-        username: { type: string, maxLength: 256, description: "Akun Windows, misalnya `PC\\nama`" }
-        agent_version: { type: string, maxLength: 100 }
-    Paired:
-      type: object
-      required: [server_id, server_name, jentera_id, jentera_name, login_key]
-      properties:
-        server_id: { type: string, format: uuid }
-        server_name: { type: string }
         jentera_id: { type: string, format: uuid }
         jentera_name: { type: string }
-        login_key: { type: string, examples: ["ssh-ed25519 AAAA..."], description: Satu-satunya key yang boleh diterima Agent dari Jentera }
+        server_id: { type: string, format: uuid }
+        login_key: { type: string, description: "Public key Jentera dalam format OpenSSH. Agent hanya menerima login dengan key ini", examples: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."] }

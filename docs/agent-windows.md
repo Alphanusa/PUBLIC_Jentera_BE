@@ -6,24 +6,25 @@ Di dalam koneksi itu, Jentera dan Agent memakai protokol SSH sebagai format pesa
 
 | Key | Dibuat di | Private key | Dipakai untuk |
 |---|---|---|---|
-| Key PC (Ed25519) | PC, saat pairing | Hanya di PC | Host key SSH. Jentera menolak key lain |
+| Key PC (Ed25519) | PC, saat didaftarkan | Hanya di PC | Host key SSH. Jentera menolak key lain |
 | Key login (Ed25519) | Jentera, satu per server | Hanya di Jentera, terenkripsi | Agent hanya menerima key ini, dan menolak semua cara login lain |
 
-## Pairing
+## Pendaftaran PC
 
-1. User menambah server dengan `platform: windows`. Jentera memberi kode sekali pakai yang berlaku 15 menit.
-2. User mengisi alamat Jentera dan kode itu di Agent. Alamat wajib `https`, kecuali `localhost` untuk pengujian.
-3. Agent membuat key PC, lalu memanggil `POST /v1/agent/pair`. Jawabannya berisi ID dan nama Jentera, `server_id`, dan `login_key`. Simpan semuanya. `login_key` tidak berubah tanpa pairing baru.
-4. Agent menampilkan fingerprint key PC (`SHA256:...`, seperti `ssh-keygen -l`) dan membuka koneksi di bawah.
-5. User mencocokkan fingerprint itu di Jentera dan menyetujuinya. Setelah itu, koneksi tersambung sendiri setiap kali Agent berjalan.
+Tidak ada kode pairing. User sudah login di aplikasi Jentera di PC itu, dan login itulah yang mendaftarkannya. Cara login ada di [aplikasi.md](aplikasi.md).
 
-Pairing baru untuk server yang sama mengganti key PC, dan harus disetujui lagi. Menghapus atau menonaktifkan server di Jentera memutus koneksinya.
+1. Aplikasi membuat key PC. Private key-nya tidak pernah keluar dari PC.
+2. Aplikasi meminta nama dan deskripsi PC, lalu memanggil `POST /v1/servers` dengan `platform: windows`, `name`, `description`, dan `public_key`. Aturannya sama dengan server Linux, dan keduanya bisa diubah nanti lewat `PATCH /v1/servers/{id}`. User butuh `server:write`.
+3. `data.agent` di jawabannya berisi ID dan nama Jentera, `server_id`, dan `login_key`. Simpan semuanya, lalu buka koneksi di bawah. `login_key` tidak pernah berubah.
+
+Koneksi tidak memakai login user: setelah didaftarkan, PC membuktikan diri dengan key-nya, jadi tetap tersambung setelah user logout. Menghapus server di Jentera mencabut PC itu. Menonaktifkannya memutus koneksinya sampai diaktifkan lagi.
+
+Kalau key PC hilang, misalnya setelah dipasang ulang, buat key baru dan panggil `PUT /v1/servers/{id}/agent-key`. Key lama langsung tidak berlaku.
 
 ## Koneksi
 
 `GET /v1/agent/connect?server_id=ID`, WebSocket tanpa cookie dan tanpa `Origin`. Semua pesan **binary** disambung menjadi satu aliran byte; batas antar pesan tidak berarti apa-apa. Satu pesan paling besar 64 KiB. Di atas aliran itu langsung berjalan SSH, dan Jentera yang memulai sebagai client.
 
-- Sebelum user menyetujui, koneksi ditahan tanpa isi. Agent menunggu tanpa batas waktu.
 - User SSH selalu `jentera`. Agent mengabaikannya.
 - Jentera mengirim ping WebSocket setiap 30 detik, dan `keepalive@openssh.com` setiap 15 detik yang harus dijawab, juga dengan penolakan.
 - Koneksi kedua untuk server yang sama menggantikan yang pertama, setelah key-nya terbukti benar.
@@ -31,9 +32,9 @@ Pairing baru untuk server yang sama mengganti key PC, dan harus disetujui lagi. 
 
 | Jawaban atau close code | Arti | Yang dilakukan Agent |
 |---|---|---|
-| HTTP `404` atau `4404` | Server dihapus di Jentera | Berhenti, minta pairing baru |
+| HTTP `404` atau `4404` | Server dihapus di Jentera | Berhenti, tawarkan mendaftarkan PC lagi |
 | `4403` | Server dinonaktifkan | Coba lagi setiap 5 menit |
-| `4401` | Key PC bukan yang terdaftar | Berhenti, minta pairing baru |
+| `4401` | Key PC bukan yang terdaftar | Berhenti, tawarkan mengganti key |
 | `4409` | Digantikan koneksi lain | Berhenti sampai user menyambungkan lagi |
 | lainnya | Jaringan atau Jentera dimulai ulang | Sambung lagi |
 
