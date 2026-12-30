@@ -24,9 +24,11 @@ func shape(method, path string) string {
 
 // specOperations reads "method path" pairs from api/openapi.yaml. The file keeps
 // paths at two spaces of indent and methods at four, which is all this needs.
-func specOperations(t *testing.T) map[string]bool {
+// "x-planned: true" at six spaces marks an operation that has no code yet.
+func specOperations(t *testing.T) (ops, planned map[string]bool) {
 	t.Helper()
-	ops := map[string]bool{}
+	ops, planned = map[string]bool{}, map[string]bool{}
+	op := ""
 	pathLine := regexp.MustCompile(`^  (/\S*):\s*$`)
 	methodLine := regexp.MustCompile(`^    (get|post|put|patch|delete):\s*$`)
 	inPaths, current := false, ""
@@ -41,17 +43,21 @@ func specOperations(t *testing.T) map[string]bool {
 		case inPaths && pathLine.MatchString(line):
 			current = pathLine.FindStringSubmatch(line)[1]
 		case inPaths && current != "" && methodLine.MatchString(line):
-			ops[shape(methodLine.FindStringSubmatch(line)[1], current)] = true
+			op = shape(methodLine.FindStringSubmatch(line)[1], current)
+			ops[op] = true
+		case inPaths && line == "      x-planned: true":
+			planned[op] = true
 		}
 	}
 	if len(ops) == 0 {
 		t.Fatal("no operations found in api/openapi.yaml")
 	}
-	return ops
+	return ops, planned
 }
 
 // TestOpenAPICoversEveryRoute fails when a route is added without documenting it
-// in api/openapi.yaml, or when the spec documents a route that no longer exists.
+// in api/openapi.yaml, or when the spec documents a route that no longer exists. A planned
+// operation must not have a route: remove the mark together with adding it.
 func TestOpenAPICoversEveryRoute(t *testing.T) {
 	saved := common.ENV
 	t.Cleanup(func() { common.ENV = saved })
@@ -67,7 +73,7 @@ func TestOpenAPICoversEveryRoute(t *testing.T) {
 		}
 		routes[shape(r.Method, r.Path)] = true
 	}
-	spec := specOperations(t)
+	spec, planned := specOperations(t)
 
 	var missing, stale []string
 	for op := range routes {
@@ -76,7 +82,7 @@ func TestOpenAPICoversEveryRoute(t *testing.T) {
 		}
 	}
 	for op := range spec {
-		if !routes[op] {
+		if routes[op] == planned[op] {
 			stale = append(stale, op)
 		}
 	}
@@ -86,6 +92,6 @@ func TestOpenAPICoversEveryRoute(t *testing.T) {
 		t.Errorf("routes missing from api/openapi.yaml:\n  %s", strings.Join(missing, "\n  "))
 	}
 	if len(stale) > 0 {
-		t.Errorf("api/openapi.yaml documents routes that do not exist:\n  %s", strings.Join(stale, "\n  "))
+		t.Errorf("api/openapi.yaml documents routes that do not exist, or marks them as planned although they do:\n  %s", strings.Join(stale, "\n  "))
 	}
 }

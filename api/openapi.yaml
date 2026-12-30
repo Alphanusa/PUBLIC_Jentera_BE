@@ -1,20 +1,22 @@
 openapi: 3.1.0
 info:
   title: Jentera API
-  version: 0.1.0
+  version: 0.2.0
   license:
     name: MIT
     identifier: MIT
   description: |
-    API backend Jentera tahap pertama: login, server, terminal, izin sudo, dan audit.
+    API backend Jentera.
     Format kedua WebSocket ada di `docs/websocket.md`.
+    Operasi dengan `x-planned` sudah disepakati, tetapi kodenya belum ada.
 
     **Origin dan cookie.** Web dan API memakai satu origin (`PUBLIC_URL`). Login disimpan di
     cookie `jentera_session` (HttpOnly, SameSite=Lax), jadi frontend tidak memegang token.
 
     **CSRF.** Request selain GET dan HEAD, serta kedua WebSocket, ditolak dengan `403 bad_origin`
     kalau header `Origin` tidak sama dengan `PUBLIC_URL`. Browser mengirim header itu sendiri,
-    jadi tidak ada token CSRF.
+    jadi tidak ada token CSRF. Request dengan `Authorization: Bearer` tidak butuh `Origin`, dan
+    cookie di request itu diabaikan.
 
     **Bentuk jawaban.** Sukses: `{message, data, meta?}`. Gagal: `{message, error, errors?, data?}`.
     `error` adalah kode tetap untuk dipakai program. `message` adalah kalimat untuk ditampilkan.
@@ -31,6 +33,7 @@ servers:
   - url: /
 security:
   - session: []
+  - app: []
 tags:
   - name: auth
     description: Login lewat penyedia OpenID Connect, misalnya Logto
@@ -46,6 +49,18 @@ tags:
     description: Tugas yang dibagi AI ke Codex dan Claude Code
   - name: ai
     description: Akun AI, login, dan pemakaian
+  - name: emergency
+    description: Stop darurat untuk semua AI
+  - name: files
+    description: |
+      File di server lewat SFTP, sebagai user OS yang dipakai Jentera. Kode error: `file_not_found` (404),
+      `file_permission_denied`, `file_exists`, `file_changed`, `not_a_file`, `not_a_directory`,
+      `directory_not_empty`, `unsupported`, `server_not_connected` (409), `file_too_large` (413), dan
+      `file_failed` (502).
+  - name: recordings
+    description: Rekaman output terminal
+  - name: push
+    description: Notifikasi ke HP dan browser (Web Push)
   - name: settings
     description: Pengaturan bersama
   - name: audit
@@ -199,7 +214,11 @@ paths:
       tags: [servers]
       operationId: createServer
       summary: Daftarkan server dan buat link instalasi
-      description: Butuh `server:write`. `409 name_taken` kalau nama sudah dipakai.
+      description: |
+        Butuh `server:write`. `409 name_taken` kalau nama sudah dipakai.
+
+        PC Windows didaftarkan oleh aplikasi Jentera di PC itu sendiri, dengan login user, nama, deskripsi, dan
+        `public_key` yang dibuat di sana. Web tidak bisa mendaftarkannya, karena key-nya hanya ada di PC.
       requestBody:
         required: true
         content:
@@ -217,10 +236,15 @@ paths:
                   message: { type: string }
                   data:
                     type: object
-                    required: [server, enrollment]
+                    required: [server, enrollment, agent]
                     properties:
                       server: { $ref: "#/components/schemas/Server" }
-                      enrollment: { $ref: "#/components/schemas/EnrollmentCommand" }
+                      enrollment:
+                        description: null untuk `windows`
+                        oneOf: [{ $ref: "#/components/schemas/EnrollmentCommand" }, { type: "null" }]
+                      agent:
+                        description: Untuk aplikasi di PC yang didaftarkan. null untuk `linux`
+                        oneOf: [{ $ref: "#/components/schemas/AgentAccess" }, { type: "null" }]
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
@@ -265,6 +289,36 @@ paths:
         "200": { $ref: "#/components/responses/Message" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/agent-key:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      x-planned: true
+      tags: [servers]
+      operationId: replaceAgentKey
+      summary: Ganti key PC Windows
+      description: |
+        Dipanggil aplikasi di PC, bukan web, misalnya setelah dipasang ulang. Butuh `server:write`.
+        Koneksi dengan key lama langsung putus. `409 unsupported` untuk server Linux.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [public_key], properties: { public_key: { $ref: "#/components/schemas/PublicKey" } } }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/AgentAccess" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /v1/servers/{id}/enrollments:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -272,7 +326,7 @@ paths:
       tags: [servers]
       operationId: createEnrollment
       summary: Buat link instalasi baru
-      description: Butuh `server:write`. Link lama yang belum dipakai langsung tidak berlaku. Dipakai juga untuk memperbarui Jentera Agent.
+      description: Butuh `server:write`. Link lama yang belum dipakai langsung tidak berlaku. Dipakai juga untuk memperbarui Jentera Agent. `409 unsupported` untuk PC Windows.
       responses:
         "201":
           description: Perintah instalasi
@@ -612,20 +666,758 @@ paths:
         Butuh `settings:manage`. Mengubah `sudo_confirmation` selalu dijawab `403 confirmation_required`
         dan baru berlaku setelah verifikasi, juga saat menyalakannya. Dengan begitu, penyedia login yang tidak
         mendukungnya ketahuan sebelum sakelar menyala.
+
+        `recording_days` langsung berlaku. Memendekkannya langsung menghapus rekaman yang lewat batas, jadi
+        minta konfirmasi user dulu. Field yang tidak dikirim tidak berubah.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [sudo_confirmation]
               properties:
                 sudo_confirmation: { $ref: "#/components/schemas/SudoConfirmation" }
+                recording_days: { $ref: "#/components/schemas/RecordingDays" }
                 return_to: { type: string }
       responses:
         "200": { $ref: "#/components/responses/Settings" }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/ConfirmationRequired" }
+  /v1/info:
+    get:
+      tags: [system]
+      operationId: info
+      summary: Jentera ini
+      description: |
+        Tanpa login. Dipakai aplikasi untuk memastikan alamat yang diisi user adalah Jentera, dan untuk membaca versi kontraknya.
+      security: []
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/Info" }
+  /v1/auth/app/login:
+    get:
+      tags: [auth]
+      operationId: appLogin
+      summary: Mulai login dari aplikasi Android atau desktop
+      description: |
+        Buka di browser sistem, bukan WebView. Setelah login, browser dibawa ke `redirect_uri` dengan
+        `code` dan `state`, atau dengan `error` dan `state`. Kode error sama dengan `/v1/auth/login`.
+        Alurnya ada di `docs/aplikasi.md`.
+      security: []
+      parameters:
+        - { name: redirect_uri, in: query, required: true, schema: { type: string }, description: "`jentera://auth`, atau `http://127.0.0.1:PORT/auth` dengan port bebas" }
+        - { name: code_challenge, in: query, required: true, schema: { type: string }, description: "BASE64URL(SHA256(code_verifier)), 43 karakter" }
+        - { name: state, in: query, required: true, schema: { type: string }, description: "Nilai acak dari aplikasi, 16 sampai 200 karakter" }
+        - { name: name, in: query, required: true, schema: { type: string }, description: "Nama perangkat, paling panjang 100 karakter" }
+      responses:
+        "302": { description: Ke halaman login penyedia }
+        "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/auth/app/token:
+    post:
+      tags: [auth]
+      operationId: appToken
+      summary: Tukar kode dengan token login
+      description: |
+        Kode berlaku satu menit dan hanya sekali. Simpan `token` di penyimpanan aman milik OS, lalu kirim
+        sebagai `Authorization: Bearer TOKEN`, juga saat membuka WebSocket. `400 invalid_code` kalau kode
+        salah, sudah dipakai, atau kedaluwarsa.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [code, code_verifier], properties: { code: { type: string }, code_verifier: { type: string, minLength: 43, maxLength: 128 } } }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/AppToken" }
+        "400": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+  /v1/auth/app/confirm:
+    post:
+      tags: [auth]
+      operationId: appConfirm
+      summary: Selesaikan konfirmasi ulang dari aplikasi
+      description: |
+        Dipakai setelah browser kembali ke aplikasi dengan `confirmation_code`. Tindakan yang ditunggu, misalnya
+        menyetujui sudo, baru dijalankan di sini. Gagal dengan kode yang sama seperti di
+        `/v1/approvals/{id}/approve`, atau `400 invalid_code`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [confirmation_code], properties: { confirmation_code: { type: string } } }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/auth/logins:
+    get:
+      tags: [auth]
+      operationId: listLogins
+      summary: Perangkat yang sedang login
+      description: |
+        Hanya milik user itu sendiri.
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { type: array, items: { $ref: "#/components/schemas/Login" } }
+  /v1/auth/logins/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    delete:
+      tags: [auth]
+      operationId: deleteLogin
+      summary: Keluarkan satu perangkat
+      description: |
+        Hanya milik user itu sendiri. Dipakai misalnya saat HP hilang. Langganan notifikasinya ikut berhenti.
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/emergency:
+    get:
+      tags: [emergency]
+      operationId: getEmergency
+      summary: Keadaan stop darurat
+      description: |
+        Butuh `session:read`. Perubahannya dikirim sebagai event `emergency.updated` dengan isi yang sama.
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/Emergency" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/emergency/stop:
+    post:
+      tags: [emergency]
+      operationId: stopAI
+      summary: Hentikan semua AI
+      description: |
+        Butuh `session:control`, tanpa konfirmasi ulang. Berlaku untuk semua server:
+
+        - Input dan tool dari semua koneksi AI ditolak dengan `409 ai_stopped`.
+        - Permintaan sudo yang menunggu ditolak dan yang baru ditahan, termasuk yang punya izin permanen
+          dan yang datang dari sesi manual. Asal permintaan hanya petunjuk, jadi tidak bisa dipakai untuk
+          memberi pengecualian.
+        - Sesi AI dilepas dari kendali AI dan menerima Ctrl+C. Sesi di server yang terputus menerimanya saat
+          tersambung lagi.
+
+        Sesi manual tetap jalan. Menekannya lagi saat sudah berhenti mengirim Ctrl+C sekali lagi.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string, maxLength: 500 } } }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/Emergency" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/emergency/resume:
+    post:
+      tags: [emergency]
+      operationId: resumeAI
+      summary: Izinkan AI bekerja lagi
+      description: |
+        Butuh `settings:manage`. Sesi dan permintaan yang tadi dihentikan tidak dilanjutkan otomatis. `409 not_stopped` kalau AI tidak sedang dihentikan.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { note: { type: string, maxLength: 500 } } }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/Emergency" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/files:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      x-planned: true
+      tags: [files]
+      operationId: listFiles
+      summary: Isi folder
+      description: |
+        Butuh `session:control`. Folder lebih dulu, lalu urut nama. Paling banyak 5000 isi; sisanya ditandai `truncated`.
+      parameters:
+        - { name: path, in: query, required: false, schema: { type: string }, description: "Path lengkap. Kosong berarti home." }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/FileList" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/files/stat:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      x-planned: true
+      tags: [files]
+      operationId: statFile
+      summary: Keterangan satu file
+      description: |
+        Butuh `session:control`.
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string }, description: "Path lengkap" }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/File" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/files/search:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      x-planned: true
+      tags: [files]
+      operationId: searchFiles
+      summary: Cari nama file di dalam folder
+      description: |
+        Butuh `session:control`. Tidak mengikuti symlink. Paling banyak 200 hasil atau 10 detik; kalau berhenti lebih awal, `truncated` bernilai true.
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string }, description: "Path lengkap" }
+        - { name: q, in: query, required: true, schema: { type: string }, description: "Bagian dari nama, huruf besar dan kecil dianggap sama" }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/FileList" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/files/content:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      x-planned: true
+      tags: [files]
+      operationId: readFile
+      summary: Baca atau unduh file
+      description: |
+        Butuh `session:control`.
+        Isi mentah, berapa pun ukurannya, dan mendukung `Range`. Untuk mengunduh, cukup buka alamat ini
+        dengan `download=true`. File sampai 2 MiB membawa `ETag`, yang dikirim balik lewat `If-Match` saat menyimpan.
+        Isinya selalu `application/octet-stream`; web yang menentukan apakah itu teks.
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string }, description: "Path lengkap" }
+        - { name: download, in: query, required: false, schema: { type: boolean }, description: "Kirim sebagai lampiran" }
+      responses:
+        "200":
+          description: Isi file
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+        "206": { description: Sebagian isi file }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "416": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+    put:
+      x-planned: true
+      tags: [files]
+      operationId: writeFile
+      summary: Simpan file kecil, misalnya dari editor
+      description: |
+        Butuh `session:control`.
+        Paling besar 2 MiB; untuk yang lebih besar pakai `/uploads`. Ditulis ke file sementara di folder yang
+        sama, lalu menggantikan file lama sekaligus.
+
+        Tanpa header, file yang sudah ada tidak ditimpa: `409 file_exists`. Dengan `If-Match` berisi `ETag` dari
+        saat membaca, file hanya diganti kalau belum berubah: `409 file_changed`. `If-Match: *` menimpa apa pun isinya.
+        Jawabannya membawa `ETag` file yang baru.
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string }, description: "Path lengkap" }
+        - { name: purpose, in: query, required: false, schema: { type: string }, description: "Untuk apa file ini, opsional" }
+        - { name: If-Match, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: { schema: { type: string, format: binary } }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/File" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/files/mkdir:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      x-planned: true
+      tags: [files]
+      operationId: makeDirectory
+      summary: Buat folder
+      description: |
+        Butuh `session:control`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [path], properties: { path: { type: string } } }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/File" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/files/move:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      x-planned: true
+      tags: [files]
+      operationId: moveFile
+      summary: Pindahkan atau ganti nama
+      description: |
+        Butuh `session:control`. `409 file_exists` kalau tujuan sudah ada.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [from, to], properties: { from: { type: string }, to: { type: string }, overwrite: { type: boolean, default: false } } }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/File" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/files/copy:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      x-planned: true
+      tags: [files]
+      operationId: copyFile
+      summary: Salin file atau folder
+      description: |
+        Butuh `session:control`. `409 file_exists` kalau tujuan sudah ada. Folder disalin beserta isinya.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [from, to], properties: { from: { type: string }, to: { type: string }, overwrite: { type: boolean, default: false } } }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/File" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/files/chmod:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      x-planned: true
+      tags: [files]
+      operationId: chmodFile
+      summary: Ubah izin file
+      description: |
+        Butuh `session:control`. Di PC Windows dijawab `409 unsupported`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [path, mode], properties: { path: { type: string }, mode: { type: string, pattern: "^0?[0-7]{3}$", examples: ["0644"] } } }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/File" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/files/delete:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      x-planned: true
+      tags: [files]
+      operationId: deleteFile
+      summary: Hapus file atau folder
+      description: |
+        Butuh `session:control`. `409 directory_not_empty` kalau foldernya berisi dan `recursive` false. Tidak bisa dibatalkan, jadi minta konfirmasi user dulu.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [path], properties: { path: { type: string }, recursive: { type: boolean, default: false } } }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/uploads:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      x-planned: true
+      tags: [files]
+      operationId: startUpload
+      summary: Mulai mengunggah file besar
+      description: |
+        Butuh `session:control`.
+        Lalu kirim potongannya berurutan ke `/v1/uploads/{id}`, dan akhiri dengan `/complete`. Ukuran paling besar
+        10 GiB (`413 file_too_large`). Unggahan yang diam satu jam dibuang beserta file sementaranya.
+        `409 file_exists` langsung kalau tujuannya sudah ada dan `overwrite` false.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [path, size], properties: { path: { type: string }, size: { type: integer, minimum: 0 }, overwrite: { type: boolean, default: false }, purpose: { type: string, maxLength: 5000 } } }
+      responses:
+        "201":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/Upload" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/uploads/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      x-planned: true
+      tags: [files]
+      operationId: getUpload
+      summary: Sampai mana unggahan ini
+      description: |
+        Milik user yang memulainya. Dipakai untuk melanjutkan setelah koneksi putus.
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/Upload" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      x-planned: true
+      tags: [files]
+      operationId: uploadChunk
+      summary: Kirim satu potongan
+      description: |
+        Paling besar `chunk_size`. `409 upload_offset` kalau `offset` bukan `received`; keadaan terbaru ada di `data`.
+      parameters:
+        - { name: offset, in: query, required: true, schema: { type: integer, minimum: 0 } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: { schema: { type: string, format: binary } }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/Upload" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+    delete:
+      x-planned: true
+      tags: [files]
+      operationId: cancelUpload
+      summary: Batalkan
+      description: |
+        File sementaranya dihapus.
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/uploads/{id}/complete:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      x-planned: true
+      tags: [files]
+      operationId: completeUpload
+      summary: Selesaikan
+      description: |
+        Memindahkan file ke tempatnya. `409 upload_incomplete` kalau belum semua diterima, `409 file_exists` kalau tujuannya sudah ada dan `overwrite` false.
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/File" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/sessions/{id}/recording:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      x-planned: true
+      tags: [recordings]
+      operationId: getRecording
+      summary: Rekaman terminal
+      description: |
+        Butuh `session:read`. Format asciicast v2: baris pertama header, lalu satu baris `[detik, "o", output]`
+        atau `[detik, "r", "120x32"]` per kejadian. Bisa langsung diputar asciinema-player. Ketikan tidak direkam.
+        Sesi yang masih berjalan memberi rekaman sampai beberapa detik terakhir. `404 not_found` kalau tidak ada
+        rekaman, sudah lewat masa simpan, atau perekaman mati.
+      parameters:
+        - { name: download, in: query, required: false, schema: { type: boolean }, description: "Kirim sebagai lampiran" }
+      responses:
+        "200":
+          description: Rekaman
+          content:
+            application/x-asciicast: { schema: { type: string } }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      x-planned: true
+      tags: [recordings]
+      operationId: deleteRecording
+      summary: Hapus rekaman
+      description: |
+        Butuh `settings:manage`. Sesi yang masih berjalan tetap direkam dari titik ini.
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/push:
+    get:
+      x-planned: true
+      tags: [push]
+      operationId: getPush
+      summary: Kunci dan perangkat untuk notifikasi
+      description: |
+        Semua user yang login. `public_key` adalah `applicationServerKey` untuk `pushManager.subscribe`, atau kunci VAPID untuk UnifiedPush.
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/Push" }
+  /v1/push/subscriptions:
+    post:
+      x-planned: true
+      tags: [push]
+      operationId: subscribePush
+      summary: Daftarkan perangkat ini
+      description: |
+        Isinya hasil `PushSubscription.toJSON()`. Mendaftarkan `endpoint` yang sama memperbaruinya. Berhenti
+        sendiri saat login perangkat itu berakhir.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PushSubscribe" }
+      responses:
+        "201":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/PushSubscription" }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/push/subscriptions/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      x-planned: true
+      tags: [push]
+      operationId: updatePush
+      summary: Pilih jenis notifikasi
+      description: |
+        Hanya milik user itu sendiri.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [kinds], properties: { kinds: { type: array, items: { $ref: "#/components/schemas/PushKind" } } } }
+      responses:
+        "200":
+          description: Berhasil
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data: { $ref: "#/components/schemas/PushSubscription" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      x-planned: true
+      tags: [push]
+      operationId: unsubscribePush
+      summary: Hentikan notifikasi di perangkat itu
+      description: |
+        Hanya milik user itu sendiri.
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/push/subscriptions/{id}/test:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      x-planned: true
+      tags: [push]
+      operationId: testPush
+      summary: Kirim notifikasi percobaan
+      description: |
+        `502 push_failed` kalau layanan notifikasinya menolak.
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/agent/connect:
+    get:
+      x-planned: true
+      tags: [system]
+      operationId: connectAgent
+      summary: WebSocket koneksi keluar dari Agent Windows
+      description: |
+        Dipanggil Agent, bukan frontend. Lihat `docs/agent-windows.md`. `404 server_not_found` kalau servernya sudah dihapus.
+      security: []
+      parameters:
+        - { name: server_id, in: query, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "101": { description: Beralih ke WebSocket }
+        "404": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
   /v1/audit:
     get:
       tags: [audit]
@@ -765,6 +1557,7 @@ paths:
         "200": { description: Metadata, content: { application/json: { schema: { type: object } } } }
   /mcp:
     post:
+      x-planned: true
       tags: [connections]
       operationId: mcp
       summary: Server MCP
@@ -1012,6 +1805,7 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
   /v1/ai-actions:
     get:
+      x-planned: true
       tags: [connections]
       operationId: listAIActions
       summary: Langkah yang dikerjakan AI
@@ -1039,6 +1833,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
   /v1/task-lists:
     get:
+      x-planned: true
       tags: [tasks]
       operationId: listTaskLists
       summary: Daftar tugas dari chat
@@ -1068,6 +1863,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      x-planned: true
       tags: [tasks]
       operationId: getTaskList
       summary: Satu daftar tugas
@@ -1076,6 +1872,7 @@ paths:
         "200": { $ref: "#/components/responses/TaskList" }
         "404": { $ref: "#/components/responses/Error" }
     patch:
+      x-planned: true
       tags: [tasks]
       operationId: updateTaskList
       summary: Ubah urutan atau jumlah yang boleh paralel
@@ -1100,6 +1897,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [tasks]
       operationId: pauseTaskList
       summary: Jeda
@@ -1112,6 +1910,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [tasks]
       operationId: resumeTaskList
       summary: Lanjutkan
@@ -1124,6 +1923,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [tasks]
       operationId: cancelTaskList
       summary: Batalkan semua yang belum selesai
@@ -1136,6 +1936,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      x-planned: true
       tags: [tasks]
       operationId: getTask
       summary: Detail tugas
@@ -1147,6 +1948,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [tasks]
       operationId: reviewTask
       summary: Nyatakan hasil pemeriksaan
@@ -1166,6 +1968,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [tasks]
       operationId: retryTask
       summary: Ulangi
@@ -1187,6 +1990,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [tasks]
       operationId: cancelTask
       summary: Batalkan satu tugas
@@ -1197,6 +2001,7 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
   /v1/ai/accounts:
     get:
+      x-planned: true
       tags: [ai]
       operationId: listAIAccounts
       summary: Akun AI beserta status dan pemakaiannya
@@ -1211,6 +2016,7 @@ paths:
               schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { type: array, items: { $ref: "#/components/schemas/AIAccount" } } } }
         "403": { $ref: "#/components/responses/Error" }
     post:
+      x-planned: true
       tags: [ai]
       operationId: createAIAccount
       summary: Tambah akun
@@ -1240,6 +2046,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      x-planned: true
       tags: [ai]
       operationId: getAIAccount
       summary: Detail akun
@@ -1248,6 +2055,7 @@ paths:
         "200": { $ref: "#/components/responses/AIAccount" }
         "404": { $ref: "#/components/responses/Error" }
     patch:
+      x-planned: true
       tags: [ai]
       operationId: updateAIAccount
       summary: Ubah akun
@@ -1282,6 +2090,7 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
     delete:
+      x-planned: true
       tags: [ai]
       operationId: deleteAIAccount
       summary: Hapus akun dari Jentera
@@ -1297,6 +2106,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      x-planned: true
       tags: [ai]
       operationId: listAIModels
       summary: Model yang tersedia untuk akun ini
@@ -1326,6 +2136,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [ai]
       operationId: checkAIAccount
       summary: Cek status login sekarang
@@ -1337,6 +2148,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [ai]
       operationId: startAILogin
       summary: Mulai login lewat browser
@@ -1370,6 +2182,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      x-planned: true
       tags: [ai]
       operationId: getAILogin
       summary: Keadaan login
@@ -1378,6 +2191,7 @@ paths:
         "200": { $ref: "#/components/responses/AILogin" }
         "404": { $ref: "#/components/responses/Error" }
     delete:
+      x-planned: true
       tags: [ai]
       operationId: cancelAILogin
       summary: Batalkan login
@@ -1389,6 +2203,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [ai]
       operationId: sendAILoginCode
       summary: Kirim kode dari browser (Claude Code)
@@ -1406,6 +2221,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [ai]
       operationId: logoutAIAccount
       summary: Keluarkan akun dari satu server
@@ -1425,6 +2241,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     put:
+      x-planned: true
       tags: [ai]
       operationId: installAIKey
       summary: Pasang atau ganti API key
@@ -1448,6 +2265,7 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     delete:
+      x-planned: true
       tags: [ai]
       operationId: removeAIKey
       summary: Hapus API key dari server
@@ -1465,6 +2283,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      x-planned: true
       tags: [ai]
       operationId: getServerAI
       summary: Akun AI di satu server
@@ -1473,6 +2292,7 @@ paths:
         "200": { $ref: "#/components/responses/ServerAI" }
         "404": { $ref: "#/components/responses/Error" }
     put:
+      x-planned: true
       tags: [ai]
       operationId: updateServerAI
       summary: Pilih akun yang boleh dipakai di server ini, dan urutan prioritasnya
@@ -1498,6 +2318,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [ai]
       operationId: installAICLI
       summary: Pasang atau perbarui Codex atau Claude Code
@@ -1516,6 +2337,7 @@ paths:
         "409": { $ref: "#/components/responses/Error" }
   /v1/ai/runs:
     get:
+      x-planned: true
       tags: [ai]
       operationId: listAIRuns
       summary: Sesi Codex dan Claude Code beserta pemakaiannya
@@ -1540,6 +2362,7 @@ paths:
                   meta: { $ref: "#/components/schemas/PageMeta" }
         "403": { $ref: "#/components/responses/Error" }
     post:
+      x-planned: true
       tags: [ai]
       operationId: startAIRun
       summary: Mulai Codex atau Claude Code sendiri
@@ -1578,6 +2401,7 @@ components:
   securitySchemes:
     session: { type: apiKey, in: cookie, name: jentera_session }
     mcp: { type: http, scheme: bearer, description: Access token dari `/oauth/token`, hanya untuk `/mcp` }
+    app: { type: http, scheme: bearer, description: Untuk aplikasi Android dan desktop }
   parameters:
     Id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
     Page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
@@ -1760,7 +2584,7 @@ components:
           properties:
             id: { type: string, format: uuid }
             name: { type: string }
-            email: { type: string, description: Bisa kosong }
+            email: { type: string, description: "Bisa kosong. Kalau kosong, diisi otomatis dari CLI setelah login berhasil. Untuk `builtin` selalu mengikuti akun yang login." }
             permissions:
               type: array
               description: Untuk admin sudah berisi semua permission, jadi cukup dicek satu per satu
@@ -1770,10 +2594,12 @@ components:
       enum: [development, staging, production]
     ServerCreate:
       type: object
-      required: [name, host]
+      required: [name]
       properties:
         name: { type: string, maxLength: 100 }
-        host: { type: string, maxLength: 253, description: IP atau nama domain }
+        platform: { $ref: "#/components/schemas/Platform" }
+        host: { type: string, maxLength: 253, description: "IP atau nama domain. Wajib untuk `linux`. Untuk `windows`, `host`, `port`, dan `username` tidak diisi; Agent yang menghubungi Jentera." }
+        public_key: { $ref: "#/components/schemas/PublicKey" }
         port: { type: integer, minimum: 1, maximum: 65535, default: 22 }
         username: { type: string, pattern: "^[a-z_][a-z0-9_-]{0,31}$", default: jentera, description: Tidak bisa diubah setelah dibuat }
         environment: { $ref: "#/components/schemas/Environment" }
@@ -1804,6 +2630,11 @@ components:
           description: Hanya muncul sekali, tidak bisa diambil lagi
           examples: ["curl -fsSL https://jentera.contoh.id/s/7Kq2mX9d | sudo bash"]
         expires_at: { type: string, format: date-time }
+    Platform:
+      type: string
+      description: "`linux` dihubungi Jentera lewat SSH. `windows` PC yang Agent-nya menghubungi Jentera."
+      enum: [linux, windows]
+      default: linux
     ServerStatus:
       type: string
       description: |
@@ -1812,12 +2643,13 @@ components:
       enum: [pending, connected, disconnected, host_key_changed, disabled]
     Server:
       type: object
-      required: [id, name, host, port, username, environment, tags, description, enabled, status, status_reason, host_key, enrollment, agent_version, latest_agent_version, sudo, sudo_held_reason, readiness, active_sessions, last_connected_at, created_at, updated_at]
+      required: [id, name, platform, host, port, username, environment, tags, description, enabled, status, status_reason, host_key, enrollment, agent_version, latest_agent_version, sudo, sudo_held_reason, readiness, active_sessions, last_connected_at, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
-        host: { type: string }
-        port: { type: integer }
+        platform: { $ref: "#/components/schemas/Platform" }
+        host: { type: string, description: "Untuk `windows`: nama PC, kosong sebelum tersambung pertama kali" }
+        port: { type: integer, description: "0 untuk `windows`" }
         username: { type: string }
         environment: { $ref: "#/components/schemas/Environment" }
         tags: { type: array, items: { type: string } }
@@ -1841,7 +2673,7 @@ components:
                 used_at: { type: [string, "null"], format: date-time, description: Kapan script diunduh. Belum tentu selesai dijalankan. }
             - type: "null"
         agent_version: { type: [string, "null"] }
-        latest_agent_version: { type: string, description: "Berbeda dari `agent_version` berarti ada pembaruan" }
+        latest_agent_version: { type: [string, "null"], description: "Berbeda dari `agent_version` berarti ada pembaruan. null untuk `windows`." }
         sudo:
           type: string
           description: "`off` tidak dipasang, `active` lewat persetujuan, `held` ditahan karena keamanan file tidak lolos"
@@ -1889,7 +2721,7 @@ components:
         rows: { type: integer, minimum: 1, maximum: 200, default: 24 }
     Session:
       type: object
-      required: [id, server, name, purpose, working_directory, origin, status, ended_reason, persistent, cols, rows, control, connection, chat, project, agent, created_by, created_at, last_activity_at, ended_at]
+      required: [id, server, name, purpose, working_directory, origin, status, ended_reason, persistent, cols, rows, control, connection, chat, project, agent, recording, created_by, created_at, last_activity_at, ended_at]
       properties:
         id: { type: string, format: uuid }
         server: { $ref: "#/components/schemas/Ref" }
@@ -1909,6 +2741,7 @@ components:
         agent:
           description: Codex atau Claude Code yang berjalan di sesi ini. null untuk terminal biasa.
           oneOf: [{ $ref: "#/components/schemas/AIRun" }, { type: "null" }]
+        recording: { type: boolean, description: "Sesi ini direkam. Rekamannya bisa sudah lewat masa simpan." }
         status:
           type: string
           description: |
@@ -1995,9 +2828,16 @@ components:
       enum: ["off", basic, mfa]
     Settings:
       type: object
-      required: [sudo_confirmation]
+      required: [sudo_confirmation, recording_days]
       properties:
         sudo_confirmation: { $ref: "#/components/schemas/SudoConfirmation" }
+        recording_days: { $ref: "#/components/schemas/RecordingDays" }
+    RecordingDays:
+      type: integer
+      description: Berapa hari rekaman terminal disimpan. 0 mematikan perekaman dan menghapus semua rekaman.
+      minimum: 0
+      maximum: 365
+      default: 7
     AuditAction:
       type: string
       enum:
@@ -2054,6 +2894,18 @@ components:
         - ai_account.logout
         - ai_account.key_install
         - ai_account.key_remove
+        - emergency.stop
+        - emergency.resume
+        - file.read
+        - file.write
+        - file.mkdir
+        - file.move
+        - file.copy
+        - file.chmod
+        - file.delete
+        - recording.read
+        - recording.delete
+        - server.agent_key
     AuditOutcome:
       type: string
       enum: [success, denied, failed]
@@ -2324,14 +3176,19 @@ components:
         logout, API key, dan hapus dijawab `409 builtin_account`. Mematikannya lewat `PUT /v1/servers/{id}/ai`.
     AILoginStatus:
       type: string
-      enum: [logged_in, logged_out, cli_missing, disconnected, unknown]
-      description: "Menurut CLI di server itu. `disconnected` berarti server terputus, dan status terakhirnya tidak bisa dipastikan. `unknown` belum pernah dicek."
+      enum: [logged_in, other_account, logged_out, cli_missing, disconnected, unknown]
+      description: |
+        Menurut CLI di server itu. `disconnected` berarti server terputus, dan status terakhirnya tidak bisa dipastikan. `unknown` belum
+        pernah dicek. `other_account` berarti CLI-nya login dengan email lain dari `email` akun ini. Sesi baru ditolak dengan
+        `409 other_account`, juga untuk AI, sampai user memilih "Login ulang" (`/login` dengan `restart`) atau "Pakai akun ini"
+        (`PATCH` akun dengan `email` dari server itu). Sesi yang berjalan tidak dihentikan.
     AIAccountServer:
       type: object
-      required: [server, status, method, expires_at, key_last4, installed_by, installed_at, checked_at, token_command]
+      required: [server, status, email, method, expires_at, key_last4, installed_by, installed_at, checked_at, token_command]
       properties:
         server: { $ref: "#/components/schemas/Ref" }
         status: { $ref: "#/components/schemas/AILoginStatus" }
+        email: { type: [string, "null"], description: "Email yang login menurut CLI resmi. null berarti CLI tidak menyebutnya, jadi kecocokannya tidak bisa dicek." }
         method:
           type: [string, "null"]
           enum: [browser, token, api_key, null]
@@ -2484,3 +3341,126 @@ components:
               status: { $ref: "#/components/schemas/AILoginStatus" }
         default_codex_id: { type: [string, "null"], format: uuid, description: Akun Codex pertama dalam urutan prioritas }
         default_claude_id: { type: [string, "null"], format: uuid, description: Akun Claude Code pertama dalam urutan prioritas }
+    Info:
+      type: object
+      required: [name, api_version, apps_url]
+      properties:
+        name: { type: string, description: "`JENTERA_NAME`" }
+        api_version: { type: string, examples: ["0.2.0"], description: Sama dengan `info.version` di dokumen ini }
+        apps_url: { type: string, description: "Halaman unduhan aplikasi Windows dan Android (`APPS_URL`). Kosong kalau pengelola belum mengisinya" }
+    AppToken:
+      type: object
+      required: [token, expires_at]
+      properties:
+        token: { type: string }
+        expires_at: { type: string, format: date-time }
+    Login:
+      type: object
+      required: [id, name, app, current, created_at, expires_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, description: "Nama perangkat dari aplikasi, atau `Browser`" }
+        app: { type: boolean }
+        current: { type: boolean }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+    Emergency:
+      type: object
+      required: [stopped, by, at, note, sessions]
+      properties:
+        stopped: { type: boolean }
+        by:
+          description: Yang terakhir menghentikan atau mengizinkan lagi. null kalau belum pernah.
+          oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        at: { type: [string, "null"], format: date-time }
+        note: { type: string }
+        sessions:
+          type: array
+          description: Sesi AI yang berjalan saat dihentikan. Kosong kalau `stopped` false.
+          items:
+            type: object
+            required: [session, server, state]
+            properties:
+              session: { $ref: "#/components/schemas/Ref" }
+              server: { $ref: "#/components/schemas/Ref" }
+              state:
+                type: string
+                description: |
+                  `ended` terbukti berhenti. `interrupted` Ctrl+C terkirim, tetapi belum terbukti berhenti;
+                  tawarkan mengakhiri sesinya. `unreachable` servernya terputus dan Ctrl+C belum terkirim.
+                enum: [ended, interrupted, unreachable]
+    File:
+      type: object
+      required: [name, path, type, size, mode, modified_at, target, target_type]
+      properties:
+        name: { type: string }
+        path: { type: string }
+        type: { type: string, enum: [file, directory, symlink, other] }
+        size: { type: integer }
+        mode: { type: string, examples: ["0644"] }
+        modified_at: { type: string, format: date-time }
+        target: { type: [string, "null"], description: Tujuan symlink }
+        target_type: { type: [string, "null"], enum: [file, directory, other, null], description: "Jenis tujuan symlink. null kalau bukan symlink atau tujuannya tidak ada." }
+    FileList:
+      type: object
+      required: [path, entries, truncated]
+      properties:
+        path: { type: string, description: "Path lengkap yang sebenarnya, symlink sudah diurai" }
+        entries: { type: array, items: { $ref: "#/components/schemas/File" } }
+        truncated: { type: boolean }
+    Upload:
+      type: object
+      required: [id, path, size, received, chunk_size, expires_at]
+      properties:
+        id: { type: string, format: uuid }
+        path: { type: string }
+        size: { type: integer }
+        received: { type: integer, description: Offset potongan berikutnya }
+        chunk_size: { type: integer, examples: [2097152] }
+        expires_at: { type: string, format: date-time }
+    PushKind:
+      type: string
+      description: |
+        `approval` permintaan sudo menunggu, hanya sampai ke pemilik `sudo:approve`. `agent_waiting` AI
+        menunggu jawaban, `agent_done` selesai, `agent_failed` gagal. `ai_login` akun AI hampir atau
+        sudah ter-logout.
+      enum: [approval, agent_waiting, agent_done, agent_failed, ai_login]
+    Push:
+      type: object
+      required: [public_key, subscriptions]
+      properties:
+        public_key: { type: string }
+        subscriptions: { type: array, description: Milik user ini, items: { $ref: "#/components/schemas/PushSubscription" } }
+    PushSubscribe:
+      type: object
+      required: [endpoint, keys, name, kinds]
+      properties:
+        endpoint: { type: string, format: uri, maxLength: 2000 }
+        keys:
+          type: object
+          required: [p256dh, auth]
+          properties:
+            p256dh: { type: string }
+            auth: { type: string }
+        name: { type: string, maxLength: 100, description: Nama perangkat }
+        kinds: { type: array, items: { $ref: "#/components/schemas/PushKind" } }
+    PushSubscription:
+      type: object
+      required: [id, endpoint, name, kinds, current, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        endpoint: { type: string }
+        name: { type: string }
+        kinds: { type: array, items: { $ref: "#/components/schemas/PushKind" } }
+        current: { type: boolean, description: Didaftarkan oleh login ini }
+        created_at: { type: string, format: date-time }
+    PublicKey: { type: string, description: "Public key Ed25519 PC dalam format OpenSSH. Private key-nya tidak pernah meninggalkan PC", examples: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."] }
+    AgentAccess:
+      type: object
+      description: Yang disimpan Agent di PC. Tidak ada rahasia di dalamnya.
+      required: [jentera_id, jentera_name, server_id, login_key]
+      properties:
+        jentera_id: { type: string, format: uuid }
+        jentera_name: { type: string }
+        server_id: { type: string, format: uuid }
+        login_key: { type: string, description: "Public key Jentera dalam format OpenSSH. Agent hanya menerima login dengan key ini", examples: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."] }

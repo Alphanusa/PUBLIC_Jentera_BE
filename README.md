@@ -119,8 +119,10 @@ Pasang `tmux` di server supaya terminal tetap hidup saat koneksi putus atau Jent
 
 - HTTP: [`api/openapi.yaml`](api/openapi.yaml). Dengan `APP_ENV=development`, tampilannya ada di `/docs`.
 - WebSocket: [`docs/websocket.md`](docs/websocket.md).
+- Aplikasi Android dan desktop: [`docs/aplikasi.md`](docs/aplikasi.md).
+- Agent Windows: [`docs/agent-windows.md`](docs/agent-windows.md).
 
-Tes di `internal/router` gagal kalau ada route yang tidak tertulis di `openapi.yaml`, atau sebaliknya.
+Tes di `internal/router` gagal kalau ada route yang tidak tertulis di `openapi.yaml`, atau sebaliknya. Operasi yang sudah disepakati tetapi belum dibuat ditandai `x-planned`.
 
 ## Susunan kode
 
@@ -129,6 +131,7 @@ core/                 Inti, dipakai bersama aplikasi desktop nanti
 ├── server/           Daftar server, kunci, koneksi SSH, pemeriksaan kesiapan
 ├── terminal/         Terminal, buffer output, kendali
 ├── approval/         Permintaan izin sudo dan tanda tangannya
+├── emergency/        Stop darurat
 ├── audit/            Catatan audit
 └── permission/       Nama permission
 internal/             Khusus server
@@ -155,6 +158,8 @@ Aturan `core/`:
 - Izin sudo ditandatangani saat dikirim, untuk byte permintaan persis seperti yang diterima. Izin ditahan kalau file keamanan di server bisa diubah user `jentera`.
 - Semua terminal di satu server memakai user OS yang sama. Karena itu asal sesi di permintaan izin (`session`, `session_check`) hanya petunjuk, bukan bukti.
 - Kalau server dipakai beberapa Jentera, AI dari Jentera lain juga memakai user OS itu. Permintaan untuk Jentera lain ditolak, dan "Selalu izinkan" hanya berlaku kalau `session_check` bernilai `match`. Selain itu, permintaannya tetap menunggu jawaban orang. Jentera yang harus benar-benar terpisah membutuhkan server lain.
+- Aplikasi Android dan desktop login lewat browser sistem dan mendapat token sendiri. Setiap perangkat bisa dikeluarkan. Alurnya ada di [docs/aplikasi.md](docs/aplikasi.md).
+- Stop darurat menolak semua AI dan semua `sudo`, termasuk yang punya izin permanen, sampai admin mengizinkannya lagi. Keadaan ini tetap berlaku setelah Jentera dimulai ulang.
 - Cookie login `HttpOnly` dan `SameSite=Lax`. Permintaan yang mengubah data dan semua WebSocket wajib membawa `Origin` yang sama dengan `PUBLIC_URL`.
 - Output terminal disimpan di memori saja, 2 sampai 4 MiB terakhir per terminal.
 

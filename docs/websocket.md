@@ -1,6 +1,6 @@
 # Format WebSocket
 
-Ada dua WebSocket. Keduanya memakai cookie sesi yang sama dengan API, dan header `Origin` wajib sama dengan origin `PUBLIC_URL`. Handshake yang ditolak dijawab HTTP biasa (`401`, `403`, `404`) dengan bentuk error yang sama seperti endpoint lain.
+Ada dua WebSocket. Browser memakai cookie sesi yang sama dengan API, dan header `Origin` wajib sama dengan origin `PUBLIC_URL`. Aplikasi memakai `Authorization: Bearer TOKEN`, tanpa `Origin`. Handshake yang ditolak dijawab HTTP biasa (`401`, `403`, `404`) dengan bentuk error yang sama seperti endpoint lain.
 
 Server mengirim ping setiap 30 detik. Browser menjawabnya sendiri.
 
@@ -29,12 +29,13 @@ Pesan text JSON, hanya dari server. User butuh salah satu dari `server:read` ata
 { "type": "connection.updated", "data": { "id": "..." } }
 { "type": "connection.deleted", "data": { "id": "..." } }
 { "type": "access_request.updated", "data": { "id": "..." } }
+{ "type": "emergency.updated", "data": { "...": "Emergency" } }
 ```
 
 - `data` berisi objek utuh, sama dengan skema di `api/openapi.yaml`. Event yang sama dipakai saat objek baru dibuat.
 - `server.updated` juga dikirim saat link instalasi dipakai, yaitu saat `enrollment.used_at` terisi.
 - Event tidak disimpan. Setiap menerima `ready`, termasuk setelah sambung ulang, ambil ulang daftar lewat HTTP.
-- `server.*` butuh `server:read`. `session.updated`, `approval.updated`, `task_list.updated`, `ai_account.*`, dan `project.updated` butuh `session:read`. `connection.*` dan `access_request.updated` butuh `mcp:manage`.
+- `server.*` butuh `server:read`. `session.updated`, `approval.updated`, `emergency.updated`, `task_list.updated`, `ai_account.*`, dan `project.updated` butuh `session:read`. `connection.*` dan `access_request.updated` butuh `mcp:manage`.
 - `project.updated`, `connection.*`, dan `access_request.updated` hanya berisi `id`, karena isi lengkapnya berbeda untuk setiap user. Ambil ulang datanya lewat HTTP.
 - `ai_account.updated` tidak berisi `can_manage` dan `can_use`; pertahankan nilai yang lama.
 - Setiap perubahan satu tugas mengirim `task_list.updated` untuk seluruh daftarnya.

@@ -24,6 +24,8 @@ type Env struct {
 	// JENTERA_NAME tells this Jentera apart on servers that several share. Empty means
 	// the host of PUBLIC_URL.
 	JENTERA_NAME string
+	// APPS_URL is where people download the desktop and Android apps. Empty: not shown.
+	APPS_URL string
 	// OIDC_* is the login provider. OIDC_RESOURCE is the API identifier that carries
 	// Jentera's permissions there; empty means PUBLIC_URL.
 	OIDC_ISSUER        string
@@ -88,6 +90,7 @@ func EnvInit() error {
 		PUBLIC_URL:                   strings.TrimSuffix(os.Getenv("PUBLIC_URL"), "/"),
 		SECRET_KEY:                   os.Getenv("SECRET_KEY"),
 		JENTERA_NAME:                 getenv("JENTERA_NAME", hostName(os.Getenv("PUBLIC_URL"))),
+		APPS_URL:                     os.Getenv("APPS_URL"),
 		OIDC_ISSUER:                  os.Getenv("OIDC_ISSUER"),
 		OIDC_CLIENT_ID:               os.Getenv("OIDC_CLIENT_ID"),
 		OIDC_CLIENT_SECRET:           os.Getenv("OIDC_CLIENT_SECRET"),
@@ -203,6 +206,11 @@ func ValidateLogin(env Env) error {
 	}
 	if !jenteraName.MatchString(env.JENTERA_NAME) {
 		return fmt.Errorf("JENTERA_NAME must be at most 40 letters, digits, spaces, or . _ - and start with a letter or digit (got %q)", env.JENTERA_NAME)
+	}
+	if env.APPS_URL != "" {
+		if u, err := url.Parse(env.APPS_URL); err != nil || u.Scheme != "https" || u.Host == "" {
+			return fmt.Errorf("APPS_URL must be an https address (got %q)", env.APPS_URL)
+		}
 	}
 	for _, v := range []struct{ name, value string }{
 		{"OIDC_ISSUER", env.OIDC_ISSUER}, {"OIDC_CLIENT_ID", env.OIDC_CLIENT_ID}, {"OIDC_CLIENT_SECRET", env.OIDC_CLIENT_SECRET},

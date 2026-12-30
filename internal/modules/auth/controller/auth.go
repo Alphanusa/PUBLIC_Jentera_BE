@@ -16,6 +16,15 @@ import (
 
 const stateCookie = "jentera_login"
 
+type postToken struct {
+	Code         string `json:"code" validate:"required,max=100"`
+	CodeVerifier string `json:"code_verifier" validate:"required,min=43,max=128"`
+}
+
+type postConfirm struct {
+	ConfirmationCode string `json:"confirmation_code" validate:"required,max=100"`
+}
+
 // Register registers the login routes.
 func Register(api fiber.Router, svc *service.Service, auth *authmw.Auth, cache common.CacheProvider, publicURL string, loginMaxTime time.Duration) {
 	router := api.Group("/auth")
@@ -43,6 +52,58 @@ func Register(api fiber.Router, svc *service.Service, auth *authmw.Auth, cache c
 		return c.Redirect().Status(fiber.StatusFound).To(address)
 	})
 
+	router.Get("/app/login", limit, func(c fiber.Ctx) error {
+		var query service.AppLogin
+		if err := c.Bind().Query(&query); err != nil {
+			return err
+		}
+		if !service.AppRedirect(query.RedirectURI) {
+			return &common.ValidationError{Errors: []types.FieldError{{Field: "redirect_uri", Rule: "app"}}}
+		}
+		address, state, err := svc.StartAppLogin(c.Context(), query)
+		if err != nil {
+			return err
+		}
+		setCookie(c, stateCookie, state, 10*time.Minute)
+		return c.Redirect().Status(fiber.StatusFound).To(address)
+	})
+
+	router.Post("/app/token", limit, func(c fiber.Ctx) error {
+		var body postToken
+		if err := c.Bind().Body(&body); err != nil {
+			return err
+		}
+		token, expires, err := svc.AppToken(c.Context(), body.Code, body.CodeVerifier)
+		if err != nil {
+			return err
+		}
+		c.Set(fiber.HeaderCacheControl, "no-store")
+		return c.JSON(types.Response{Message: "Sudah masuk", Data: fiber.Map{"token": token, "expires_at": expires}})
+	})
+
+	router.Post("/app/confirm", auth.Login(), func(c fiber.Ctx) error {
+		var body postConfirm
+		if err := c.Bind().Body(&body); err != nil {
+			return err
+		}
+		if err := svc.ConfirmApp(c.Context(), authmw.Identity(c), body.ConfirmationCode); err != nil {
+			return err
+		}
+		return c.JSON(types.Response{Message: "Terverifikasi"})
+	})
+
+	router.Get("/logins", auth.Login(), func(c fiber.Ctx) error {
+		logins, err := svc.Logins(c.Context(), authmw.Identity(c))
+		if err != nil {
+			return err
+		}
+		return c.JSON(types.Response{Message: "Perangkat yang sedang masuk", Data: logins})
+	})
+
+	router.Delete("/logins/:id", auth.Login(), types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
+		return "Perangkat dikeluarkan", nil, svc.EndLogin(c.Context(), authmw.Identity(c), p.Id)
+	}))
+
 	router.Get("/callback", limit, func(c fiber.Ctx) error {
 		path, token := svc.Finish(c.Context(), service.Callback{
 			State: c.Query("state"), Code: c.Query("code"), Error: c.Query("error"),
@@ -63,7 +124,7 @@ func Register(api fiber.Router, svc *service.Service, auth *authmw.Auth, cache c
 	})
 
 	router.Post("/logout", auth.Login(), func(c fiber.Ctx) error {
-		address, err := svc.Logout(c.Context(), c.Cookies(authmw.Cookie))
+		address, err := svc.Logout(c.Context(), authmw.Token(c))
 		if err != nil {
 			return err
 		}

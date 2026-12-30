@@ -4,6 +4,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/emergency"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/internal/common"
 	"github.com/alphanusa/public_jentera_be/internal/common/types"
 	authservice "github.com/alphanusa/public_jentera_be/internal/modules/auth/service"
+	"github.com/alphanusa/public_jentera_be/internal/modules/oauth"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/log"
@@ -39,6 +41,8 @@ type Modules struct {
 	Servers   *server.Service
 	Terminals *terminal.Service
 	Approvals *approval.Service
+	Emergency *emergency.Service
+	Apps      *oauth.Service
 }
 
 func Init(app *fiber.App, deps Deps) *Modules {

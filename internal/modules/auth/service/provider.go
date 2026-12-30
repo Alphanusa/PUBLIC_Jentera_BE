@@ -78,14 +78,19 @@ func (p *Provider) authURL(d *discovered, scopes []string, flow flow, options ..
 
 // loginURL asks for the permissions and a refresh token. prompt=consent is what
 // OpenID Connect requires for offline_access; the user sees no extra page for a
-// first-party application in Logto.
+// first-party application in Logto. An app also asks for "login", so that another app on
+// the device cannot get a login without the user noticing.
 func (p *Provider) loginURL(ctx context.Context, flow flow) (string, error) {
 	d, err := p.discover(ctx)
 	if err != nil {
 		return "", err
 	}
 	scopes := append([]string{oidc.ScopeOpenID, "profile", "email", oidc.ScopeOfflineAccess}, permission.All...)
-	return p.authURL(d, scopes, flow, oauth2.SetAuthURLParam("resource", p.resource), oauth2.SetAuthURLParam("prompt", "consent")), nil
+	prompt := "consent"
+	if flow.App != nil {
+		prompt = "login consent"
+	}
+	return p.authURL(d, scopes, flow, oauth2.SetAuthURLParam("resource", p.resource), oauth2.SetAuthURLParam("prompt", prompt)), nil
 }
 
 // confirmURL asks the provider to verify the user again, however recent their login.

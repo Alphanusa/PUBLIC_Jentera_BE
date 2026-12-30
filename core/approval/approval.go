@@ -18,6 +18,7 @@ import (
 
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/emergency"
 	"github.com/alphanusa/public_jentera_be/core/permission"
 )
 
@@ -41,20 +42,24 @@ type Sessions interface {
 	Origin(ctx context.Context, serverID uuid.UUID, sessionID, loginID string) (*core.Ref, string)
 }
 
+// Emergency says whether permits are stopped; emergency.Service satisfies it.
+type Emergency interface{ Check() error }
+
 // Service holds the requests until someone answers them.
 type Service struct {
-	repo     Repository
-	servers  Servers
-	sessions Sessions
-	audit    *audit.Service
-	events   *core.Events
+	repo      Repository
+	servers   Servers
+	sessions  Sessions
+	emergency Emergency
+	audit     *audit.Service
+	events    *core.Events
 
 	mu      sync.Mutex
 	waiting map[uuid.UUID]*waiting
 }
 
-func New(repo Repository, servers Servers, sessions Sessions, audit *audit.Service, events *core.Events) *Service {
-	return &Service{repo: repo, servers: servers, sessions: sessions, audit: audit, events: events, waiting: map[uuid.UUID]*waiting{}}
+func New(repo Repository, servers Servers, sessions Sessions, emergency Emergency, audit *audit.Service, events *core.Events) *Service {
+	return &Service{repo: repo, servers: servers, sessions: sessions, emergency: emergency, audit: audit, events: events, waiting: map[uuid.UUID]*waiting{}}
 }
 
 // Approval is a request as the API shows it.
@@ -145,6 +150,9 @@ func (s *Service) CheckApprove(ctx context.Context, id uuid.UUID, always bool) (
 func (s *Service) approvable(ctx context.Context, row *Record, always bool) error {
 	if row.Status != StatusPending || !time.Now().Before(row.ExpiresAt) {
 		return s.alreadyDecided(ctx, row.ID)
+	}
+	if err := s.emergency.Check(); err != nil {
+		return err
 	}
 	_, held, err := s.servers.Permit(ctx, row.ServerID)
 	if err != nil {
@@ -291,6 +299,22 @@ func (s *Service) SetSudoConfirmation(ctx context.Context, from, to string) erro
 }
 
 var levels = []string{ConfirmOff, ConfirmBasic, ConfirmMFA}
+
+// Halt denies every pending request in the name of the person in ctx. Together with the
+// checks of emergency it stops all sudo, also from sessions of people: where a request
+// says it came from is only a hint, so no exception can depend on it.
+func (s *Service) Halt(ctx context.Context) error {
+	ids, err := s.repo.Pending(ctx)
+	for _, id := range ids {
+		if _, e := s.Deny(ctx, id); e != nil && core.ErrorCode(e) != "already_decided" {
+			err = errors.Join(err, e)
+		}
+	}
+	return err
+}
+
+// Halted is empty: requests are not sessions.
+func (s *Service) Halted(context.Context) []emergency.Item { return nil }
 
 // Stronger returns the stronger of two levels.
 func Stronger(a, b string) string {
