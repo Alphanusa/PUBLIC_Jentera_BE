@@ -46,6 +46,14 @@ func (r *Repository) DeleteBefore(ctx context.Context, before time.Time, batch i
 	}
 }
 
+// OfConnection returns the last entries of an AI connection, newest first.
+func (r *Repository) OfConnection(ctx context.Context, connectionID uuid.UUID, limit int) ([]audit.Log, error) {
+	var logs []audit.Log
+	err := r.db.WithContext(ctx).Table("audit.logs").Where("details @> ?::jsonb", `{"connection":{"id":"`+connectionID.String()+`"}}`).
+		Order("created_at DESC").Limit(limit).Find(&logs).Error
+	return logs, err
+}
+
 // Page lists the entries that match filter, newest first.
 func (r *Repository) Page(ctx context.Context, filter audit.Filter, params types.PaginationQueryInterface) (common.Page[audit.Log], error) {
 	query := r.db.Table("audit.logs")

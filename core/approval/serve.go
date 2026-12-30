@@ -172,15 +172,21 @@ func (s *Service) receive(ctx context.Context, server core.Ref, username string,
 	if row.WritableArgs == nil {
 		row.WritableArgs = []string{}
 	}
-	session, check := s.sessions.Origin(ctx, server.ID, r.SessionID, r.LoginID)
-	row.SessionCheck = check
-	if session != nil {
-		row.SessionID, row.SessionName = &session.ID, &session.Name
+	origin := s.sessions.Origin(ctx, server.ID, r.SessionID, r.LoginID)
+	row.SessionCheck = origin.Check
+	if origin.Session != nil {
+		row.SessionID, row.SessionName = &origin.Session.ID, &origin.Session.Name
+	}
+	if origin.Via.Connection.ID != uuid.Nil {
+		row.ConnectionID, row.ConnectionName = &origin.Via.Connection.ID, &origin.Via.Connection.Name
+	}
+	if chat := origin.Via.Chat; chat != nil {
+		row.ChatID, row.ChatName = &chat.ID, &chat.Name
 	}
 	if err := s.repo.Create(ctx, row); err != nil {
 		return nil, err
 	}
-	s.record(ctx, "sudo.request", audit.Success, row, map[string]any{"session_check": check})
+	s.record(ctx, "sudo.request", audit.Success, row, map[string]any{"session_check": origin.Check})
 	if row, err = s.changed(ctx, row.ID); err != nil {
 		return nil, err
 	}

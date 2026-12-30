@@ -86,7 +86,7 @@ docker compose up -d --build
 
 ### 3. Reverse proxy
 
-Web dan API memakai satu alamat, yaitu `PUBLIC_URL`. Proxy mengirim `/v1`, `/s`, dan `/agent` ke API, dan sisanya ke frontend. `/v1/events` dan `/v1/sessions/{id}/terminal` memakai WebSocket. Contoh nginx:
+Web dan API memakai satu alamat, yaitu `PUBLIC_URL`. Proxy mengirim `/v1`, `/s`, dan `/agent` ke API, dan sisanya ke frontend. `/v1/events`, `/v1/sessions/{id}/terminal`, dan `/v1/agent/connect` memakai WebSocket. Contoh nginx:
 
 ```nginx
 location ~ ^/(v1|s|agent)/ {
@@ -113,6 +113,8 @@ Tambah server di web, jalankan perintah instalasinya sebagai root di server itu,
 
 Satu server bisa dipakai beberapa Jentera, masing-masing dengan kuncinya sendiri. `JENTERA_NAME` adalah nama yang terlihat oleh pemilik server, dan bawaannya host dari `PUBLIC_URL`. Mencabut satu Jentera memutus koneksi SSH semuanya sebentar, lalu Jentera lain tersambung lagi sendiri. Cara melihat dan mencabutnya ada di [dokumentasi Jentera Agent](https://github.com/Alphanusa/PUBLIC_Jentera_Agent/blob/master/docs/uji-coba.md).
 
+PC Windows didaftarkan dari aplikasi Jentera di PC itu, setelah login. Agent di PC yang menghubungi Jentera, jadi tidak ada port yang dibuka. Isi `APPS_URL` dengan halaman unduhan aplikasinya supaya web bisa menampilkannya.
+
 Pasang `tmux` di server supaya terminal tetap hidup saat koneksi putus atau Jentera dimulai ulang. Tanpa `tmux`, terminal tetap bisa dipakai, tetapi berakhir dalam dua keadaan itu.
 
 ## Kontrak API
@@ -128,8 +130,8 @@ Tes di `internal/router` gagal kalau ada route yang tidak tertulis di `openapi.y
 
 ```
 core/                 Inti, dipakai bersama aplikasi desktop nanti
-├── server/           Daftar server, kunci, koneksi SSH, pemeriksaan kesiapan
-├── terminal/         Terminal, buffer output, kendali
+├── server/           Daftar server, kunci, koneksi SSH, koneksi dari PC Windows, pemeriksaan kesiapan
+├── terminal/         Terminal di server Linux (tmux) dan PC Windows (Agent), buffer output, kendali
 ├── approval/         Permintaan izin sudo dan tanda tangannya
 ├── emergency/        Stop darurat
 ├── audit/            Catatan audit

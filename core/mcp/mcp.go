@@ -1,0 +1,272 @@
+// Package mcp lets AI apps use Jentera through the Model Context Protocol. A tool may do
+// what its connection may do (package connection), and never more than the owner of the
+// connection. Nothing here approves sudo, changes permissions, or gives a secret.
+package mcp
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/action"
+	"github.com/alphanusa/public_jentera_be/core/approval"
+	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/connection"
+	"github.com/alphanusa/public_jentera_be/core/emergency"
+	"github.com/alphanusa/public_jentera_be/core/server"
+	"github.com/alphanusa/public_jentera_be/core/terminal"
+)
+
+// maxWait is how long one call may wait. Apps and proxies give up after 30 to 60 seconds.
+const maxWait = 20 * time.Second
+
+// Tokens tells which connection a token belongs to: core.ErrNotFound for none.
+type Tokens interface {
+	Verify(ctx context.Context, token string) (connectionID uuid.UUID, expires time.Time, err error)
+}
+
+// AuditLog returns the last entries of a connection, newest first.
+type AuditLog func(ctx context.Context, connectionID uuid.UUID, limit int) ([]audit.Log, error)
+
+// Deps are the parts of Jentera that the tools use.
+type Deps struct {
+	Tokens      Tokens
+	Connections *connection.Service
+	Servers     *server.Service
+	Terminals   *terminal.Service
+	Sessions    func(ctx context.Context, filter terminal.Filter, limit int) ([]terminal.Record, error)
+	Actions     *action.Service
+	Approvals   *approval.Service
+	Emergency   *emergency.Service
+	AuditLog    AuditLog
+	Name        string // of this Jentera
+	Version     string
+	// MetadataURL says how to get a token.
+	MetadataURL string
+}
+
+// Server answers the MCP requests.
+type Server struct {
+	Deps
+	sdk *sdk.Server
+
+	// Set by the parts that need more of Jentera.
+	agents func(ctx context.Context, c *call, serverID uuid.UUID, full bool) any
+	tasks  func(ctx context.Context, c *call, filter terminal.Filter) (any, error)
+	// waitAgent waits until the agent of a session needs somebody, and reports whether
+	// one runs there.
+	waitAgent func(ctx context.Context, sessionID uuid.UUID) bool
+	taskList  func(ctx context.Context, id uuid.UUID) (*core.Ref, error)
+
+	mu   sync.Mutex
+	once map[string]*answer // by connection, tool, and idempotency key
+}
+
+func New(deps Deps) *Server {
+	s := &Server{Deps: deps, once: map[string]*answer{}}
+	s.sdk = sdk.NewServer(&sdk.Implementation{Name: "jentera", Title: "Jentera " + deps.Name, Version: deps.Version}, &sdk.ServerOptions{Instructions: instructions})
+	s.addContext()
+	s.addServers()
+	s.addSessions()
+	s.addCommands()
+	s.addReviews()
+	return s
+}
+
+const instructions = `Jentera runs terminals, commands, and AI coding agents on the user's servers.
+
+1. Call register_controller first, with a label for this chat, and pass the controller_id it returns to the other tools. Call it again with the same label to continue later.
+2. list_servers shows what each server is for. Ask the user when it is unclear which one to use. request_access asks them for more.
+3. Fill in purpose, in a few words of the user's language, whenever a tool has it: the user follows along in Jentera.
+4. A command that needs root is typed with sudo as usual. It waits there until a person allows it in Jentera; list_approvals shows the state. Nothing here can approve it.
+5. A user can take control of a session at any time. Then wait, or use request_handover.
+6. When a tool says that AI is stopped, stop, and tell the user.`
+
+// Handler returns the HTTP handler of the MCP address. Every request brings its token, and
+// no state is kept between requests, so a restart of Jentera breaks no app.
+func (s *Server) Handler() http.Handler {
+	handler := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s.sdk },
+		// The origin of the request says nothing here: the token does.
+		&sdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true, DisableLocalhostProtection: true})
+	verify := func(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+		id, expires, err := s.Tokens.Verify(ctx, token)
+		var grant *connection.Grant
+		if err == nil {
+			grant, err = s.Connections.Grant(ctx, id)
+		}
+		if errors.Is(err, core.ErrNotFound) {
+			return nil, auth.ErrInvalidToken
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &auth.TokenInfo{Expiration: expires, UserID: id.String(), Extra: map[string]any{"grant": grant}}, nil
+	}
+	return auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{ResourceMetadataURL: s.MetadataURL})(handler)
+}
+
+// call is one use of a tool.
+type call struct {
+	*connection.Grant
+	chat *core.Ref // nil when the tool was not told
+}
+
+// tool describes a tool. The hints are for the apps, which ask their user less about a
+// tool that only reads.
+type tool struct {
+	name, title, about string
+	reads              bool // changes nothing
+	destroys           bool // can remove something
+}
+
+// controller is embedded by the tools that act for a chat.
+type controller struct {
+	ControllerID string `json:"controller_id" jsonschema:"from register_controller"`
+}
+
+func (c controller) controllerID() string { return c.ControllerID }
+
+// keyed is embedded by the tools that make something new.
+type keyed struct {
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"any unique text; repeating a call with the same key within an hour returns the first result instead of doing it twice"`
+}
+
+func (k keyed) idempotencyKey() string { return k.IdempotencyKey }
+
+// add registers a tool. Everything that is true for all of them is checked here.
+func add[In any](s *Server, t tool, run func(ctx context.Context, c *call, in In) (any, error)) {
+	open := false
+	hints := &sdk.ToolAnnotations{Title: t.title, ReadOnlyHint: t.reads, OpenWorldHint: &open}
+	if !t.reads {
+		hints.DestructiveHint = &t.destroys
+	}
+	sdk.AddTool(s.sdk, &sdk.Tool{Name: t.name, Title: t.title, Description: t.about, Annotations: hints},
+		func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
+			c := &call{Grant: req.Extra.TokenInfo.Extra["grant"].(*connection.Grant)}
+			result, err := s.run(ctx, t, c, in, func(ctx context.Context) (any, error) { return run(ctx, c, in) })
+			if err != nil {
+				return nil, nil, forModel(t.name, err)
+			}
+			return nil, result, nil
+		})
+}
+
+func (s *Server) run(ctx context.Context, t tool, c *call, in any, run func(context.Context) (any, error)) (any, error) {
+	if err := c.Active(); err != nil {
+		return nil, err
+	}
+	if !t.reads {
+		if err := s.Emergency.Check(); err != nil {
+			return nil, err
+		}
+	}
+	if in, ok := in.(interface{ controllerID() string }); ok {
+		id, err := parseID("controller_id", in.controllerID())
+		if err != nil {
+			return nil, err
+		}
+		chat, err := s.Connections.Chat(ctx, c.Grant, id)
+		if errors.Is(err, core.ErrNotFound) {
+			return nil, core.NewError(http.StatusBadRequest, "unknown_controller", "controller_id is not a chat of this connection. Call register_controller first")
+		}
+		if err != nil {
+			return nil, err
+		}
+		c.chat = &core.Ref{ID: chat.ID, Name: chat.Label}
+	}
+	// The owner answers for what their connection does, and the log says that it was AI.
+	ctx = core.WithActor(ctx, core.Ref{ID: c.Connection.OwnerID, Name: c.Connection.OwnerName})
+	ctx = core.WithVia(ctx, core.Via{Connection: c.Ref(), Chat: c.chat})
+	if in, ok := in.(interface{ idempotencyKey() string }); ok && in.idempotencyKey() != "" {
+		return s.onlyOnce(ctx, c.Connection.ID.String()+" "+t.name+" "+in.idempotencyKey(), run)
+	}
+	return run(ctx)
+}
+
+// forModel turns an error into what the model reads.
+func forModel(name string, err error) error {
+	var known *core.APIError
+	switch {
+	case errors.As(err, &known):
+		text := known.Message + " (" + known.Code + ")"
+		if known.Data != nil {
+			text += "\n" + encode(known.Data)
+		}
+		return errors.New(text)
+	case errors.Is(err, core.ErrNotFound):
+		return errors.New("Not found (not_found)")
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("Took too long. It may still have happened: check before trying again (timeout)")
+	}
+	slog.Error("An MCP tool failed", "tool", name, "error", err)
+	return errors.New("Jentera failed at this. Tell the user (internal_error)")
+}
+
+func bad(format string, args ...any) error {
+	return core.NewError(http.StatusBadRequest, "validation_error", fmt.Sprintf(format, args...))
+}
+
+func parseID(field, text string) (uuid.UUID, error) {
+	id, err := uuid.Parse(text)
+	if err != nil {
+		return id, bad("%s is not an id", field)
+	}
+	return id, nil
+}
+
+// answer is the result of a call that may be repeated.
+type answer struct {
+	done   chan struct{}
+	result any
+	err    error
+}
+
+// onlyOnce runs f for the first call with key and gives the others its result. A failure
+// is not kept, so the call can be repeated.
+func (s *Server) onlyOnce(ctx context.Context, key string, f func(context.Context) (any, error)) (any, error) {
+	s.mu.Lock()
+	a := s.once[key]
+	if a == nil {
+		a = &answer{done: make(chan struct{})}
+		s.once[key] = a
+		s.mu.Unlock()
+		a.result, a.err = f(ctx)
+		close(a.done)
+		forget := func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			delete(s.once, key)
+		}
+		if a.err != nil {
+			forget()
+		} else {
+			time.AfterFunc(time.Hour, forget)
+		}
+		return a.result, a.err
+	}
+	s.mu.Unlock()
+	select {
+	case <-a.done:
+		return a.result, a.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// waitFor turns the seconds that a model asked for into a deadline.
+func waitFor(ctx context.Context, seconds int) (context.Context, context.CancelFunc) {
+	wait := min(max(time.Duration(seconds)*time.Second, 0), maxWait)
+	return context.WithTimeout(ctx, wait)
+}
+
+func purpose(text string) string { return action.Cut(strings.TrimSpace(text), 1000) }

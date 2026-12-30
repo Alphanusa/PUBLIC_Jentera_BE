@@ -18,28 +18,33 @@ const (
 
 // Record is one sudo request. The gorm tags are only for storage that uses GORM.
 type Record struct {
-	ID            uuid.UUID
-	ServerID      uuid.UUID
-	ServerName    string `gorm:"->"`
-	Nonce         string
-	Raw           []byte // exactly as received: the signature covers these bytes
-	Username      string
-	Exe           string
-	Argv          []string `gorm:"serializer:json"`
-	Reason        string
-	WritableArgs  []string `gorm:"serializer:json"`
-	SessionID     *uuid.UUID
-	SessionName   *string
-	SessionCheck  string
-	Status        string
-	RuleID        *uuid.UUID
-	DecidedByID   *uuid.UUID
-	DecidedByName *string
-	DecidedAt     *time.Time
-	Confirmation  json.RawMessage
-	DeliveredAt   *time.Time
-	CreatedAt     time.Time
-	ExpiresAt     time.Time
+	ID           uuid.UUID
+	ServerID     uuid.UUID
+	ServerName   string `gorm:"->"`
+	Nonce        string
+	Raw          []byte // exactly as received: the signature covers these bytes
+	Username     string
+	Exe          string
+	Argv         []string `gorm:"serializer:json"`
+	Reason       string
+	WritableArgs []string `gorm:"serializer:json"`
+	SessionID    *uuid.UUID
+	SessionName  *string
+	SessionCheck string
+	// The AI that asks, as far as is known.
+	ConnectionID   *uuid.UUID
+	ConnectionName *string
+	ChatID         *uuid.UUID
+	ChatName       *string
+	Status         string
+	RuleID         *uuid.UUID
+	DecidedByID    *uuid.UUID
+	DecidedByName  *string
+	DecidedAt      *time.Time
+	Confirmation   json.RawMessage
+	DeliveredAt    *time.Time
+	CreatedAt      time.Time
+	ExpiresAt      time.Time
 }
 
 // Rule allows exactly one command on one server from now on.
@@ -62,6 +67,8 @@ type Repository interface {
 	Find(ctx context.Context, id uuid.UUID) (*Record, error)
 	FindNonce(ctx context.Context, serverID uuid.UUID, nonce string) (*Record, error)
 	CountPending(ctx context.Context, serverID uuid.UUID) (int, error)
+	// OfConnection returns the last requests of an AI connection, newest first.
+	OfConnection(ctx context.Context, connectionID uuid.UUID, limit int) ([]Record, error)
 	Pending(ctx context.Context) ([]uuid.UUID, error)
 	// Decide stores the status and decision of request, with rule unless it is nil. It
 	// reports false, and changes nothing, when the stored request is not pending or has

@@ -6,18 +6,24 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/adaptor"
+	"github.com/google/uuid"
 
 	"github.com/alphanusa/public_jentera_be/api"
 	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/action"
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
+	"github.com/alphanusa/public_jentera_be/core/mcp"
 	"github.com/alphanusa/public_jentera_be/core/permission"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 	"github.com/alphanusa/public_jentera_be/internal/common"
 	"github.com/alphanusa/public_jentera_be/internal/common/types"
+	actioncontroller "github.com/alphanusa/public_jentera_be/internal/modules/action/controller"
+	actionrepo "github.com/alphanusa/public_jentera_be/internal/modules/action/repository"
 	approvalcontroller "github.com/alphanusa/public_jentera_be/internal/modules/approval/controller"
 	approvalrepo "github.com/alphanusa/public_jentera_be/internal/modules/approval/repository"
 	auditcontroller "github.com/alphanusa/public_jentera_be/internal/modules/audit/controller"
@@ -63,11 +69,17 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	terminals := terminal.New(terminalRepo, servers, auditLog, hub, env.SESSION_MAX_PER_SERVER)
 	approvalRepo := approvalrepo.New(deps.DB)
 	stop := emergency.New(emergencyrepo.New(deps.DB), auditLog, hub)
-	approvals := approval.New(approvalRepo, servers, terminals, stop, auditLog, hub)
+	actionRepo := actionrepo.New(deps.DB)
+	actions := action.New(actionRepo, servers, auditLog)
+	approvals := approval.New(approvalRepo, servers, origins{terminals, actions}, stop, auditLog, hub)
 	stop.OnStop(approvals)
+	stop.OnStop(terminals)
+	stop.OnStop(actions)
+	terminals.OnHalted(stop.Changed)
 
 	servers.OnSudo(approvals.Serve)
 	servers.OnDeleted(terminals.ServerDeleted)
+	servers.OnLocalControl(terminals.LocalControl)
 	logins.OnPermissionsLost(func(ctx context.Context, user core.Ref, remaining permission.Set) {
 		if !remaining.Has(permission.SessionControl) {
 			terminals.ReleaseAll(ctx, user)
@@ -76,18 +88,40 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 
 	connections := connection.New(connectionrepo.New(deps.DB), logins, servers.Name, auditLog, hub)
 	logins.OnEnd(connections.HasOwner)
+	connections.OnRenamed(func(ctx context.Context) { terminals.Refresh(ctx, nil) })
+	connections.OnHandover(terminals.Handover)
+	connections.OnRevoked(func(_ context.Context, id uuid.UUID) { actions.StopConnection(id) })
 	apps := oauth.New(oauth.NewRepository(deps.DB), connections, oauth.NewDocumentClient(), env.PUBLIC_URL)
+
+	tools := mcp.New(mcp.Deps{Tokens: apps, Connections: connections, Servers: servers, Terminals: terminals, Sessions: terminalRepo.Recent, Actions: actions,
+		Approvals: approvals, Emergency: stop, AuditLog: auditRepo.OfConnection, Name: env.JENTERA_NAME, Version: api.Version(), MetadataURL: env.PUBLIC_URL + oauth.MetadataPath})
+	app.All("/mcp", adaptor.HTTPHandler(tools.Handler()))
 
 	authcontroller.Register(router, logins, auth, deps.Cache, env.PUBLIC_URL, loginMaxTime)
 	servercontroller.RegisterInstall(app, servers)
 	servercontroller.Register(router, servers, auth)
+	servercontroller.RegisterAgent(deps.Lifetime, router, servers, deps.Cache)
 	terminalcontroller.Register(deps.Lifetime, router, terminals, terminalRepo, auth)
 	approvalcontroller.Register(router, approvals, approvalRepo, auth, logins)
 	emergencycontroller.Register(router, stop, auth)
 	connectioncontroller.Register(router, connections, auth)
 	oauth.Register(app, router, apps, auth, deps.Cache)
+	actioncontroller.Register(router, actionRepo, auth)
 	auditcontroller.Register(router, auditRepo, auth)
 	events.Register(deps.Lifetime, router, hub, auth)
 
-	return &Modules{Audit: auditLog, Logins: logins, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop, Apps: apps}
+	return &Modules{Audit: auditLog, Logins: logins, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop, Apps: apps, Actions: actions}
+}
+
+// origins finds the session or command that asks for sudo.
+type origins struct {
+	terminals *terminal.Service
+	actions   *action.Service
+}
+
+func (o origins) Origin(ctx context.Context, serverID uuid.UUID, sessionID, loginID string) approval.Origin {
+	if via, ok := o.actions.Origin(serverID, sessionID); ok {
+		return approval.Origin{Check: "unknown", Via: via}
+	}
+	return o.terminals.Origin(ctx, serverID, sessionID, loginID)
 }

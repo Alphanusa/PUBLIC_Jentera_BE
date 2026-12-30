@@ -62,13 +62,13 @@ func (a Access) clean() (Access, error) {
 }
 
 // cleanPath returns an absolute path without "..", doubled slashes, or a slash at the
-// end. A Windows path keeps its form, with forward slashes.
+// end. A Windows path becomes /C:/like/this, as SFTP and the agent of the PC write it.
 func cleanPath(p string) (string, bool) {
 	if strings.ContainsRune(p, 0) {
 		return "", false
 	}
 	if drive, rest, ok := cutDrive(p); ok {
-		return drive + path.Clean("/"+strings.ReplaceAll(rest, `\`, "/")), true
+		return "/" + drive + path.Clean("/"+strings.ReplaceAll(rest, `\`, "/")), true
 	}
 	if !strings.HasPrefix(p, "/") {
 		return "", false
@@ -76,8 +76,18 @@ func cleanPath(p string) (string, bool) {
 	return path.Clean(p), true
 }
 
-// cutDrive splits "c:\work" into "C:" and "\work".
+// CleanPath is cleanPath for a path that an AI sent.
+func CleanPath(p string) (string, error) {
+	p, ok := cleanPath(p)
+	if !ok {
+		return "", core.NewError(http.StatusBadRequest, "bad_path", "Path harus lengkap, seperti /srv/proyek")
+	}
+	return p, nil
+}
+
+// cutDrive splits "c:\work" and "/c:/work" into "C:" and the rest.
 func cutDrive(p string) (drive, rest string, ok bool) {
+	p = strings.TrimPrefix(p, "/")
 	if len(p) < 3 || p[1] != ':' || (p[2] != '\\' && p[2] != '/') {
 		return "", "", false
 	}
@@ -138,9 +148,9 @@ func (g *Grant) Server(id uuid.UUID) bool {
 // Path returns p in its plain form if it lies in a folder of the connection. Links on
 // the server are for the caller to look at.
 func (g *Grant) Path(p string) (string, error) {
-	p, ok := cleanPath(p)
-	if !ok {
-		return "", core.NewError(http.StatusBadRequest, "bad_path", "Path harus lengkap, seperti /srv/proyek")
+	p, err := CleanPath(p)
+	if err != nil {
+		return "", err
 	}
 	folders := g.Connection.Access.Folders
 	if len(folders) > 0 && !slices.ContainsFunc(folders, func(folder string) bool { return within(p, folder) }) {

@@ -1,0 +1,212 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/connection"
+	"github.com/alphanusa/public_jentera_be/core/terminal"
+)
+
+func encode(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// chatView is a chat as a model sees it.
+type chatView struct {
+	ControllerID   uuid.UUID `json:"controller_id"`
+	Label          string    `json:"label"`
+	Project        *string   `json:"project"`
+	Summary        string    `json:"summary,omitempty"`
+	ActiveSessions int       `json:"active_sessions"`
+	LastActiveAt   time.Time `json:"last_active_at"`
+}
+
+func viewChat(row *connection.ChatRecord) chatView {
+	return chatView{row.ID, row.Label, row.ProjectName, row.Summary, row.ActiveSessions, row.LastActiveAt}
+}
+
+func (s *Server) addContext() {
+	type registerIn struct {
+		ControllerID string  `json:"controller_id,omitempty" jsonschema:"to continue a chat that is registered already"`
+		Label        string  `json:"label,omitempty" jsonschema:"what this chat is about, e.g. its title; needed without controller_id"`
+		ProjectName  string  `json:"project_name,omitempty" jsonschema:"the project or folder this chat belongs to in your app, if any"`
+		Summary      *string `json:"summary,omitempty" jsonschema:"what a later chat has to know: the goal, decisions, and paths of documents. Replaces the stored one. No secrets"`
+	}
+	add(s, tool{name: "register_controller", title: "Register this chat", about: "Registers this chat, or finds it again by its label and project, and returns its controller_id. Call it first in every chat. Also updates the summary that later chats can read."},
+		func(ctx context.Context, c *call, in registerIn) (any, error) {
+			if len(in.Label) > 200 || len(in.ProjectName) > 200 || in.Summary != nil && len(*in.Summary) > 20000 {
+				return nil, bad("label and project_name may have 200 characters, summary 20000")
+			}
+			r := connection.Registration{Label: in.Label, Project: in.ProjectName, Summary: in.Summary}
+			if in.ControllerID != "" {
+				id, err := parseID("controller_id", in.ControllerID)
+				if err != nil {
+					return nil, err
+				}
+				r.ID = &id
+			}
+			chat, err := s.Connections.Register(ctx, c.Grant, r)
+			if err != nil {
+				return nil, err
+			}
+			return struct {
+				chatView
+				Access any `json:"access"`
+			}{viewChat(chat), c.Connection.Access}, nil
+		})
+
+	add(s, tool{name: "get_controller", title: "This chat", about: "The stored label, project, and summary of a registered chat, and what this connection may do.", reads: true},
+		func(ctx context.Context, c *call, _ controller) (any, error) {
+			chat, err := s.Connections.Chat(ctx, c.Grant, c.chat.ID)
+			if err != nil {
+				return nil, err
+			}
+			return struct {
+				chatView
+				Access any `json:"access"`
+			}{viewChat(chat), c.Connection.Access}, nil
+		})
+
+	add(s, tool{name: "list_projects", title: "Projects", about: "The projects of the chats of this connection. Projects come from the chats and cannot be made here.", reads: true},
+		func(ctx context.Context, c *call, _ struct{}) (any, error) {
+			chats, err := s.Connections.Chats(ctx, c.Grant)
+			if err != nil {
+				return nil, err
+			}
+			type project struct {
+				ID    uuid.UUID  `json:"id"`
+				Name  string     `json:"name"`
+				Chats []chatView `json:"chats"`
+			}
+			projects := []*project{}
+			for i := range chats {
+				if chats[i].ProjectID == nil {
+					continue
+				}
+				at := slices.IndexFunc(projects, func(p *project) bool { return p.ID == *chats[i].ProjectID })
+				if at < 0 {
+					at = len(projects)
+					projects = append(projects, &project{ID: *chats[i].ProjectID, Name: *chats[i].ProjectName})
+				}
+				projects[at].Chats = append(projects[at].Chats, viewChat(&chats[i]))
+			}
+			return map[string]any{"projects": projects}, nil
+		})
+
+	add(s, tool{name: "get_work_context", title: "Earlier work", about: "What was done before: the summaries of the chats of the same project, the running and recent sessions with their folders, and recent task lists. Read it at the start of a chat that continues something.", reads: true},
+		func(ctx context.Context, c *call, _ controller) (any, error) {
+			chats, err := s.Connections.Chats(ctx, c.Grant)
+			if err != nil {
+				return nil, err
+			}
+			mine := slices.IndexFunc(chats, func(chat connection.ChatRecord) bool { return chat.ID == c.chat.ID })
+			related := []chatView{}
+			filter := terminal.Filter{ChatID: c.chat.ID}
+			if mine >= 0 && chats[mine].ProjectID != nil {
+				filter = terminal.Filter{ProjectID: *chats[mine].ProjectID}
+			}
+			for i := range chats {
+				if i == mine || filter.ProjectID != uuid.Nil && chats[i].ProjectID != nil && *chats[i].ProjectID == filter.ProjectID {
+					related = append(related, viewChat(&chats[i]))
+				}
+			}
+			sessions, err := s.sessions(ctx, c, filter, 20)
+			if err != nil {
+				return nil, err
+			}
+			result := map[string]any{"chats": related, "sessions": sessions}
+			if s.tasks != nil {
+				if result["task_lists"], err = s.tasks(ctx, c, filter); err != nil {
+					return nil, err
+				}
+			}
+			return result, nil
+		})
+
+	type accessIn struct {
+		controller
+		Kind   string `json:"kind" jsonschema:"server, folder, session, or task_list"`
+		ID     string `json:"id,omitempty" jsonschema:"of the server, session, or task list"`
+		Server string `json:"server_name,omitempty" jsonschema:"instead of id, for a server that list_servers does not show"`
+		Folder string `json:"folder,omitempty" jsonschema:"full path, for kind folder"`
+		Reason string `json:"reason" jsonschema:"why you need it, for the user"`
+	}
+	add(s, tool{name: "request_access", title: "Ask for access", about: "Asks the user to open a server, a folder, or a session or task list of another connection to this connection. The user decides in Jentera; poll get_access_request, or go on with other work."},
+		func(ctx context.Context, c *call, in accessIn) (any, error) {
+			if in.Reason == "" || len(in.Reason) > 1000 {
+				return nil, bad("reason is needed, with at most 1000 characters")
+			}
+			var object *core.Ref
+			var folder *string
+			switch in.Kind {
+			case connection.KindFolder:
+				p, err := connection.CleanPath(in.Folder)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := c.Path(p); err == nil {
+					return map[string]any{"status": "already_allowed"}, nil
+				}
+				folder = &p
+			case connection.KindServer:
+				server, err := s.serverNamed(ctx, in.ID, in.Server)
+				if err != nil {
+					return nil, err
+				}
+				if c.Server(server.ID) {
+					return map[string]any{"status": "already_allowed", "server_id": server.ID}, nil
+				}
+				object = &server
+			case connection.KindSession, connection.KindTaskList:
+				id, err := parseID("id", in.ID)
+				if err != nil {
+					return nil, err
+				}
+				if object, err = s.object(ctx, in.Kind, id); err != nil {
+					return nil, err
+				}
+			default:
+				return nil, bad("kind must be server, folder, session, or task_list")
+			}
+			return s.Connections.RequestAccess(ctx, c.Grant, c.chat, in.Kind, object, folder, in.Reason)
+		})
+
+	type requestIn struct {
+		RequestID string `json:"request_id"`
+	}
+	add(s, tool{name: "get_access_request", title: "Answer to a request", about: "Whether the user has answered a request_access or request_handover.", reads: true},
+		func(ctx context.Context, c *call, in requestIn) (any, error) {
+			id, err := parseID("request_id", in.RequestID)
+			if err != nil {
+				return nil, err
+			}
+			return s.Connections.AccessStatus(ctx, c.Grant, id)
+		})
+}
+
+// object returns a session or task list by id. One that does not exist gives the same
+// error as one of somebody else elsewhere, so ids cannot be tried.
+func (s *Server) object(ctx context.Context, kind string, id uuid.UUID) (*core.Ref, error) {
+	if kind == connection.KindSession {
+		t, err := s.Terminals.Terminal(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		row := t.Record()
+		return &core.Ref{ID: row.ID, Name: row.Name}, nil
+	}
+	if s.taskList != nil {
+		return s.taskList(ctx, id)
+	}
+	return nil, core.ErrNotFound
+}

@@ -2,6 +2,7 @@ package router
 
 import (
 	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/action"
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
@@ -43,6 +44,7 @@ type Modules struct {
 	Approvals *approval.Service
 	Emergency *emergency.Service
 	Apps      *oauth.Service
+	Actions   *action.Service
 }
 
 func Init(app *fiber.App, deps Deps) *Modules {

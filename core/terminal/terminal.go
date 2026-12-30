@@ -13,6 +13,7 @@ import (
 
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/server"
 )
 
 const (
@@ -38,10 +39,12 @@ type Terminal struct {
 	revision   int           // counts changes of row that browsers must see
 	changed    chan struct{} // closed and replaced at every output and change
 	shell      *ssh.Session  // nil while disconnected
-	client     *ssh.Client
+	client     *server.Conn
+	received   uint64 // output of the terminal so far, as its PC counts it
 	input      chan []byte
 	terminated bool
-	gone       bool // the server was deleted
+	gone       bool   // the server was deleted
+	halted     string // how the last emergency stop went here, "" when it was not running
 }
 
 func newTerminal(svc *Service, row Record) *Terminal {
@@ -56,8 +59,9 @@ func (t *Terminal) signal() {
 // Session returns the session as it is now.
 func (t *Terminal) Session() *Session {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	return View(&t.row)
+	row := t.row
+	t.mu.Unlock()
+	return t.svc.view(row)
 }
 
 // update changes the row, stores it, and tells the browsers. change returns an error
@@ -92,7 +96,7 @@ func (t *Terminal) must(ctx context.Context, change func(*Record)) {
 }
 
 // start opens the PTY on client and runs command in it.
-func (t *Terminal) start(client *ssh.Client, command string) error {
+func (t *Terminal) start(client *server.Conn, command string) error {
 	shell, err := client.NewSession()
 	if err != nil {
 		return err
@@ -102,7 +106,7 @@ func (t *Terminal) start(client *ssh.Client, command string) error {
 	t.mu.Unlock()
 	stdin, err := shell.StdinPipe()
 	if err == nil {
-		shell.Stdout, shell.Stderr = writer{t}, writer{t}
+		shell.Stdout = output{t}
 		err = shell.RequestPty("xterm-256color", rows, cols, ssh.TerminalModes{})
 	}
 	if err == nil {
@@ -136,7 +140,17 @@ func (t *Terminal) start(client *ssh.Client, command string) error {
 	return nil
 }
 
-// writer appends output to the terminal. ssh calls it from one goroutine per stream.
+// output is what comes from the terminal itself.
+type output struct{ t *Terminal }
+
+func (o output) Write(p []byte) (int, error) {
+	o.t.mu.Lock()
+	o.t.received += uint64(len(p))
+	o.t.mu.Unlock()
+	return writer(o).Write(p)
+}
+
+// writer appends to the buffer that browsers see.
 type writer struct{ t *Terminal }
 
 func (w writer) Write(p []byte) (int, error) {
@@ -158,7 +172,7 @@ func (w writer) Write(p []byte) (int, error) {
 
 // wait blocks until the PTY ends. lost is true when the connection broke, so nobody
 // knows how the terminal is doing.
-func (t *Terminal) wait() (lost bool) {
+func (t *Terminal) wait() (code int, lost bool) {
 	t.mu.Lock()
 	shell := t.shell
 	t.mu.Unlock()
@@ -168,17 +182,20 @@ func (t *Terminal) wait() (lost bool) {
 	t.shell, t.input = nil, nil
 	t.mu.Unlock()
 	var exit *ssh.ExitError
-	return err != nil && !errors.As(err, &exit)
+	if errors.As(err, &exit) {
+		return exit.ExitStatus(), false
+	}
+	return 0, err != nil
 }
 
 // follow lives as long as the session: it waits for the PTY to end, finds out why, and
 // attaches to tmux again when only the connection was lost. attached says that start
 // already succeeded.
 func (t *Terminal) follow(ctx context.Context, attached bool) {
-	id := t.row.ID.String()
+	id, m := t.row.ID.String(), machineOf(t.row.ServerPlatform)
 	for {
 		if attached {
-			lost := t.wait()
+			code, lost := t.wait()
 			t.mu.Lock()
 			client, terminated, persistent := t.client, t.terminated, t.row.Persistent
 			t.mu.Unlock()
@@ -186,30 +203,24 @@ func (t *Terminal) follow(ctx context.Context, attached bool) {
 				_ = client.Close()
 				return // Jentera is stopping; Start sorts it out next time.
 			}
-			exists := lost
-			if !lost && persistent {
+			ended, reason := !lost, "exited"
+			switch {
+			case persistent && !lost:
 				check, cancel := context.WithTimeout(ctx, 10*time.Second)
-				var err error
-				// An error leaves it open whether the terminal still runs.
-				if exists, err = alive(check, client, id); err != nil {
-					exists = true
-				}
+				ended, reason = m.over(check, client, id, code)
 				cancel()
+			case !persistent && lost:
+				ended, reason = true, "connection_lost"
 			}
 			_ = client.Close()
-			switch {
-			case exists && persistent:
-				// Lost, or perhaps not over: look again below.
-			case terminated:
-				t.end(ctx, "terminated")
-				return
-			case !exists:
-				t.end(ctx, "exited")
-				return
-			default:
-				t.end(ctx, "connection_lost")
+			if ended {
+				if terminated {
+					reason = "terminated"
+				}
+				t.end(ctx, reason)
 				return
 			}
+			// Lost, or perhaps not over: look again below.
 			if t.disconnected(ctx) {
 				t.svc.servers.Changed(ctx, t.row.ServerID)
 			}
@@ -225,12 +236,7 @@ func (t *Terminal) follow(ctx context.Context, attached bool) {
 			continue
 		}
 		check, cancel := context.WithTimeout(ctx, 10*time.Second)
-		exists, err := alive(check, client, id)
-		if err == nil && exists && t.empty() {
-			if text, err := scrollback(check, client, id); err == nil {
-				_, _ = writer{t}.Write([]byte(text))
-			}
-		}
+		command, exists, err := m.attach(check, client, t)
 		cancel()
 		if err == nil && !exists {
 			_ = client.Close()
@@ -244,7 +250,7 @@ func (t *Terminal) follow(ctx context.Context, attached bool) {
 			return
 		}
 		if err == nil {
-			err = t.start(client, attachCommand(id))
+			err = t.start(client, command)
 		}
 		if err != nil {
 			slog.Warn("Attaching to a session failed", "session_id", id, "error", err)
@@ -253,6 +259,47 @@ func (t *Terminal) follow(ctx context.Context, attached bool) {
 		}
 		attached = true
 		t.must(ctx, func(row *Record) { row.Status = StatusRunning })
+		t.halt(ctx)
+		t.haltedChanged(ctx)
+	}
+}
+
+func (t *Terminal) haltedChanged(ctx context.Context) {
+	t.mu.Lock()
+	halted := t.halted != ""
+	t.mu.Unlock()
+	if halted {
+		t.svc.halting(ctx)
+	}
+}
+
+// local applies what the PC says about control from its side.
+func (t *Terminal) local(ctx context.Context, c server.LocalControl) {
+	taken := false
+	unchanged := errors.New("unchanged")
+	err := t.update(ctx, func(row *Record) error {
+		if row.Status == StatusEnded || row.ControlLocal == c.Local && (!c.Local || row.Cols == c.Cols && row.Rows == c.Rows) {
+			return unchanged
+		}
+		taken = c.Local && !row.ControlLocal
+		row.release()
+		if row.ControlLocal = c.Local; c.Local {
+			row.ControlID, row.ControlName, row.ControlKind, row.ControlSince = nil, nil, nil, nil
+			if c.Cols >= 2 && c.Rows >= 1 {
+				row.Cols, row.Rows = min(c.Cols, 500), min(c.Rows, 200)
+			}
+		}
+		if taken {
+			now := time.Now()
+			row.ControlSince = &now
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, unchanged) {
+		slog.Error("Saving a session failed", "session_id", t.row.ID, "error", err)
+	}
+	if taken {
+		t.svc.audit.Record(ctx, audit.Entry{Action: "session.control_take", Server: t.server(), Session: t.ref(), Details: map[string]any{"local": true}})
 	}
 }
 
@@ -269,12 +316,16 @@ func (t *Terminal) end(ctx context.Context, reason string) {
 	now := time.Now()
 	t.must(ctx, func(row *Record) {
 		row.Status, row.EndedReason, row.EndedAt = StatusEnded, &reason, &now
-		row.ControlID, row.ControlName, row.ControlSince = nil, nil, nil
+		row.ControlID, row.ControlName, row.ControlKind, row.ControlSince, row.ControlLocal = nil, nil, nil, nil, false
 	})
-	if reason != "terminated" { // Terminate recorded who did that
+	t.mu.Lock()
+	terminated := t.terminated
+	t.mu.Unlock()
+	if !terminated { // Terminate recorded who did that
 		t.svc.audit.Record(ctx, audit.Entry{Action: "session.end", Server: t.server(), Session: t.ref(), Details: map[string]any{"reason": reason}})
 	}
 	t.svc.servers.Changed(ctx, t.row.ServerID)
+	t.haltedChanged(ctx)
 	t.svc.forget(t)
 }
 
@@ -292,10 +343,10 @@ var (
 	errNotRunning   = core.Conflict("not_running", "Terminal sedang tidak tersambung")
 )
 
-// Input types p into the terminal for user, who must hold control.
-func (t *Terminal) Input(user core.Ref, p []byte) error {
+// Input types p into the terminal for holder, a user or a chat, who must hold control.
+func (t *Terminal) Input(holder core.Ref, p []byte) error {
 	return t.send(p, func() error {
-		if t.row.ControlID == nil || *t.row.ControlID != user.ID {
+		if t.row.ControlID == nil || *t.row.ControlID != holder.ID {
 			return errNotInControl
 		}
 		return nil
@@ -330,12 +381,12 @@ func (t *Terminal) send(p []byte, allowed func() error) error {
 	}
 }
 
-// Resize changes the size for user, who must hold control.
-func (t *Terminal) Resize(ctx context.Context, user core.Ref, cols, rows int) error {
+// Resize changes the size for holder, who must hold control.
+func (t *Terminal) Resize(ctx context.Context, holder core.Ref, cols, rows int) error {
 	var shell *ssh.Session
 	unchanged := errors.New("same size")
 	err := t.update(ctx, func(row *Record) error {
-		if row.ControlID == nil || *row.ControlID != user.ID {
+		if row.ControlID == nil || *row.ControlID != holder.ID {
 			return errNotInControl
 		}
 		if row.Cols == cols && row.Rows == rows {
@@ -391,9 +442,9 @@ func (t *Terminal) Next(ctx context.Context, offset uint64, revision int) (Updat
 			return Update{}, revision, ErrGone
 		}
 		if t.revision != revision {
-			u, now := Update{Session: View(&t.row)}, t.revision
+			row, now := t.row, t.revision
 			t.mu.Unlock()
-			return u, now, nil
+			return Update{Session: t.svc.view(row)}, now, nil
 		}
 		output, ok := t.out.read(offset, chunk)
 		start, end := t.out.start, t.out.end()
@@ -415,6 +466,7 @@ func (t *Terminal) Next(ctx context.Context, offset uint64, revision int) (Updat
 // Snapshot returns the session and its revision for Next.
 func (t *Terminal) Snapshot() (*Session, int) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	return View(&t.row), t.revision
+	row, revision := t.row, t.revision
+	t.mu.Unlock()
+	return t.svc.view(row), revision
 }

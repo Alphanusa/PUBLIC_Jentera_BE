@@ -33,7 +33,7 @@ Kalau key PC hilang, misalnya setelah dipasang ulang, buat key baru dan panggil 
 | Jawaban atau close code | Arti | Yang dilakukan Agent |
 |---|---|---|
 | HTTP `404` dengan `error` `server_not_found`, atau `4404` | Server dihapus di Jentera | Berhenti, tawarkan mendaftarkan PC lagi |
-| `4403` | Server dinonaktifkan | Coba lagi setiap 5 menit |
+| `4403` | Server dinonaktifkan | Coba lagi setiap menit |
 | `4401` | Key PC bukan yang terdaftar | Berhenti, tawarkan mengganti key |
 | `4409` | Digantikan koneksi lain | Berhenti sampai user menyambungkan lagi |
 | lainnya, termasuk `404` tanpa kode itu | Jaringan, proxy, atau Jentera dimulai ulang | Sambung lagi |

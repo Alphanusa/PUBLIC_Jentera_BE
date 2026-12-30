@@ -37,9 +37,16 @@ type Servers interface {
 	Permit(ctx context.Context, id uuid.UUID) (ed25519.PrivateKey, string, error)
 }
 
-// Sessions tells where a request came from; terminal.Service satisfies it.
+// Origin is where a request says it came from.
+type Origin struct {
+	Session *core.Ref // nil when it names none that is known
+	Check   string    // whether the SSH login agrees: "match", "mismatch", or "unknown"
+	Via     core.Via  // the AI that works there
+}
+
+// Sessions tells where a request came from.
 type Sessions interface {
-	Origin(ctx context.Context, serverID uuid.UUID, sessionID, loginID string) (*core.Ref, string)
+	Origin(ctx context.Context, serverID uuid.UUID, sessionID, loginID string) Origin
 }
 
 // Emergency says whether permits are stopped; emergency.Service satisfies it.
@@ -68,6 +75,8 @@ type Approval struct {
 	Server              core.Ref   `json:"server"`
 	Session             *core.Ref  `json:"session"`
 	SessionCheck        string     `json:"session_check"`
+	Connection          *core.Ref  `json:"connection"`
+	Chat                *core.Ref  `json:"chat"`
 	Username            string     `json:"username"`
 	Argv                []string   `json:"argv"`
 	Exe                 string     `json:"exe"`
@@ -91,6 +100,7 @@ func View(r *Record) *Approval {
 	exe, hiddenExe := visible(r.Exe)
 	reason, _ := visible(r.Reason)
 	return &Approval{ID: r.ID, Server: core.Ref{ID: r.ServerID, Name: r.ServerName}, Session: core.RefOf(r.SessionID, r.SessionName), SessionCheck: r.SessionCheck,
+		Connection: core.RefOf(r.ConnectionID, r.ConnectionName), Chat: core.RefOf(r.ChatID, r.ChatName),
 		Username: r.Username, Argv: r.Argv, Exe: exe, Command: text, HasHiddenCharacters: hidden || hiddenExe, Reason: reason,
 		WritableArgs: r.WritableArgs, CanAlwaysAllow: len(r.WritableArgs) == 0, Status: r.Status, RuleID: r.RuleID,
 		DecidedBy: core.RefOf(r.DecidedByID, r.DecidedByName), DecidedAt: r.DecidedAt, DeliveredAt: r.DeliveredAt, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt}
@@ -102,6 +112,16 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Approval, error) {
 		return nil, err
 	}
 	return View(row), nil
+}
+
+// OfConnection returns the last requests of an AI connection, newest first.
+func (s *Service) OfConnection(ctx context.Context, connectionID uuid.UUID) ([]*Approval, error) {
+	rows, err := s.repo.OfConnection(ctx, connectionID, 50)
+	list := make([]*Approval, len(rows))
+	for i := range rows {
+		list[i] = View(&rows[i])
+	}
+	return list, err
 }
 
 // changed reads the request again and sends it to the browsers.

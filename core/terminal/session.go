@@ -9,11 +9,12 @@ import (
 	"log/slog"
 
 	"github.com/google/uuid"
-	"golang.org/x/crypto/ssh"
 
 	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/permission"
+	"github.com/alphanusa/public_jentera_be/core/server"
 )
 
 // keepEnded is how long the output of an ended session stays in memory.
@@ -33,7 +34,7 @@ type Servers interface {
 	ID() uuid.UUID
 	// Name returns the server's name, or core.ErrNotFound.
 	Name(ctx context.Context, id uuid.UUID) (string, error)
-	Dial(ctx context.Context, id uuid.UUID) (*ssh.Client, error)
+	Dial(ctx context.Context, id uuid.UUID) (*server.Conn, error)
 	Changed(ctx context.Context, id uuid.UUID)
 }
 
@@ -49,16 +50,29 @@ type Service struct {
 	mu        sync.Mutex
 	terminals map[uuid.UUID]*Terminal
 	opening   map[uuid.UUID]int // sessions being created, per server
+
+	agents  func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]any, error)
+	halting func(ctx context.Context)
 }
 
 func New(repo Repository, servers Servers, audit *audit.Service, events *core.Events, maxPerServer int) *Service {
 	return &Service{repo: repo, servers: servers, audit: audit, events: events, maxPerServer: maxPerServer, ctx: context.Background(),
-		terminals: map[uuid.UUID]*Terminal{}, opening: map[uuid.UUID]int{}}
+		terminals: map[uuid.UUID]*Terminal{}, opening: map[uuid.UUID]int{},
+		agents:  func(context.Context, []uuid.UUID) (map[uuid.UUID]any, error) { return nil, nil },
+		halting: func(context.Context) {}}
+}
+
+// OnAgents sets what tells which AI agent runs in a session. Like OnHalted, it is called
+// before serving requests.
+func (s *Service) OnAgents(f func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]any, error)) {
+	s.agents = f
 }
 
 type control struct {
 	Holder *core.Ref  `json:"holder"`
+	Kind   *string    `json:"kind"`
 	Since  *time.Time `json:"since"`
+	Local  bool       `json:"local"`
 }
 
 // Session is a terminal as the API shows it.
@@ -75,22 +89,77 @@ type Session struct {
 	Cols             int        `json:"cols"`
 	Rows             int        `json:"rows"`
 	Control          control    `json:"control"`
+	Connection       *core.Ref  `json:"connection"`
+	Chat             *core.Ref  `json:"chat"`
+	Project          *core.Ref  `json:"project"`
+	Agent            any        `json:"agent"`
 	CreatedBy        core.Ref   `json:"created_by"`
 	CreatedAt        time.Time  `json:"created_at"`
 	LastActivityAt   time.Time  `json:"last_activity_at"`
 	EndedAt          *time.Time `json:"ended_at"`
 }
 
-// View returns a stored session as the API shows it.
-func View(row *Record) *Session {
+func view(row *Record) *Session {
+	origin := OriginManual
+	if row.ConnectionID != nil {
+		origin = OriginAI
+	}
 	return &Session{ID: row.ID, Server: core.Ref{ID: row.ServerID, Name: row.ServerName}, Name: row.Name, Purpose: row.Purpose,
-		WorkingDirectory: row.WorkingDirectory, Origin: "manual", Status: row.Status, EndedReason: row.EndedReason, Persistent: row.Persistent,
-		Cols: row.Cols, Rows: row.Rows, Control: control{core.RefOf(row.ControlID, row.ControlName), row.ControlSince},
+		WorkingDirectory: row.WorkingDirectory, Origin: origin, Status: row.Status, EndedReason: row.EndedReason, Persistent: row.Persistent,
+		Cols: row.Cols, Rows: row.Rows, Control: control{core.RefOf(row.ControlID, row.ControlName), row.ControlKind, row.ControlSince, row.ControlLocal},
+		Connection: core.RefOf(row.ConnectionID, row.Names.ConnectionLabel), Chat: core.RefOf(row.ChatID, row.Names.ChatLabel), Project: core.RefOf(row.Names.ProjectID, row.Names.ProjectName),
 		CreatedBy: core.Ref{ID: row.CreatedByID, Name: row.CreatedByName}, CreatedAt: row.CreatedAt, LastActivityAt: row.LastActivityAt, EndedAt: row.EndedAt}
 }
 
+// Views returns stored sessions as the API shows them.
+func (s *Service) Views(ctx context.Context, rows []Record) []*Session {
+	sessions, ids := make([]*Session, len(rows)), make([]uuid.UUID, len(rows))
+	for i := range rows {
+		sessions[i], ids[i] = view(&rows[i]), rows[i].ID
+	}
+	agents, err := s.agents(ctx, ids)
+	if err != nil { // the sessions are worth more than what runs in them
+		slog.Error("Reading the agents of sessions failed", "error", err)
+	}
+	for _, session := range sessions {
+		session.Agent = agents[session.ID]
+	}
+	return sessions
+}
+
+func (s *Service) view(row Record) *Session { return s.Views(s.ctx, []Record{row})[0] }
+
 func (s *Service) publish(row *Record) {
-	s.events.Publish(core.Event{Type: "session.updated", Data: View(row), Permission: permission.SessionRead})
+	s.events.Publish(core.Event{Type: "session.updated", Data: s.view(*row), Permission: permission.SessionRead})
+}
+
+// Refresh reads the names of the running sessions again, or of all when id is nil, and
+// shows them with their agents. It is for changes in other modules.
+func (s *Service) Refresh(ctx context.Context, id *uuid.UUID) {
+	s.mu.Lock()
+	var running []*Terminal
+	for _, t := range s.terminals {
+		if id == nil || t.row.ID == *id {
+			running = append(running, t)
+		}
+	}
+	s.mu.Unlock()
+	for _, t := range running {
+		stored, err := s.repo.Find(ctx, t.row.ID)
+		if err != nil {
+			continue // deleted meanwhile
+		}
+		t.mu.Lock()
+		t.row.Names = stored.Names
+		if t.row.ControlKind != nil && *t.row.ControlKind == ControlAI && t.row.ChatID != nil && *t.row.ControlID == *t.row.ChatID && stored.Names.ChatLabel != nil {
+			t.row.ControlName = stored.Names.ChatLabel
+		}
+		row := t.row
+		t.revision++
+		t.signal()
+		t.mu.Unlock()
+		s.publish(&row)
+	}
 }
 
 // Start takes up the sessions of the previous run: those in tmux are attached again
@@ -170,6 +239,9 @@ type Input struct {
 	Purpose          string
 	WorkingDirectory string
 	Cols, Rows       int
+	// Command runs instead of a login shell, with Env.
+	Command []string
+	Env     map[string]string
 }
 
 // reserve counts the sessions of a server, including those being created.
@@ -198,7 +270,7 @@ func (s *Service) reserve(serverID uuid.UUID) (release func(), err error) {
 }
 
 // Create opens a terminal: a login shell of the server's user, in tmux when the
-// server has it.
+// server has it. With a chat in ctx it belongs to that chat, else to the user.
 func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 	serverName, err := s.servers.Name(ctx, in.ServerID)
 	if err != nil {
@@ -218,7 +290,8 @@ func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 		slog.Error("Opening a terminal failed", "server_id", in.ServerID, "error", err)
 		return core.NewError(http.StatusBadGateway, "terminal_failed", "Terminal tidak bisa dibuka di server")
 	}
-	place, err := survey(ctx, client, in.WorkingDirectory)
+	m := machineOf(client.Platform)
+	place, err := m.survey(ctx, client, in.WorkingDirectory)
 	if err != nil {
 		return nil, failed(err)
 	}
@@ -229,8 +302,16 @@ func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 
 	actor, now := core.Actor(ctx), time.Now()
 	row := Record{ID: core.NewID(), ServerID: in.ServerID, Name: in.Name, Purpose: in.Purpose, WorkingDirectory: in.WorkingDirectory,
-		Persistent: place.tmux, Status: StatusRunning, Cols: in.Cols, Rows: in.Rows, LoginID: place.login, BootID: place.boot,
-		ControlID: &actor.ID, ControlName: &actor.Name, ControlSince: &now, CreatedByID: actor.ID, CreatedByName: actor.Name, CreatedAt: now, LastActivityAt: now}
+		Persistent: place.persistent, Status: StatusRunning, Cols: in.Cols, Rows: in.Rows, LoginID: place.login, BootID: place.boot,
+		CreatedByID: actor.ID, CreatedByName: actor.Name, CreatedAt: now, LastActivityAt: now, Command: in.Command, Env: in.Env}
+	row.hold(ControlUser, actor)
+	if via := core.ViaFrom(ctx); via.Connection.ID != uuid.Nil {
+		row.ConnectionID = &via.Connection.ID
+		if row.release(); via.Chat != nil {
+			row.ChatID = &via.Chat.ID
+			row.hold(ControlAI, *via.Chat)
+		}
+	}
 	if row.Cols == 0 {
 		row.Cols = 80
 	}
@@ -242,9 +323,18 @@ func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 		_ = client.Close()
 		return nil, err
 	}
-	row.ServerName = serverName
+	if row.ConnectionID != nil { // stored, so its names can be read
+		if stored, err := s.repo.Find(ctx, row.ID); err == nil {
+			row.Names = stored.Names
+		}
+	}
+	row.ServerName, row.ServerPlatform = serverName, client.Platform
 	t := newTerminal(s, row)
-	if err := t.start(client, startCommand(s.servers.ID().String(), row.ID.String(), row.WorkingDirectory, row.Persistent)); err != nil {
+	command, err := m.start(s.servers.ID().String(), &row)
+	if err == nil {
+		err = t.start(client, command)
+	}
+	if err != nil {
 		t.end(ctx, "exited")
 		return nil, failed(err)
 	}
@@ -258,12 +348,60 @@ func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 	return t.Session(), nil
 }
 
+// hold gives control to a user or a chat.
+func (row *Record) hold(kind string, holder core.Ref) {
+	now := time.Now()
+	row.ControlID, row.ControlName, row.ControlKind, row.ControlSince, row.ControlLocal = &holder.ID, &holder.Name, &kind, &now, false
+}
+
+// release takes control from whoever has it: it goes back to the chat of the session.
+func (row *Record) release() {
+	row.ControlID, row.ControlName, row.ControlKind, row.ControlSince, row.ControlLocal = nil, nil, nil, nil, false
+	if row.ChatID != nil && row.Names.ChatLabel != nil {
+		row.hold(ControlAI, core.Ref{ID: *row.ChatID, Name: *row.Names.ChatLabel})
+	}
+}
+
 // Take gives control to the logged-in user, also when someone else holds it.
 func (s *Service) Take(ctx context.Context, id uuid.UUID, note string) (*Session, error) {
-	return s.control(ctx, id, "session.control_take", note, func(row *Record, user core.Ref) {
-		now := time.Now()
-		row.ControlID, row.ControlName, row.ControlSince = &user.ID, &user.Name, &now
+	return s.control(ctx, id, "session.control_take", note, func(row *Record, user core.Ref) { row.hold(ControlUser, user) })
+}
+
+// Handover gives the session and control of it to a chat. The caller has checked that it
+// may have both.
+func (s *Service) Handover(ctx context.Context, id uuid.UUID, chatID uuid.UUID) error {
+	t, err := s.Terminal(ctx, id)
+	if err != nil {
+		return err
+	}
+	from := ""
+	err = t.update(ctx, func(row *Record) error {
+		if row.Status == StatusEnded {
+			return errEnded
+		}
+		if row.ControlName != nil {
+			from = *row.ControlName
+		}
+		row.ChatID = &chatID
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	// Stored, so the names of the chat can be read.
+	stored, err := s.repo.Find(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := t.update(ctx, func(row *Record) error { row.Names = stored.Names; row.release(); return nil }); err != nil {
+		return err
+	}
+	details := map[string]any{"to": core.RefOf(stored.ChatID, stored.Names.ChatLabel)}
+	if from != "" {
+		details["from"] = from
+	}
+	s.audit.Record(ctx, audit.Entry{Action: "session.handover", Server: t.server(), Session: t.ref(), Details: details})
+	return nil
 }
 
 // Release gives up control; the logged-in user must hold it.
@@ -295,14 +433,44 @@ func (s *Service) control(ctx context.Context, id uuid.UUID, action, note string
 		if row.ControlID == nil || *row.ControlID != user.ID {
 			return errNotInControl
 		}
-		row.ControlID, row.ControlName, row.ControlSince = nil, nil, nil
+		row.release()
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.audit.Record(ctx, audit.Entry{Action: action, Server: t.server(), Session: t.ref(), Details: details})
+	s.controlled(ctx, t)
 	return t.Session(), nil
+}
+
+// controlled tells a PC who holds control now. One that cannot be told says itself, when
+// it is connected again, whether somebody there still holds it.
+func (s *Service) controlled(ctx context.Context, t *Terminal) {
+	if t.row.ServerPlatform != server.PlatformWindows {
+		return
+	}
+	conn, err := s.servers.Dial(ctx, t.row.ServerID)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	t.mu.Lock()
+	row := t.row
+	t.mu.Unlock()
+	if err := controlled(ctx, conn, &row); err != nil {
+		slog.Warn("Telling a PC who holds control failed", "session_id", row.ID, "error", err)
+	}
+}
+
+// LocalControl is for people at a PC who take, release, or resize a terminal there.
+func (s *Service) LocalControl(serverID uuid.UUID, c server.LocalControl) {
+	s.mu.Lock()
+	t := s.terminals[c.ID]
+	s.mu.Unlock()
+	if t != nil && t.row.ServerID == serverID {
+		t.local(s.ctx, c)
+	}
 }
 
 // ReleaseAll takes control away from a user who may no longer control sessions.
@@ -358,7 +526,7 @@ func (s *Service) Terminate(ctx context.Context, id uuid.UUID) (*Session, error)
 		}
 		defer func() { _ = client.Close() }()
 		t.setTerminated(true)
-		if err := kill(ctx, client, id.String()); err != nil {
+		if err := machineOf(client.Platform).kill(ctx, client, id.String()); err != nil {
 			t.setTerminated(false)
 			return nil, core.NewError(http.StatusBadGateway, "terminal_failed", "Terminal tidak bisa diakhiri")
 		}
@@ -395,14 +563,15 @@ func (t *Terminal) setTerminated(v bool) {
 // session of this server, and whether the SSH login number agrees ("match",
 // "mismatch", or "unknown"). A session that ended is always "unknown", because login
 // numbers start over at a reboot. It is a hint: every session is the same user there.
-func (s *Service) Origin(ctx context.Context, serverID uuid.UUID, sessionID, loginID string) (*core.Ref, string) {
+func (s *Service) Origin(ctx context.Context, serverID uuid.UUID, sessionID, loginID string) approval.Origin {
+	nowhere := approval.Origin{Check: "unknown"}
 	id, err := uuid.Parse(sessionID)
 	if err != nil {
-		return nil, "unknown"
+		return nowhere
 	}
 	row, err := s.repo.Find(ctx, id)
 	if err != nil || row.ServerID != serverID {
-		return nil, "unknown"
+		return nowhere
 	}
 	check := "unknown"
 	if row.Status != StatusEnded && row.LoginID != nil && loginID != "" {
@@ -411,5 +580,9 @@ func (s *Service) Origin(ctx context.Context, serverID uuid.UUID, sessionID, log
 			check = "match"
 		}
 	}
-	return &core.Ref{ID: row.ID, Name: row.Name}, check
+	origin := approval.Origin{Session: &core.Ref{ID: row.ID, Name: row.Name}, Check: check}
+	if controller := row.Controller(); controller != nil {
+		origin.Via = core.Via{Connection: *controller, Chat: core.RefOf(row.ChatID, row.Names.ChatLabel)}
+	}
+	return origin
 }

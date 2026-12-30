@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -34,6 +33,18 @@ var hostKeyAlgorithms = []string{
 // dial signs in to a server. check decides on the host key; pinned, when not nil, is
 // the only key type asked for, so a server with several keys shows the confirmed one.
 func dial(ctx context.Context, host string, port int, username string, key ssh.Signer, pinned ssh.PublicKey, check func(ssh.PublicKey) error) (*ssh.Client, error) {
+	address := net.JoinHostPort(host, strconv.Itoa(port))
+	dialing, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(dialing, "tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	return handshake(dialing, conn, address, username, key, pinned, check)
+}
+
+// handshake is dial on an open connection, which it closes when it fails.
+func handshake(ctx context.Context, conn net.Conn, address, username string, key ssh.Signer, pinned ssh.PublicKey, check func(ssh.PublicKey) error) (*ssh.Client, error) {
 	config := &ssh.ClientConfig{
 		User:              username,
 		HostKeyAlgorithms: hostKeyAlgorithms,
@@ -51,11 +62,6 @@ func dial(ctx context.Context, host string, port int, username string, key ssh.S
 	}
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
-	address := net.JoinHostPort(host, strconv.Itoa(port))
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
-	if err != nil {
-		return nil, err
-	}
 	deadline, _ := ctx.Deadline()
 	_ = conn.SetDeadline(deadline)
 	c, channels, requests, err := ssh.NewClientConn(conn, address, config)
@@ -112,41 +118,3 @@ func keepalive(client *ssh.Client) {
 		}
 	}
 }
-
-// Run executes script with sh as the user, with an environment that the user's shell
-// files cannot change much, and returns its output. The user owns the account, so the
-// output is information, not proof.
-func Run(ctx context.Context, client *ssh.Client, script string, args ...string) (string, error) {
-	session, err := client.NewSession()
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = session.Close() }()
-	var out limited
-	session.Stdout = &out
-	command := `exec /usr/bin/env -i HOME="$HOME" USER="$USER" PATH="$HOME/.local/bin:$HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" LC_ALL=C /bin/sh -c ` + Quote(script) + " sh"
-	for _, arg := range args {
-		command += " " + Quote(arg)
-	}
-	done := make(chan error, 1)
-	go func() { done <- session.Run(command) }()
-	select {
-	case err = <-done:
-		return out.String(), err
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-}
-
-// limited keeps the first 256 KiB written to it.
-type limited struct{ bytes.Buffer }
-
-func (l *limited) Write(p []byte) (int, error) {
-	if room := 256<<10 - l.Len(); room > 0 {
-		l.Buffer.Write(p[:min(room, len(p))])
-	}
-	return len(p), nil
-}
-
-// Quote makes s one word for a POSIX shell.
-func Quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

@@ -6,10 +6,14 @@ package e2e
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,7 +26,9 @@ import (
 	"time"
 
 	"github.com/fasthttp/websocket"
+	"golang.org/x/crypto/ssh"
 
+	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/test/mock"
 )
 
@@ -999,6 +1005,169 @@ func TestEmergencyStop(t *testing.T) {
 		admin.ok("DELETE", "/v1/approval-rules/"+rule["id"].(string), nil)
 	}
 	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
+}
+
+// Commands without a terminal have no route of their own yet: AI connections use them.
+func TestExec(t *testing.T) {
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := must(ssh.NewSignerFromKey(private))
+	if out, err := world.Machine("echo '" + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey()))) + "' >>/etc/ssh/jentera/authorized_keys"); err != nil {
+		t.Fatal(out)
+	}
+	client, err := ssh.Dial("tcp", "127.0.0.1:12222", &ssh.ClientConfig{User: "jentera", Auth: []ssh.AuthMethod{ssh.PublicKeys(key)},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey()}) //nolint:gosec // the pretend server
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := &server.Conn{Client: client, Platform: server.PlatformLinux}
+	defer func() { _ = conn.Close() }()
+	run := func(in server.ExecInput) (string, int) {
+		t.Helper()
+		var out bytes.Buffer
+		code, err := conn.Exec(t.Context(), in, &out, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.String(), code
+	}
+	if out, code := run(server.ExecInput{Argv: []string{"printf", "%s|", "a b", "'", "$HOME"}}); out != "a b|'|$HOME|" || code != 0 {
+		t.Errorf("argv: %q %d", out, code)
+	}
+	if out, code := run(server.ExecInput{Script: `pwd; echo "$KATA"; cat; exit 3`, Cwd: "/usr/bin", Env: map[string]string{"KATA": "dua 'kata'"}, Stdin: strings.NewReader("masuk")}); !strings.HasSuffix(out, "bin\ndua 'kata'\nmasuk") || code != 3 {
+		t.Errorf("script: %q %d", out, code)
+	}
+	if _, code := run(server.ExecInput{Script: "true", Cwd: "/tidak/ada"}); code != server.ExitNoFolder {
+		t.Errorf("a missing folder: %d", code)
+	}
+	// Stopping ends what the command started too, also when it ignores the request.
+	for _, script := range []string{"sleep 7531 & sleep 7531", "trap '' TERM; sleep 7531; sleep 7531"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		if _, err := conn.Exec(ctx, server.ExecInput{Script: script}, io.Discard, io.Discard); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s: %v", script, err)
+		}
+		cancel()
+		eventually(t, "the end of "+script, 5*time.Second, func() bool { _, err := world.Machine("pgrep -f '[s]leep 7531'"); return err != nil })
+	}
+}
+
+func TestWindowsPC(t *testing.T) {
+	admin := open(t, "admin")
+	pc := mock.NewPC(base)
+	admin.refused(400, "validation_error", "POST", "/v1/servers", object{"name": "PC", "platform": "windows"})
+	admin.refused(400, "validation_error", "POST", "/v1/servers", object{"name": "PC", "platform": "windows", "public_key": "ssh-rsa AAAA"})
+	created := admin.ok("POST", "/v1/servers", object{"name": "PC Admin", "description": "untuk menulis kode", "platform": "windows", "public_key": pc.PublicKey()}).object(t)
+	access := created["agent"].(object)
+	pc.ServerID, pc.LoginKey = access["server_id"].(string), access["login_key"].(string)
+	path := "/v1/servers/" + pc.ServerID
+	if s := created["server"].(object); s["status"] != "pending" || s["description"] != "untuk menulis kode" || created["enrollment"] != nil {
+		t.Errorf("created = %v", created)
+	}
+	admin.refused(409, "unsupported", "POST", path+"/enrollments", nil)
+	admin.refused(409, "unsupported", "POST", path+"/host-key/scan", nil)
+
+	stranger := mock.NewPC(base)
+	stranger.ServerID, stranger.LoginKey = pc.ServerID, pc.LoginKey
+	if code, _ := stranger.Serve(); code != 4401 {
+		t.Errorf("a PC with another key: %d, want 4401", code)
+	}
+	stranger.ServerID = "01a2c846-34b0-7c8e-99e8-cbdda1a40792"
+	if code, _ := stranger.Serve(); code != 404 {
+		t.Errorf("an unknown server: %d, want 404", code)
+	}
+
+	ended := make(chan int, 8)
+	connect := func() {
+		t.Helper()
+		go func() { code, _ := pc.Serve(); ended <- code }()
+		eventually(t, "the PC connected", 10*time.Second, func() bool { return admin.ok("GET", path, nil).object(t)["status"] == "connected" })
+	}
+	endsWith := func(want int) {
+		t.Helper()
+		select {
+		case code := <-ended:
+			if code != want {
+				t.Errorf("the connection closed with %d, want %d", code, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the connection did not close with %d", want)
+		}
+	}
+	connect()
+	if s := admin.ok("GET", path, nil).object(t); s["host"] != "PC-UJI" || s["username"] != `PC-UJI\uji` || s["agent_version"] != "0.0.1" || s["sudo"] != "off" {
+		t.Errorf("server = %v", s)
+	}
+	admin.ok("POST", path+"/check", nil)
+
+	admin.refused(400, "working_directory_missing", "POST", "/v1/sessions", object{"server_id": pc.ServerID, "name": "x", "working_directory": "/tidak/ada"})
+	id := admin.ok("POST", "/v1/sessions", object{"server_id": pc.ServerID, "name": "di pc", "working_directory": "/tmp", "cols": 90, "rows": 20}).object(t)["id"].(string)
+	x := admin.terminal(id, "")
+	x.types("pwd; stty size; echo sesi-$JENTERA_SESSION\r")
+	x.shows("/tmp\r\n20 90\r\nsesi-" + id)
+
+	// A person at the PC takes it.
+	if err := pc.TakeLocal(id, true, 70, 15); err != nil {
+		t.Fatal(err)
+	}
+	control := func() object { return x.session["control"].(object) }
+	x.until("control at the PC", func() bool { return control()["local"] == true && control()["holder"] == nil })
+	if x.session["cols"] != 70.0 {
+		t.Errorf("cols = %v", x.session["cols"])
+	}
+	x.types("echo jangan\r")
+	x.until("a refusal", func() bool { return len(x.errors) > 0 })
+	admin.ok("POST", "/v1/sessions/"+id+"/control", object{"action": "take"})
+	x.until("control in Jentera", func() bool { return control()["local"] == false && control()["holder"] != nil })
+	if pc.Holder(id) != "Admin" {
+		t.Errorf("the PC shows %q in control", pc.Holder(id))
+	}
+
+	// Nothing is lost or repeated over a broken connection.
+	x.types("sleep 1; echo hasil-$((40+2))\r")
+	time.Sleep(300 * time.Millisecond)
+	pc.Drop()
+	<-ended
+	x.until("the loss", func() bool { return x.session["status"] == "disconnected" })
+	time.Sleep(time.Second)
+	connect()
+	x.shows("hasil-42")
+	x.types("echo masih\r")
+	x.shows("\r\nmasih\r\n")
+	if n := strings.Count(x.screen.String(), "hasil-42"); n != 1 {
+		t.Errorf("the output came %d times:\n%s", n, x.screen.String())
+	}
+
+	// A second connection of the same PC replaces the first.
+	go func() { code, _ := pc.Serve(); ended <- code }()
+	endsWith(4409)
+	eventually(t, "running on the new connection", 10*time.Second, func() bool {
+		return admin.ok("GET", "/v1/sessions/"+id, nil).object(t)["status"] == "running"
+	})
+
+	other := admin.ok("POST", "/v1/sessions", object{"server_id": pc.ServerID, "name": "dihentikan"}).object(t)["id"].(string)
+	pc.StopLocal(other)
+	eventually(t, "ended at the PC", 5*time.Second, func() bool {
+		return admin.ok("GET", "/v1/sessions/"+other, nil).object(t)["ended_reason"] == "terminated"
+	})
+
+	admin.ok("PATCH", path, object{"enabled": false, "name": "PC Kantor"})
+	endsWith(4403)
+	if code, _ := pc.Serve(); code != 4403 {
+		t.Errorf("a disabled PC: %d, want 4403", code)
+	}
+	admin.ok("PATCH", path, object{"enabled": true})
+	connect()
+	x.until("the return", func() bool { return x.session["status"] == "running" })
+	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
+
+	pc.Key = mock.NewPC(base).Key
+	admin.ok("PUT", path+"/agent-key", object{"public_key": pc.PublicKey()})
+	endsWith(4401)
+	connect()
+	admin.ok("DELETE", path, nil)
+	endsWith(4404)
 }
 
 func TestLostPermissions(t *testing.T) {

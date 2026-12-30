@@ -39,6 +39,9 @@ var connectionMigrationsFS embed.FS
 //go:embed migrations/oauth/*.sql
 var oauthMigrationsFS embed.FS
 
+//go:embed migrations/action/*.sql
+var actionMigrationsFS embed.FS
+
 //go:embed migrations/audit/*.sql
 var auditMigrationsFS embed.FS
 
@@ -51,6 +54,7 @@ var migrationSources = []fs.ReadDirFS{
 	subFS(emergencyMigrationsFS, "migrations/emergency"),
 	subFS(connectionMigrationsFS, "migrations/connection"),
 	subFS(oauthMigrationsFS, "migrations/oauth"),
+	subFS(actionMigrationsFS, "migrations/action"),
 	subFS(auditMigrationsFS, "migrations/audit"),
 }
 

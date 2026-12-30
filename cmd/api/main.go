@@ -177,6 +177,13 @@ func main() {
 	if err := modules.Terminals.Start(lifetime); err != nil {
 		log.Fatal(err)
 	}
+	if err := modules.Actions.Start(lifetime); err != nil {
+		log.Fatal(err)
+	}
+	// Ctrl+C may not have reached every session before Jentera stopped.
+	if modules.Emergency.Check() != nil {
+		_ = modules.Terminals.Halt(lifetime)
+	}
 	if err := modules.Servers.Start(lifetime); err != nil {
 		log.Fatal(err)
 	}

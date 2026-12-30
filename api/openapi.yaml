@@ -293,7 +293,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     put:
-      x-planned: true
       tags: [servers]
       operationId: replaceAgentKey
       summary: Ganti key PC Windows
@@ -1405,7 +1404,6 @@ paths:
         "502": { $ref: "#/components/responses/Error" }
   /v1/agent/connect:
     get:
-      x-planned: true
       tags: [system]
       operationId: connectAgent
       summary: WebSocket koneksi keluar dari Agent Windows
@@ -1557,7 +1555,6 @@ paths:
         "200": { description: Metadata, content: { application/json: { schema: { type: object } } } }
   /mcp:
     post:
-      x-planned: true
       tags: [connections]
       operationId: mcp
       summary: Server MCP
@@ -1805,7 +1802,6 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
   /v1/ai-actions:
     get:
-      x-planned: true
       tags: [connections]
       operationId: listAIActions
       summary: Langkah yang dikerjakan AI
@@ -2760,7 +2756,7 @@ components:
         rows: { type: integer }
         control:
           type: object
-          required: [holder, kind, since]
+          required: [holder, kind, since, local]
           properties:
             kind:
               type: [string, "null"]
@@ -2770,6 +2766,7 @@ components:
               description: null berarti tidak ada yang memegang
               oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
             since: { type: [string, "null"], format: date-time }
+            local: { type: boolean, description: "Orang di depan PC Windows sedang memegang kendali, jadi `holder` null. `take` mengambilnya kembali" }
         created_by: { $ref: "#/components/schemas/Ref" }
         created_at: { type: string, format: date-time }
         last_activity_at: { type: string, format: date-time }
@@ -2780,7 +2777,7 @@ components:
       enum: [pending, approved, denied, expired, cancelled]
     Approval:
       type: object
-      required: [id, server, session, session_check, username, argv, exe, command, has_hidden_characters, reason, writable_args, can_always_allow, status, rule_id, decided_by, decided_at, delivered_at, created_at, expires_at]
+      required: [id, server, session, session_check, connection, chat, username, argv, exe, command, has_hidden_characters, reason, writable_args, can_always_allow, status, rule_id, decided_by, decided_at, delivered_at, created_at, expires_at]
       properties:
         id: { type: string, format: uuid }
         server: { $ref: "#/components/schemas/Ref" }
@@ -2795,6 +2792,10 @@ components:
             "selalu izinkan" hanya menjawab permintaan yang `match`. Yang lain, misalnya dari
             Jentera lain di server yang sama, tetap menunggu jawaban orang.
           enum: [match, mismatch, unknown]
+        connection:
+          description: Koneksi AI yang bekerja di sesi itu, atau yang menjalankan command tanpa terminal. Petunjuk, bukan bukti. null untuk sesi manual.
+          oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        chat: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         username: { type: string, description: User OS yang meminta }
         argv: { type: array, items: { type: string } }
         exe: { type: string, description: "Program yang benar-benar dijalankan, symlink sudah diurai" }
