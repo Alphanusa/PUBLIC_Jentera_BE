@@ -27,7 +27,7 @@ RUN apk add --no-cache bash && bash scripts/build-agent bin/agent
 
 # Stage 2: Create a minimal image for the binary.
 # Pin the Alpine release so rebuilding the same commit gives the same base.
-FROM alpine:3.24.4
+FROM alpine:3.25.1
 
 RUN apk add --no-cache tzdata \
     && addgroup -S app \
