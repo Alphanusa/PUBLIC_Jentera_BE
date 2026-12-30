@@ -106,7 +106,10 @@ func registerConnections(app *fiber.App, router fiber.Router, deps Deps, m *Modu
 
 	tools := mcp.New(mcp.Deps{Files: m.files, Tokens: m.Apps, Connections: connections, Servers: m.Servers, Terminals: m.Terminals, Sessions: terminalrepo.New(deps.DB).Recent,
 		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, AuditLog: auditrepo.New(deps.DB).OfConnection,
-		Name: env.JENTERA_NAME, Version: api.Version(), MetadataURL: env.PUBLIC_URL + oauth.MetadataPath})
+		Name: env.JENTERA_NAME, Version: api.Version(), URL: env.PUBLIC_URL, MetadataURL: env.PUBLIC_URL + oauth.MetadataPath,
+		LoginWanted: func(ctx context.Context, userID, accountID uuid.UUID, what, page string) {
+			m.Push.Send(ctx, pushservice.Notification{UserID: userID, Kind: pushservice.KindAILogin, ID: accountID, Title: "AI meminta login akun", Body: what, Path: page})
+		}})
 	handler := adaptor.HTTPHandler(tools.Handler())
 	app.Post("/mcp", handler)
 	app.Get("/mcp", handler)

@@ -516,7 +516,7 @@ func (s *Service) Check(ctx context.Context, id uuid.UUID) (*Server, error) {
 		slog.Warn("Readiness check failed", "server_id", id, "error", err)
 		return nil, errNotConnected
 	}
-	s.publish(ctx, id)
+	s.nowConnected(l.ctx, id)
 	return s.Get(ctx, id)
 }
 

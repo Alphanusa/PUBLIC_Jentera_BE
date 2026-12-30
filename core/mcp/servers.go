@@ -31,9 +31,7 @@ type serverView struct {
 func (s *Server) viewServer(ctx context.Context, c *call, v *server.Server, full bool) serverView {
 	view := serverView{ID: v.ID, Name: v.Name, Description: v.Description, Environment: v.Environment, Tags: v.Tags, Platform: v.Platform, Status: v.Status,
 		StatusReason: v.StatusReason, Username: v.Username, Sudo: v.Sudo, ActiveSessions: v.ActiveSessions}
-	if s.agents != nil {
-		view.Agents = s.agents(ctx, c, v.ID, full)
-	}
+	view.Agents = s.agents(ctx, c, v.ID, full)
 	return view
 }
 

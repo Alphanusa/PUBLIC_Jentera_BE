@@ -341,7 +341,8 @@ func (s *Server) addSessions() {
 			if err != nil {
 				return nil, err
 			}
-			if in.Cursor == "" {
+			fresh := in.Cursor == ""
+			if fresh {
 				_, _, offset = t.Output(0, 0)
 				in.Cursor = cursor(t, offset)
 			}
@@ -350,7 +351,7 @@ func (s *Server) addSessions() {
 			}
 			waiting, cancel := waitFor(ctx, in.Seconds)
 			defer cancel()
-			if s.waitAgent != nil && s.waitAgent(waiting, t.Record().ID) {
+			if s.waitAgent(waiting, t.Record().ID, fresh) {
 				err = waiting.Err() // the agent knows better than its output when it is done
 			} else {
 				err = t.Quiet(waiting, offset, pause, nil)

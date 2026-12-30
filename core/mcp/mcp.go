@@ -55,8 +55,11 @@ type Deps struct {
 	AuditLog    AuditLog
 	Name        string // of this Jentera
 	Version     string
+	URL         string // of the web app, without a slash at the end
 	// MetadataURL says how to get a token.
 	MetadataURL string
+	// LoginWanted tells a user that an account should log in, on a page of the web app.
+	LoginWanted func(ctx context.Context, userID, accountID uuid.UUID, what, page string)
 }
 
 // Server answers the MCP requests.
@@ -67,9 +70,9 @@ type Server struct {
 	// Set by the parts that need more of Jentera.
 	agents func(ctx context.Context, c *call, serverID uuid.UUID, full bool) any
 	tasks  func(ctx context.Context, c *call, filter terminal.Filter) (any, error)
-	// waitAgent waits until the agent of a session needs somebody, and reports whether
-	// one runs there.
-	waitAgent func(ctx context.Context, sessionID uuid.UUID) bool
+	// waitAgent waits while the agent of a session works. It reports whether that says
+	// enough: with now also when an agent is there that waits already.
+	waitAgent func(ctx context.Context, sessionID uuid.UUID, now bool) bool
 	taskList  func(ctx context.Context, id uuid.UUID) (*core.Ref, error)
 
 	mu   sync.Mutex
@@ -84,6 +87,7 @@ func New(deps Deps) *Server {
 	s.addSessions()
 	s.addCommands()
 	s.addFiles()
+	s.addAgents()
 	s.addReviews()
 	return s
 }

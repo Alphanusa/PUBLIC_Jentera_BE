@@ -1,0 +1,81 @@
+#!/bin/sh
+# A pretend Claude Code. It answers as Claude Code 2.1.358 does, as far as Jentera asks.
+# The login is the file "masuk" with an email; /tmp/ai-email changes who logs in next.
+home=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+login=$home/masuk
+
+event() { [ -z "$JENTERA_EVENTS" ] || printf '%s\n' "$1" >>"$JENTERA_EVENTS"; }
+
+calls=0
+status_line() {
+	calls=$((calls + 1))
+	event "{\"session_id\":\"percakapan-uji\",\"model\":{\"id\":\"claude-uji\"},\"cost\":{\"total_cost_usd\":0.0$calls,\"total_api_duration_ms\":${calls}00},\"context_window\":{\"current_usage\":{\"input_tokens\":100,\"output_tokens\":20,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":10}},\"rate_limits\":{\"five_hour\":{\"used_percentage\":81.5,\"resets_at\":$(($(date +%s) + 1800))}}}"
+}
+
+turn() {
+	event '{"hook_event_name":"UserPromptSubmit"}'
+	printf '\n> %s\n' "$1"
+	sleep 1
+	case $1 in
+	*LIMIT*)
+		event '{"hook_event_name":"StopFailure","error":"rate_limit","last_assistant_message":"Kena limit"}'
+		return ;;
+	*LOGOUT*)
+		event '{"hook_event_name":"StopFailure","error":"authentication_failed","last_assistant_message":"Please run /login"}'
+		return ;;
+	*TANYA*)
+		event '{"hook_event_name":"PermissionRequest","tool_name":"Bash"}'
+		printf 'Jalankan perintah ini? [y] '
+		read -r _
+		event '{"hook_event_name":"PostToolUse","tool_name":"Bash"}' ;;
+	*LAMA*) sleep 20 ;;
+	*TULIS*) echo hasil >hasil.txt ;;
+	esac
+	status_line
+	event "{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"Selesai: $(printf %s "$1" | tr -d '"\\\n')\"}"
+	echo "Selesai: $1"
+}
+
+case "$1 $2" in
+"--version ") echo "2.1.358 (Claude Code)" ;;
+"auth status")
+	if [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+		echo '{"loggedIn":true,"authMethod":"oauth_token","loginExpiresAt":null}'
+	elif [ -f "$login" ]; then
+		echo "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"email\":\"$(cat "$login")\",\"subscriptionType\":\"max\",\"loginExpiresAt\":null}"
+	else
+		echo '{"loggedIn":false,"authMethod":"none","loginExpiresAt":null}'
+		exit 1
+	fi ;;
+"auth login")
+	echo "Opening browser to sign in…"
+	echo "If the browser didn't open, visit:"
+	echo "https://claude.ai/oauth/authorize?code=true&state=uji"
+	printf 'Paste code here if prompted > '
+	read -r code
+	if [ "$code" = salah ]; then
+		echo "Couldn't log in: That code wasn't accepted. Sign in again to get a new code."
+		exit 1
+	fi
+	mkdir -p "$home"
+	cat /tmp/ai-email 2>/dev/null >"$login" || printf uji@contoh.id >"$login" ;;
+"auth logout") rm "$login" ;;
+"-p "*)
+	read -r _
+	echo '{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{"models":[{"value":"default","displayName":"Default","description":""},{"value":"sonnet","displayName":"Sonnet","description":"Model tiruan","supportedEffortLevels":["low","high"]}]}}}'
+	cat >/dev/null ;;
+*)
+	prompt=
+	for arg; do
+		[ "$last" = -- ] && prompt=$arg
+		last=$arg
+	done
+	echo "Claude Code tiruan di $(pwd)"
+	event '{"hook_event_name":"SessionStart","model":"claude-uji"}'
+	[ -z "$prompt" ] || turn "$prompt"
+	while printf 'claude> ' && IFS= read -r line; do
+		line=$(printf %s "$line" | sed 's/\x1b\[20[01]~//g')
+		[ "$line" = /exit ] && break
+		[ -z "$line" ] || turn "$line"
+	done ;;
+esac

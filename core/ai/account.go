@@ -463,6 +463,7 @@ type ServerAccount struct {
 	Kind      string    `json:"kind"`
 	Enabled   bool      `json:"enabled"`
 	CanManage bool      `json:"can_manage"`
+	CanUse    bool      `json:"can_use"`
 	Status    string    `json:"status"`
 }
 
@@ -506,7 +507,7 @@ func (s *Service) Server(ctx context.Context, v Viewer, id uuid.UUID) (*ServerAI
 		view.CLIs = append(view.CLIs, cli)
 	}
 	add := func(a *AccountRecord, enabled bool, status string) {
-		view.Accounts = append(view.Accounts, &ServerAccount{ID: a.ID, Provider: a.Provider, Label: a.Label, Kind: a.Kind, Enabled: enabled, CanManage: v.CanManage(a), Status: status})
+		view.Accounts = append(view.Accounts, &ServerAccount{ID: a.ID, Provider: a.Provider, Label: a.Label, Kind: a.Kind, Enabled: enabled, CanManage: v.CanManage(a), CanUse: v.CanUse(a), Status: status})
 	}
 	listed := map[uuid.UUID]bool{}
 	for i := range installs {
