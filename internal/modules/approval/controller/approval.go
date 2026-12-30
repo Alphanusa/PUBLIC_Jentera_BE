@@ -40,8 +40,14 @@ const (
 
 var errForbidden = core.NewError(fiber.StatusForbidden, "forbidden", "Akunmu tidak punya izin untuk ini")
 
+// Confirmer asks a user to verify again before an action; *authservice.Service satisfies it.
+type Confirmer interface {
+	OnConfirmed(kind string, f authservice.ConfirmedFunc)
+	RequireConfirmation(ctx context.Context, id authservice.Identity, level string, action authservice.Action, returnTo string) error
+}
+
 // Register registers the routes of sudo requests, their rules, and the settings.
-func Register(api fiber.Router, svc *approval.Service, repo *repository.Repository, auth *authmw.Auth, logins *authservice.Service) {
+func Register(api fiber.Router, svc *approval.Service, repo *repository.Repository, auth *authmw.Auth, logins Confirmer) {
 	read, decide := auth.Require(permission.SessionRead), auth.Require(permission.SudoApprove)
 
 	logins.OnConfirmed(approveAction, func(ctx context.Context, id authservice.Identity, action authservice.Action, proof approval.Confirmation) error {

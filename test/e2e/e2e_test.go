@@ -6,6 +6,7 @@ package e2e
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -65,6 +66,7 @@ type browser struct {
 	http  *http.Client
 	name  string
 	token string // of an app, which has no cookies
+	local string // the address of a Local workspace, which has no logins
 }
 
 type object = map[string]any
@@ -148,7 +150,7 @@ func (b *browser) call(method, path string, body any) answer {
 func (b *browser) callFrom(origin, method, path string, body any) answer {
 	b.t.Helper()
 	raw, _ := json.Marshal(body)
-	req, _ := http.NewRequest(method, base+path, bytes.NewReader(raw))
+	req, _ := http.NewRequest(method, cmp.Or(b.local, base)+path, bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	if origin != "" {
 		req.Header.Set("Origin", origin)
@@ -214,13 +216,13 @@ func (b *browser) dial(path string) (*websocket.Conn, *http.Response, error) {
 	header := http.Header{}
 	if b.token != "" {
 		header.Set("Authorization", "Bearer "+b.token)
-	} else {
+	} else if b.local == "" {
 		header.Set("Origin", base)
 		for _, c := range b.http.Jar.Cookies(must(url.Parse(base))) {
 			header.Add("Cookie", c.String())
 		}
 	}
-	return websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(base, "http")+path, header)
+	return websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(cmp.Or(b.local, base), "http")+path, header)
 }
 
 func (b *browser) terminal(id, query string) *tab {

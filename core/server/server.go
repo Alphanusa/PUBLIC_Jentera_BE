@@ -48,6 +48,7 @@ type Service struct {
 	name      string // what servers call this Jentera
 	publicURL string
 	sudo      SudoHandler
+	install   InstallFunc // nil: servers fetch their script from publicURL
 	deleted   func(id uuid.UUID)
 
 	mu    sync.Mutex
@@ -98,11 +99,22 @@ type Server struct {
 	UpdatedAt          time.Time       `json:"updated_at"`
 }
 
+// Where an install command runs.
+const (
+	RunOnServer   = "server"
+	RunOnComputer = "computer" // the user's own, from which it reaches the server
+)
+
 // EnrollmentCommand is the install command. Only this answer ever holds the link.
 type EnrollmentCommand struct {
 	Command   string    `json:"command"`
+	RunOn     string    `json:"run_on"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
+
+// InstallFunc returns a command for the user's own computer that runs script on server as
+// root. The script downloads one of programs, by the name at the end of its address.
+type InstallFunc func(server *Record, script string, programs map[string][]byte) (command string, err error)
 
 func (s *Service) view(row *Record) *Server {
 	v := &Server{ID: row.ID, Name: row.Name, Host: row.Host, Port: row.Port, Username: row.Username, Environment: row.Environment,
@@ -226,15 +238,44 @@ func (s *Service) Enroll(ctx context.Context, id uuid.UUID) (*EnrollmentCommand,
 	return s.enroll(ctx, row)
 }
 
+// InstallWith replaces the install links by the commands of f, for a Jentera that its
+// servers cannot reach. Call it before serving requests.
+func (s *Service) InstallWith(f InstallFunc) { s.install = f }
+
 func (s *Service) enroll(ctx context.Context, row *Record) (*EnrollmentCommand, error) {
 	token, now := core.RandomToken(), time.Now()
 	e := &Enrollment{ID: core.NewID(), ServerID: row.ID, TokenHash: core.HashToken(token), CreatedAt: now, ExpiresAt: now.Add(enrollmentTTL)}
 	if err := s.repo.ReplaceEnrollment(ctx, e); err != nil {
 		return nil, err
 	}
+	command := &EnrollmentCommand{Command: "curl -fsSL " + s.publicURL + "/s/" + token + " | sudo bash", RunOn: RunOnServer, ExpiresAt: e.ExpiresAt}
+	if s.install != nil {
+		script, err := s.script(row)
+		if err != nil {
+			return nil, err
+		}
+		command.RunOn = RunOnComputer
+		if command.Command, err = s.install(row, script, s.agent.Programs()); err != nil {
+			return nil, err
+		}
+	}
 	s.audit.Record(ctx, audit.Entry{Action: "server.enrollment_create", Server: ref(row)})
 	s.publish(ctx, row.ID)
-	return &EnrollmentCommand{Command: "curl -fsSL " + s.publicURL + "/s/" + token + " | sudo bash", ExpiresAt: e.ExpiresAt}, nil
+	return command, nil
+}
+
+// script returns the install script of one server. It holds no secret.
+func (s *Service) script(row *Record) (string, error) {
+	login, err := s.signer(row)
+	if err != nil {
+		return "", err
+	}
+	permit, err := s.permitKey(row)
+	if err != nil {
+		return "", err
+	}
+	return s.agent.Script(s.publicURL, s.ID().String(), s.name, row.Username, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(login.PublicKey())))+" jentera",
+		encodePermitKey(permit.Public().(ed25519.PublicKey)), row.ID.String())
 }
 
 // InstallScript uses up an install link and returns its script.
@@ -247,16 +288,7 @@ func (s *Service) InstallScript(ctx context.Context, token string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	login, err := s.signer(row)
-	if err != nil {
-		return "", err
-	}
-	permit, err := s.permitKey(row)
-	if err != nil {
-		return "", err
-	}
-	script, err := s.agent.Script(s.publicURL, s.ID().String(), s.name, row.Username, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(login.PublicKey())))+" jentera",
-		encodePermitKey(permit.Public().(ed25519.PublicKey)), row.ID.String())
+	script, err := s.script(row)
 	if err != nil {
 		return "", err
 	}

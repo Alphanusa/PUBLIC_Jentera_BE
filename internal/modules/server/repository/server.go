@@ -59,7 +59,9 @@ func (r *Repository) fill(ctx context.Context, query *gorm.DB) ([]server.Record,
 	}
 	var enrollments []server.Enrollment
 	if err := r.db.WithContext(ctx).Raw(
-		`SELECT DISTINCT ON (server_id) * FROM server.enrollments WHERE server_id IN ? ORDER BY server_id, created_at DESC`, ids,
+		`SELECT * FROM (
+			SELECT e.*, row_number() OVER (PARTITION BY e.server_id ORDER BY e.created_at DESC) AS n FROM server.enrollments AS e WHERE e.server_id IN ?
+		) AS newest WHERE n = 1`, ids,
 	).Scan(&enrollments).Error; err != nil {
 		return nil, err
 	}

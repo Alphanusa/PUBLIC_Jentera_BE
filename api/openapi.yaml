@@ -1564,7 +1564,7 @@ components:
         message: { type: string }
         data:
           type: object
-          required: [id, name, email, permissions]
+          required: [id, name, email, permissions, local]
           properties:
             id: { type: string, format: uuid }
             name: { type: string }
@@ -1573,6 +1573,11 @@ components:
               type: array
               description: Untuk admin sudah berisi semua permission, jadi cukup dicek satu per satu
               items: { $ref: "#/components/schemas/Permission" }
+            local:
+              type: boolean
+              description: |
+                `true` hanya di workspace Lokal aplikasi desktop. Di sana hanya ada satu user tanpa login, jadi
+                sembunyikan logout, daftar perangkat, dan verifikasi ulang sebelum sudo.
     Environment:
       type: string
       enum: [development, staging, production]
@@ -1607,12 +1612,19 @@ components:
         fingerprint: { type: string, examples: ["SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"] }
     EnrollmentCommand:
       type: object
-      required: [command, expires_at]
+      required: [command, run_on, expires_at]
       properties:
         command:
           type: string
           description: Hanya muncul sekali, tidak bisa diambil lagi
           examples: ["curl -fsSL https://jentera.contoh.id/s/7Kq2mX9d | sudo bash"]
+        run_on:
+          type: string
+          enum: [server, computer]
+          description: |
+            Tempat menempel `command`. `server` di terminal server itu. `computer` di terminal komputer user
+            sendiri (PowerShell di Windows), hanya di workspace Lokal: server tidak bisa menghubungi komputer
+            itu, jadi script-nya dikirim dari sana lewat SSH.
         expires_at: { type: string, format: date-time }
     Platform:
       type: string

@@ -60,9 +60,9 @@ func main() {
 	if err := common.ValidateTrustedProxies(common.ENV.TRUSTED_PROXIES); err != nil {
 		log.Fatal(err)
 	}
-	agent, err := server.LoadAgentFiles(common.ENV.AGENT_DIR)
+	agent, err := server.LoadAgentFiles(os.DirFS(common.ENV.AGENT_DIR))
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("AGENT_DIR: %v", err)
 	}
 	vault, err := core.NewVault(common.ENV.SECRET_KEY)
 	if err != nil {

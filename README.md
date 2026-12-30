@@ -127,16 +127,18 @@ Tes di `internal/router` gagal kalau ada route yang tidak tertulis di `openapi.y
 ## Susunan kode
 
 ```
-core/                 Inti, dipakai bersama aplikasi desktop nanti
+core/                 Inti: semua yang tidak butuh HTTP, login, atau database tertentu
 ├── server/           Daftar server, kunci, koneksi SSH, pemeriksaan kesiapan
 ├── terminal/         Terminal, buffer output, kendali
 ├── approval/         Permintaan izin sudo dan tanda tangannya
 ├── emergency/        Stop darurat
 ├── audit/            Catatan audit
 └── permission/       Nama permission
-internal/             Khusus server
+local/                Workspace Lokal: Jentera di dalam aplikasi desktop, satu user tanpa login
+internal/             HTTP, login, dan database
 ├── modules/auth/     Login OpenID Connect, sesi web, pengecekan permission
 ├── modules/*/        controller (HTTP, WebSocket) dan repository (PostgreSQL) untuk setiap bagian inti
+├── sqlite/           Database workspace Lokal: menerjemahkan SQL PostgreSQL ke SQLite
 ├── common/           Env, database, cache, log, middleware
 └── router/           Menyambungkan semuanya
 cmd/api, cmd/migration
@@ -151,6 +153,8 @@ Aturan `core/`:
 - Pelakunya datang dari context (`core.WithActor`). Pengecekan permission dilakukan pemanggil, sebelum memanggil inti.
 - Tabel inti menyimpan ID dan nama pelaku, tanpa foreign key ke tabel user.
 
+Workspace Lokal memakai controller dan repository yang sama dengan server. SQL-nya tetap ditulis untuk PostgreSQL, tetapi harus bisa jalan di SQLite: tanpa `DISTINCT ON`, `FOR UPDATE`, atau operator JSON. Kalau `db/migrations` mengubah tabel inti, tambahkan migrasi yang sama di `internal/sqlite/migrations`. Tes di `internal/sqlite` gagal kalau tabelnya berbeda.
+
 ## Keamanan
 
 - Kunci login SSH dan kunci penanda tangan izin berbeda untuk setiap server, dan dienkripsi (AES-256-GCM) di database.
@@ -158,7 +162,8 @@ Aturan `core/`:
 - Izin sudo ditandatangani saat dikirim, untuk byte permintaan persis seperti yang diterima. Izin ditahan kalau file keamanan di server bisa diubah user `jentera`.
 - Semua terminal di satu server memakai user OS yang sama. Karena itu asal sesi di permintaan izin (`session`, `session_check`) hanya petunjuk, bukan bukti.
 - Kalau server dipakai beberapa Jentera, AI dari Jentera lain juga memakai user OS itu. Permintaan untuk Jentera lain ditolak, dan "Selalu izinkan" hanya berlaku kalau `session_check` bernilai `match`. Selain itu, permintaannya tetap menunggu jawaban orang. Jentera yang harus benar-benar terpisah membutuhkan server lain.
-- Aplikasi Android dan desktop login lewat browser sistem dan mendapat token sendiri. Setiap perangkat bisa dikeluarkan. Alurnya ada di [docs/aplikasi.md](docs/aplikasi.md).
+- Aplikasi Android dan desktop login ke server Jentera lewat browser sistem dan mendapat token sendiri. Setiap perangkat bisa dikeluarkan. Alurnya ada di [docs/aplikasi.md](docs/aplikasi.md).
+- Workspace Lokal tidak punya login dan tidak membuka port. Siapa pun yang memakai akun komputer itu adalah penggunanya. Script instalasinya dikirim dari komputer user lewat SSH, karena server tidak bisa menghubungi komputer itu.
 - Stop darurat menolak semua AI dan semua `sudo`, termasuk yang punya izin permanen, sampai admin mengizinkannya lagi. Keadaan ini tetap berlaku setelah Jentera dimulai ulang.
 - Cookie login `HttpOnly` dan `SameSite=Lax`. Permintaan yang mengubah data dan semua WebSocket wajib membawa `Origin` yang sama dengan `PUBLIC_URL`.
 - Output terminal disimpan di memori saja, 2 sampai 4 MiB terakhir per terminal.
