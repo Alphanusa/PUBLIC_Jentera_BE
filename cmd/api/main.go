@@ -167,6 +167,10 @@ func main() {
 		modules.Audit.StartCleanup(lifetime, time.Hour, days)
 	}
 	modules.Logins.StartChecks(lifetime)
+	// Before anything that could hand out a permit.
+	if err := modules.Emergency.Start(lifetime); err != nil {
+		log.Fatal(err)
+	}
 	modules.Approvals.Start(lifetime)
 	// The terminals first: they wait for their servers to connect.
 	if err := modules.Terminals.Start(lifetime); err != nil {

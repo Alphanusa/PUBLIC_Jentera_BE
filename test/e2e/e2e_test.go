@@ -6,6 +6,8 @@ package e2e
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -27,7 +29,7 @@ import (
 const base = "http://localhost:18080"
 
 var world = &mock.World{Root: "../..", Issuer: "http://localhost:19400", SSHPort: "12222", DBPort: "15434", API: base, PublicURL: base, Race: true,
-	Env: []string{"PERMISSION_CHECK_MINUTES=1", "LOG_LEVEL=warn"}}
+	Env: []string{"PERMISSION_CHECK_MINUTES=1", "LOG_LEVEL=warn", "TRUSTED_PROXY_HEADER=X-Real-Ip", "TRUSTED_PROXIES=127.0.0.1,::1"}}
 
 func TestMain(m *testing.M) {
 	code := 1
@@ -42,12 +44,27 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// address sends every request of one device with an address of its own, because logins
+// are limited per address.
+type address string
+
+func (a address) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("X-Real-Ip", string(a))
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+var devices int
+
+func newAddress() address { devices++; return address(fmt.Sprintf("10.0.0.%d", devices)) }
+
 // ---- a browser
 
 type browser struct {
-	t    *testing.T
-	http *http.Client
-	name string
+	t     *testing.T
+	http  *http.Client
+	name  string
+	token string // of an app, which has no cookies
 }
 
 type object = map[string]any
@@ -85,7 +102,7 @@ func open(t *testing.T, name string) *browser {
 		return &browser{t: t, name: name, http: b.http}
 	}
 	jar, _ := cookiejar.New(nil)
-	b := &browser{t: t, name: name, http: &http.Client{Jar: jar, Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	b := &browser{t: t, name: name, http: &http.Client{Jar: jar, Timeout: 40 * time.Second, Transport: newAddress(), CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 	if name != "" {
 		if to := b.follow(base + "/v1/auth/login?return_to=/server"); to != "/server" {
 			t.Fatalf("login of %s ended at %s", name, to)
@@ -114,7 +131,7 @@ func (b *browser) followAs(address, user string) string {
 		if to == "" {
 			b.t.Fatalf("GET %s: %s", address, res.Status)
 		}
-		if strings.HasPrefix(to, "/") && !strings.HasPrefix(to, "/v1/") {
+		if strings.HasPrefix(to, "/") && !strings.HasPrefix(to, "/v1/") || strings.HasPrefix(to, appAddress) {
 			return to
 		}
 		address = to
@@ -135,6 +152,9 @@ func (b *browser) callFrom(origin, method, path string, body any) answer {
 	req.Header.Set("Content-Type", "application/json")
 	if origin != "" {
 		req.Header.Set("Origin", origin)
+	}
+	if b.token != "" {
+		req.Header.Set("Authorization", "Bearer "+b.token)
 	}
 	res, err := b.http.Do(req)
 	if err != nil {
@@ -191,10 +211,14 @@ type tab struct {
 }
 
 func (b *browser) dial(path string) (*websocket.Conn, *http.Response, error) {
-	u, _ := url.Parse(base)
-	header := http.Header{"Origin": {base}}
-	for _, c := range b.http.Jar.Cookies(u) {
-		header.Add("Cookie", c.String())
+	header := http.Header{}
+	if b.token != "" {
+		header.Set("Authorization", "Bearer "+b.token)
+	} else {
+		header.Set("Origin", base)
+		for _, c := range b.http.Jar.Cookies(must(url.Parse(base))) {
+			header.Add("Cookie", c.String())
+		}
 	}
 	return websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(base, "http")+path, header)
 }
@@ -827,6 +851,152 @@ func TestConfirmation(t *testing.T) {
 
 	if to := confirm(set("off"), "admin"); !strings.Contains(to, "confirmation=ok") || level() != "off" {
 		t.Errorf("turning it off: ended at %s with %v", to, level())
+	}
+	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
+}
+
+const appAddress = "jentera://auth"
+
+func TestAppLogin(t *testing.T) {
+	const verifier = "verifier-yang-panjangnya-sedikitnya-43-karakter"
+	sum := sha256.Sum256([]byte(verifier))
+	start := func(redirect string) string {
+		return base + "/v1/auth/app/login?" + url.Values{"redirect_uri": {redirect}, "state": {"state-acak-aplikasi"}, "name": {"HP Admin"},
+			"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}}.Encode()
+	}
+	// The system browser, where nobody is logged in to Jentera.
+	system := open(t, "")
+	query := func(to string) url.Values {
+		t.Helper()
+		u, err := url.Parse(to)
+		if err != nil || !strings.HasPrefix(to, appAddress+"?") {
+			t.Fatalf("ended at %s, want the app", to)
+		}
+		return u.Query()
+	}
+	for _, evil := range []string{"https://evil.example/auth", "jentera://auth.evil", "http://127.0.0.1:80@evil.example/auth", "http://localhost:4000/auth"} {
+		res, err := system.http.Get(start(evil))
+		if err != nil || res.StatusCode != 400 {
+			t.Errorf("redirect_uri %s: %v %v", evil, res.Status, err)
+		}
+		_ = res.Body.Close()
+	}
+	if q := query(system.followAs(start(appAddress), "batal")); q.Get("error") != "login_cancelled" || q.Get("state") != "state-acak-aplikasi" {
+		t.Errorf("a cancelled login brought back %v", q)
+	}
+	q := query(system.followAs(start(appAddress), "admin"))
+	if q.Get("state") != "state-acak-aplikasi" {
+		t.Errorf("brought back %v", q)
+	}
+	system.refused(401, "unauthenticated", "GET", "/v1/auth/me", nil)
+	app := &browser{t: t, name: "admin", http: &http.Client{Timeout: 40 * time.Second, Transport: newAddress()}}
+	exchange := func(code, verifier string) answer {
+		return app.callFrom("", "POST", "/v1/auth/app/token", object{"code": code, "code_verifier": verifier})
+	}
+	if a := exchange(q.Get("code"), strings.Repeat("x", 43)); a.Error != "invalid_code" {
+		t.Errorf("another app's exchange: %d %s", a.status, a.Error)
+	}
+	if a := exchange(q.Get("code"), verifier); a.Error != "invalid_code" {
+		t.Errorf("a code that was tried before: %d %s", a.status, a.Error)
+	}
+	token := exchange(query(system.followAs(start(appAddress), "admin")).Get("code"), verifier)
+	app.token = token.object(t)["token"].(string)
+
+	if me := app.ok("GET", "/v1/auth/me", nil).object(t); me["name"] != "Admin" {
+		t.Errorf("me = %v", me)
+	}
+	conn, _, err := app.dial("/v1/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	admin := open(t, "admin")
+	var id string
+	for _, l := range admin.ok("GET", "/v1/auth/logins", nil).list(t) {
+		if l["name"] == "HP Admin" && l["app"] == true && l["current"] == false {
+			id = l["id"].(string)
+		}
+	}
+
+	// A repeated verification happens in the system browser and counts only for the app.
+	change := object{"sudo_confirmation": "basic", "return_to": appAddress}
+	app.refused(400, "bad_return_to", "PATCH", "/v1/settings", object{"sudo_confirmation": "basic", "return_to": "https://evil.example/"})
+	level := func() any { return admin.ok("GET", "/v1/settings", nil).object(t)["sudo_confirmation"] }
+	confirm := func(as string) url.Values {
+		a := app.refused(403, "confirmation_required", "PATCH", "/v1/settings", change)
+		return query(open(t, "").followAs(a.object(t)["confirmation_url"].(string), as))
+	}
+	if q := confirm("penyetuju"); q.Get("confirmation") != "confirmation_failed" {
+		t.Errorf("verified as someone else: %v", q)
+	}
+	code := confirm("admin").Get("confirmation_code")
+	if code == "" || level() != "off" {
+		t.Errorf("code %q, level %v before the app came back", code, level())
+	}
+	admin.refused(400, "invalid_code", "POST", "/v1/auth/app/confirm", object{"confirmation_code": code})
+	app.ok("POST", "/v1/auth/app/confirm", object{"confirmation_code": confirm("admin").Get("confirmation_code")})
+	if level() != "basic" {
+		t.Errorf("level %v after the confirmation", level())
+	}
+	change["sudo_confirmation"] = "off"
+	app.ok("POST", "/v1/auth/app/confirm", object{"confirmation_code": confirm("admin").Get("confirmation_code")})
+
+	open(t, "pengamat").refused(404, "not_found", "DELETE", "/v1/auth/logins/"+id, nil)
+	admin.ok("DELETE", "/v1/auth/logins/"+id, nil)
+	app.refused(401, "unauthenticated", "GET", "/v1/auth/me", nil)
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
+}
+
+func TestEmergencyStop(t *testing.T) {
+	admin, operator, viewer := open(t, "admin"), open(t, "operator"), open(t, "pengamat")
+	id := newSession(admin, "darurat", nil)
+	x := admin.terminal(id, "")
+	ask := func(command string) string {
+		x.screen.Reset()
+		x.types("jentera-sudo " + command + "; echo kode-$?-\r")
+		return "/v1/approvals/" + pending(admin, command)["id"].(string)
+	}
+	admin.ok("POST", ask("id -un")+"/approve", object{"always": true})
+	x.shows("kode-0-")
+	ask("id -g")
+	viewer.refused(403, "forbidden", "POST", "/v1/emergency/stop", object{})
+	state := operator.ok("POST", "/v1/emergency/stop", object{"note": "uji"}).object(t)
+	if state["stopped"] != true || state["note"] != "uji" || state["by"].(object)["name"] != "Operator" {
+		t.Errorf("state = %v", state)
+	}
+	x.shows("kode-77-") // the pending request was denied
+
+	// Not even the command that is always allowed.
+	held := ask("id -un")
+	admin.refused(409, "ai_stopped", "POST", held+"/approve", object{})
+
+	if err := world.StopAPI(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.StartAPI(); err != nil {
+		t.Fatal(err)
+	}
+	if admin.ok("GET", "/v1/emergency", nil).object(t)["stopped"] != true {
+		t.Error("a restart ended the stop")
+	}
+	operator.refused(403, "forbidden", "POST", "/v1/emergency/resume", object{})
+	admin.ok("POST", "/v1/emergency/resume", object{})
+	admin.refused(409, "not_stopped", "POST", "/v1/emergency/resume", object{})
+	x = admin.terminal(id, "")
+	x.until("the session", func() bool { return x.session["status"] == "running" })
+	eventually(t, "the waiting request", 10*time.Second, func() bool { return admin.call("POST", held+"/approve", object{}).status == 200 })
+	x.shows("root\r\nkode-0-")
+	x.screen.Reset()
+	x.types("jentera-sudo id -un; echo kode-$?-\r")
+	x.shows("root\r\nkode-0-")
+	for _, rule := range admin.ok("GET", "/v1/approval-rules", nil).list(t) {
+		admin.ok("DELETE", "/v1/approval-rules/"+rule["id"].(string), nil)
 	}
 	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
 }

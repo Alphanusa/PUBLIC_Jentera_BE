@@ -266,7 +266,7 @@ func (s *Service) deliver(ctx context.Context, id uuid.UUID, conn net.Conn) erro
 		return err
 	}
 	answer := izin.Reply{}
-	if row.Status == StatusApproved && time.Now().Before(row.ExpiresAt) {
+	if row.Status == StatusApproved && time.Now().Before(row.ExpiresAt) && s.emergency.Check() == nil {
 		key, held, err := s.servers.Permit(ctx, row.ServerID)
 		if err != nil {
 			return err

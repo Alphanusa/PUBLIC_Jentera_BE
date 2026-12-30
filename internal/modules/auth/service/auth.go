@@ -30,8 +30,9 @@ const (
 )
 
 var (
-	errUnauthenticated = core.NewError(fiber.StatusUnauthorized, "unauthenticated", "Kamu belum masuk")
-	errProvider        = core.NewError(fiber.StatusBadGateway, "provider_unavailable", "Penyedia login tidak bisa dihubungi")
+	errUnauthenticated     = core.NewError(fiber.StatusUnauthorized, "unauthenticated", "Kamu belum masuk")
+	errConfirmationExpired = core.Conflict("confirmation_expired", "Sesi login sudah berganti")
+	errProvider            = core.NewError(fiber.StatusBadGateway, "provider_unavailable", "Penyedia login tidak bisa dihubungi")
 )
 
 // Config is the login setup.
@@ -63,6 +64,7 @@ func New(repo *repository.Repository, provider *Provider, cache common.CacheProv
 // Identity is a logged-in user.
 type Identity struct {
 	LoginID     uuid.UUID
+	App         bool // logged in from an application, not a browser
 	User        core.Ref
 	Email       string
 	Permissions permission.Set
@@ -95,10 +97,13 @@ type flow struct {
 	Verifier string
 	ReturnTo string
 	Created  time.Time
+	App      *app `json:",omitempty"` // set when an app logs in
 	// Set when the trip confirms an action of a logged-in user.
 	Action  *Action
 	LoginID uuid.UUID
 	ACR     string
+	// ToApp says that ReturnTo is an app, which finishes the confirmation itself.
+	ToApp bool
 }
 
 func newFlow(returnTo string) flow {
@@ -146,7 +151,10 @@ func withQuery(path, key, value string) string {
 // StartLogin returns the provider's login address and the state that the browser
 // must bring back in a cookie.
 func (s *Service) StartLogin(ctx context.Context, returnTo string) (address, state string, err error) {
-	f := newFlow(returnTo)
+	return s.start(ctx, newFlow(returnTo))
+}
+
+func (s *Service) start(ctx context.Context, f flow) (address, state string, err error) {
 	if address, err = s.provider.loginURL(ctx, f); err != nil {
 		log.Errorw("Login provider unavailable", "error", err)
 		return "", "", errProvider
@@ -159,6 +167,12 @@ func (s *Service) StartLogin(ctx context.Context, returnTo string) (address, sta
 func (s *Service) RequireConfirmation(ctx context.Context, id Identity, level string, action Action, returnTo string) error {
 	f := newFlow(returnTo)
 	f.Action, f.LoginID, f.ACR = &action, id.LoginID, s.config.ACRBasic
+	if id.App {
+		if !AppRedirect(returnTo) {
+			return core.NewError(fiber.StatusBadRequest, "bad_return_to", "return_to harus alamat aplikasi")
+		}
+		f.ReturnTo, f.ToApp = returnTo, true
+	}
 	if level == approval.ConfirmMFA {
 		f.ACR = s.config.ACRMFA
 	}
@@ -182,8 +196,8 @@ type Callback struct {
 	LoginToken         string // the current login, for a confirmation
 }
 
-// Finish completes a login or a confirmation. It returns the path to send the
-// browser to and, after a login, the token for its cookie. Failures are part of the
+// Finish completes a login or a confirmation. It returns the path, or the address of
+// an app, to send the browser to and, after a login, the token for its cookie. Failures are part of the
 // path, because the browser is navigating.
 func (s *Service) Finish(ctx context.Context, cb Callback) (path, token string) {
 	f, ok := s.takeFlow(ctx, cb.State)
@@ -191,34 +205,58 @@ func (s *Service) Finish(ctx context.Context, cb Callback) (path, token string) 
 		return "/masuk?error=login_expired", ""
 	}
 	if f.Action != nil {
-		code := "ok"
-		if err := s.finishConfirmation(ctx, f, cb); err != nil {
+		code, appCode := "ok", ""
+		var err error
+		if f.ToApp {
+			appCode, err = s.finishAppConfirmation(ctx, f, cb)
+		} else {
+			err = s.finishConfirmation(ctx, f, cb)
+		}
+		if err != nil {
 			if code = core.ErrorCode(err); code == "" {
 				log.Errorw("Confirmed action failed", "request_id", core.RequestInfoFrom(ctx).RequestID, "error", err)
 				code = "confirmation_failed"
 			}
 		}
+		if err == nil && f.ToApp {
+			return withQuery(f.ReturnTo, "confirmation_code", appCode), ""
+		}
 		return withQuery(f.ReturnTo, "confirmation", code), ""
 	}
-	token, code := s.finishLogin(ctx, f, cb)
-	if code != "" {
-		return "/masuk?error=" + code, ""
+	login, code := s.finishLogin(ctx, f, cb)
+	if code == "" {
+		var err error
+		if f.App != nil {
+			var appCode string
+			if appCode, err = s.saveCode(ctx, "login", appLogin{*login, f.App.Challenge}); err == nil {
+				return f.App.back("code", appCode), ""
+			}
+		} else if token, err = s.saveLogin(ctx, login); err == nil {
+			return f.ReturnTo, token
+		}
+		log.Errorw("Saving the login failed", "error", err)
+		code = "login_failed"
 	}
-	return f.ReturnTo, token
+	if f.App != nil {
+		return f.App.back("error", code), ""
+	}
+	return "/masuk?error=" + code, ""
 }
 
-func (s *Service) finishLogin(ctx context.Context, f flow, cb Callback) (token, code string) {
+// finishLogin checks the callback of a login and returns the login, not stored yet, or
+// the code of what went wrong.
+func (s *Service) finishLogin(ctx context.Context, f flow, cb Callback) (*repository.Login, string) {
 	// Without the cookie, someone could make a victim's browser finish a login that
 	// the attacker started.
 	if cb.StateCookie != f.State {
-		return "", "login_expired"
+		return nil, "login_expired"
 	}
 	if cb.Error != "" {
 		if cb.Error == "access_denied" {
-			return "", "login_cancelled"
+			return nil, "login_cancelled"
 		}
 		log.Warnw("Login provider returned an error", "error", cb.Error)
-		return "", "login_failed"
+		return nil, "login_failed"
 	}
 	t, claims, err := s.provider.exchange(ctx, cb.Code, f)
 	if err == nil && claims.Sub == "" {
@@ -232,7 +270,7 @@ func (s *Service) finishLogin(ctx context.Context, f flow, cb Callback) (token, 
 	if err != nil {
 		log.Errorw("Login failed", "request_id", core.RequestInfoFrom(ctx).RequestID, "error", err)
 		s.audit.Record(ctx, audit.Entry{Action: "auth.login", Outcome: audit.Failed})
-		return "", "login_failed"
+		return nil, "login_failed"
 	}
 	name := claims.Name
 	for _, other := range []string{claims.Username, claims.Email, claims.Sub} {
@@ -242,17 +280,16 @@ func (s *Service) finishLogin(ctx context.Context, f flow, cb Callback) (token, 
 	}
 	if len(perms) == 0 {
 		s.audit.Record(ctx, audit.Entry{Action: "auth.login", Outcome: audit.Denied, Details: map[string]any{"name": name, "email": claims.Email}})
-		return "", "no_access"
+		return nil, "no_access"
 	}
 
 	now := time.Now()
 	user := repository.User{ID: core.NewID(), Sub: claims.Sub, Name: name, Email: claims.Email, CreatedAt: now, LastLoginAt: now}
 	if err := s.repo.SaveUser(ctx, &user); err != nil {
 		log.Errorw("Saving the user failed", "error", err)
-		return "", "login_failed"
+		return nil, "login_failed"
 	}
-	token = core.RandomToken()
-	login := repository.Login{ID: core.NewID(), UserID: user.ID, TokenHash: core.HashToken(token), Permissions: perms,
+	login := &repository.Login{ID: core.NewID(), UserID: user.ID, User: user, Name: "Browser", Permissions: perms,
 		CheckedAt: now, CreatedAt: now, ExpiresAt: now.Add(s.config.LoginMaxTime)}
 	if t.RefreshToken != "" {
 		login.RefreshToken = s.vault.Seal("refresh "+login.ID.String(), []byte(t.RefreshToken))
@@ -261,47 +298,64 @@ func (s *Service) finishLogin(ctx context.Context, f flow, cb Callback) (token, 
 		log.Warn("The login provider gave no refresh token; logins end when their access token does")
 		login.ExpiresAt = expiry
 	}
-	if err := s.repo.CreateLogin(ctx, &login); err != nil {
-		log.Errorw("Saving the login failed", "error", err)
-		return "", "login_failed"
+	if f.App != nil {
+		login.App, login.Name = true, f.App.Name
 	}
-	s.audit.Record(ctx, audit.Entry{Action: "auth.login", Actor: core.Ref{ID: user.ID, Name: user.Name}})
-	return token, ""
+	return login, ""
+}
+
+// saveLogin stores the login and returns its token, which only its owner will know.
+func (s *Service) saveLogin(ctx context.Context, login *repository.Login) (string, error) {
+	token := core.RandomToken()
+	login.TokenHash = core.HashToken(token)
+	if err := s.repo.CreateLogin(ctx, login); err != nil {
+		return "", err
+	}
+	s.audit.Record(ctx, audit.Entry{Action: "auth.login", Actor: core.Ref{ID: login.UserID, Name: login.User.Name}, Details: map[string]any{"device": login.Name}})
+	return token, nil
 }
 
 func (s *Service) finishConfirmation(ctx context.Context, f flow, cb Callback) error {
 	login, err := s.findLogin(ctx, cb.LoginToken)
 	if err != nil || login.ID != f.LoginID {
-		return core.Conflict("confirmation_expired", "Sesi login sudah berganti")
+		return errConfirmationExpired
 	}
+	proof, err := s.verify(ctx, f, cb, login)
+	if err != nil {
+		return err
+	}
+	id := identity(login)
+	return s.confirmed[f.Action.Kind](core.WithActor(ctx, id.User), id, *f.Action, proof)
+}
+
+// verify checks that the user of login just verified themselves as f asked.
+func (s *Service) verify(ctx context.Context, f flow, cb Callback, login *repository.Login) (proof approval.Confirmation, err error) {
 	if cb.Error != "" {
 		// Logto and others answer unmet_authentication_requirements when the user
 		// cannot reach the level.
 		if cb.Error == "access_denied" {
-			return core.Conflict("confirmation_cancelled", "Verifikasi dibatalkan")
+			return proof, core.Conflict("confirmation_cancelled", "Verifikasi dibatalkan")
 		}
 		log.Warnw("Login provider refused the confirmation", "error", cb.Error)
-		return core.Conflict("confirmation_unsupported", "Penyedia login tidak bisa memverifikasi dengan cara ini")
+		return proof, core.Conflict("confirmation_unsupported", "Penyedia login tidak bisa memverifikasi dengan cara ini")
 	}
 	_, claims, err := s.provider.exchange(ctx, cb.Code, f)
 	switch {
 	case errors.Is(err, errRefused):
-		return core.Conflict("confirmation_failed", "Verifikasi gagal")
+		return proof, core.Conflict("confirmation_failed", "Verifikasi gagal")
 	case err != nil:
 		log.Errorw("Login provider unavailable", "error", err)
-		return errProvider
+		return proof, errProvider
 	case claims.Sub != login.User.Sub:
-		return core.Conflict("confirmation_failed", "Verifikasi dari akun lain")
+		return proof, core.Conflict("confirmation_failed", "Verifikasi dari akun lain")
 	case claims.ACR == "":
-		return core.Conflict("confirmation_unsupported", "Penyedia login tidak menyebut tingkat verifikasinya")
+		return proof, core.Conflict("confirmation_unsupported", "Penyedia login tidak menyebut tingkat verifikasinya")
 	case !strongEnough(claims.ACR, f.ACR, s.config.ACRBasic, s.config.ACRMFA):
-		return core.Conflict("confirmation_failed", "Verifikasi kurang kuat")
+		return proof, core.Conflict("confirmation_failed", "Verifikasi kurang kuat")
 	case claims.AuthTime == 0 || time.Unix(claims.AuthTime, 0).Before(f.Created.Add(-clockSkew)):
-		return core.Conflict("confirmation_failed", "Verifikasi sudah lama")
+		return proof, core.Conflict("confirmation_failed", "Verifikasi sudah lama")
 	}
-	id := identity(login)
-	return s.confirmed[f.Action.Kind](core.WithActor(ctx, id.User), id, *f.Action,
-		approval.Confirmation{ACR: claims.ACR, AMR: claims.AMR, AuthTime: time.Unix(claims.AuthTime, 0)})
+	return approval.Confirmation{ACR: claims.ACR, AMR: claims.AMR, AuthTime: time.Unix(claims.AuthTime, 0)}, nil
 }
 
 func (s *Service) findLogin(ctx context.Context, token string) (*repository.Login, error) {
@@ -316,10 +370,10 @@ func (s *Service) findLogin(ctx context.Context, token string) (*repository.Logi
 }
 
 func identity(login *repository.Login) Identity {
-	return Identity{LoginID: login.ID, User: core.Ref{ID: login.UserID, Name: login.User.Name}, Email: login.User.Email, Permissions: login.Permissions}
+	return Identity{LoginID: login.ID, App: login.App, User: core.Ref{ID: login.UserID, Name: login.User.Name}, Email: login.User.Email, Permissions: login.Permissions}
 }
 
-// Identify returns the user of a login cookie, or a 401 APIError.
+// Identify returns the user of a login token, or a 401 APIError.
 func (s *Service) Identify(ctx context.Context, token string) (Identity, error) {
 	login, err := s.findLogin(ctx, token)
 	if err != nil {
@@ -334,10 +388,15 @@ func (s *Service) Logout(ctx context.Context, token string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return s.provider.logoutURL(ctx, s.config.PublicURL+"/masuk"), s.end(ctx, login)
+}
+
+// end deletes a login and gives up its access at the provider.
+func (s *Service) end(ctx context.Context, login *repository.Login) error {
 	if err := s.repo.DeleteLogin(ctx, login.ID); err != nil {
-		return "", err
+		return err
 	}
-	s.audit.Record(ctx, audit.Entry{Action: "auth.logout"})
+	s.audit.Record(ctx, audit.Entry{Action: "auth.logout", Details: map[string]any{"device": login.Name}})
 	if login.RefreshToken != nil {
 		refresh, err := s.vault.Open("refresh "+login.ID.String(), login.RefreshToken)
 		if err == nil {
@@ -347,7 +406,7 @@ func (s *Service) Logout(ctx context.Context, token string) (string, error) {
 			log.Warnw("Revoking the refresh token failed", "error", err)
 		}
 	}
-	return s.provider.logoutURL(ctx, s.config.PublicURL+"/masuk"), nil
+	return nil
 }
 
 // StartChecks reads the permissions of every login again once they are CheckEvery old,

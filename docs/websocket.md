@@ -1,6 +1,6 @@
 # Format WebSocket
 
-Ada dua WebSocket. Keduanya memakai cookie sesi yang sama dengan API, dan header `Origin` wajib sama dengan origin `PUBLIC_URL`. Handshake yang ditolak dijawab HTTP biasa (`401`, `403`, `404`) dengan bentuk error yang sama seperti endpoint lain.
+Ada dua WebSocket. Browser memakai cookie sesi yang sama dengan API, dan header `Origin` wajib sama dengan origin `PUBLIC_URL`. Aplikasi memakai `Authorization: Bearer TOKEN`, tanpa `Origin`. Handshake yang ditolak dijawab HTTP biasa (`401`, `403`, `404`) dengan bentuk error yang sama seperti endpoint lain.
 
 Server mengirim ping setiap 30 detik. Browser menjawabnya sendiri.
 
@@ -22,12 +22,13 @@ Pesan text JSON, hanya dari server. User butuh salah satu dari `server:read` ata
 { "type": "server.deleted", "data": { "id": "..." } }
 { "type": "session.updated", "data": { "...": "Session" } }
 { "type": "approval.updated", "data": { "...": "Approval" } }
+{ "type": "emergency.updated", "data": { "...": "Emergency" } }
 ```
 
 - `data` berisi objek utuh, sama dengan skema di `api/openapi.yaml`. Event yang sama dipakai saat objek baru dibuat.
 - `server.updated` juga dikirim saat link instalasi dipakai, yaitu saat `enrollment.used_at` terisi.
 - Event tidak disimpan. Setiap menerima `ready`, termasuk setelah sambung ulang, ambil ulang daftar lewat HTTP.
-- `server.*` butuh `server:read`. `session.updated` dan `approval.updated` butuh `session:read`.
+- `server.*` butuh `server:read`. `session.updated`, `approval.updated`, dan `emergency.updated` butuh `session:read`.
 
 ## `GET /v1/sessions/{id}/terminal`
 

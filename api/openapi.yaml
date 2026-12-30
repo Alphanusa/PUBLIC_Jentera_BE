@@ -8,6 +8,7 @@ info:
   description: |
     API backend Jentera.
     Format kedua WebSocket ada di `docs/websocket.md`.
+    Operasi dengan `x-planned` sudah disepakati, tetapi kodenya belum ada.
 
     **Origin dan cookie.** Web dan API memakai satu origin (`PUBLIC_URL`). Login disimpan di
     cookie `jentera_session` (HttpOnly, SameSite=Lax), jadi frontend tidak memegang token.
@@ -286,6 +287,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     put:
+      x-planned: true
       tags: [servers]
       operationId: replaceAgentKey
       summary: Ganti key PC Windows
@@ -866,6 +868,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      x-planned: true
       tags: [files]
       operationId: listFiles
       summary: Isi folder
@@ -892,6 +895,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      x-planned: true
       tags: [files]
       operationId: statFile
       summary: Keterangan satu file
@@ -917,6 +921,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      x-planned: true
       tags: [files]
       operationId: searchFiles
       summary: Cari nama file di dalam folder
@@ -943,6 +948,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      x-planned: true
       tags: [files]
       operationId: readFile
       summary: Baca atau unduh file
@@ -967,6 +973,7 @@ paths:
         "416": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
     put:
+      x-planned: true
       tags: [files]
       operationId: writeFile
       summary: Simpan file kecil, misalnya dari editor
@@ -1004,6 +1011,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [files]
       operationId: makeDirectory
       summary: Buat folder
@@ -1033,6 +1041,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [files]
       operationId: moveFile
       summary: Pindahkan atau ganti nama
@@ -1062,6 +1071,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [files]
       operationId: copyFile
       summary: Salin file atau folder
@@ -1091,6 +1101,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [files]
       operationId: chmodFile
       summary: Ubah izin file
@@ -1120,6 +1131,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [files]
       operationId: deleteFile
       summary: Hapus file atau folder
@@ -1139,6 +1151,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [files]
       operationId: startUpload
       summary: Mulai mengunggah file besar
@@ -1170,6 +1183,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      x-planned: true
       tags: [files]
       operationId: getUpload
       summary: Sampai mana unggahan ini
@@ -1188,6 +1202,7 @@ paths:
                   data: { $ref: "#/components/schemas/Upload" }
         "404": { $ref: "#/components/responses/Error" }
     put:
+      x-planned: true
       tags: [files]
       operationId: uploadChunk
       summary: Kirim satu potongan
@@ -1215,6 +1230,7 @@ paths:
         "413": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
     delete:
+      x-planned: true
       tags: [files]
       operationId: cancelUpload
       summary: Batalkan
@@ -1227,6 +1243,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [files]
       operationId: completeUpload
       summary: Selesaikan
@@ -1250,6 +1267,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
+      x-planned: true
       tags: [recordings]
       operationId: getRecording
       summary: Rekaman terminal
@@ -1267,6 +1285,7 @@ paths:
             application/x-asciicast: { schema: { type: string } }
         "404": { $ref: "#/components/responses/Error" }
     delete:
+      x-planned: true
       tags: [recordings]
       operationId: deleteRecording
       summary: Hapus rekaman
@@ -1278,6 +1297,7 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
   /v1/push:
     get:
+      x-planned: true
       tags: [push]
       operationId: getPush
       summary: Kunci dan perangkat untuk notifikasi
@@ -1296,6 +1316,7 @@ paths:
                   data: { $ref: "#/components/schemas/Push" }
   /v1/push/subscriptions:
     post:
+      x-planned: true
       tags: [push]
       operationId: subscribePush
       summary: Daftarkan perangkat ini
@@ -1323,6 +1344,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     patch:
+      x-planned: true
       tags: [push]
       operationId: updatePush
       summary: Pilih jenis notifikasi
@@ -1347,6 +1369,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     delete:
+      x-planned: true
       tags: [push]
       operationId: unsubscribePush
       summary: Hentikan notifikasi di perangkat itu
@@ -1359,6 +1382,7 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      x-planned: true
       tags: [push]
       operationId: testPush
       summary: Kirim notifikasi percobaan
@@ -1370,6 +1394,7 @@ paths:
         "502": { $ref: "#/components/responses/Error" }
   /v1/agent/connect:
     get:
+      x-planned: true
       tags: [system]
       operationId: connectAgent
       summary: WebSocket koneksi keluar dari Agent Windows
