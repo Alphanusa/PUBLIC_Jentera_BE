@@ -87,7 +87,7 @@ services:
   # reject every server API call, and an empty CENTRIFUGO_ALLOWED_ORIGINS rejects
   # every browser connection.
   centrifugo:
-    image: centrifugo/centrifugo:v6.10.3
+    image: centrifugo/centrifugo:v6.10.6
     command: centrifugo -c config.json
     ports:
       # Client connections only. The server API listens on internal port 9000
