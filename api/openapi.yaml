@@ -2368,7 +2368,7 @@ paths:
 components:
   securitySchemes:
     session: { type: apiKey, in: cookie, name: jentera_session }
-    mcp: { type: http, scheme: bearer, description: Access token dari `/oauth/token`, hanya untuk `/mcp` }
+    mcp: { type: http, scheme: bearer, description: "Access token dari `/oauth/token`, hanya untuk `/mcp`" }
     app: { type: http, scheme: bearer, description: Untuk aplikasi Android dan desktop }
   parameters:
     Id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
