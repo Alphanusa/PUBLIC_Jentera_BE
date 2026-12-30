@@ -21,9 +21,10 @@ const tmuxOptions = `set -g status off \; set -g prefix None \; set -g prefix2 N
 	`set -g history-limit 50000 \; set -g escape-time 10 \; set -g default-terminal screen-256color \; ` +
 	`set -g terminal-overrides ',*:smcup@:rmcup@' \; set -g set-clipboard off \; set -g window-size latest \; `
 
-// startCommand opens the terminal of session id in dir ("": home).
-func startCommand(id, dir string, persistent bool) string {
-	command := "export JENTERA_SESSION=" + id + "; "
+// startCommand opens the terminal of session id in dir ("": home). jentera-sudo reads
+// both variables: which Jentera to ask, and which session asks.
+func startCommand(jenteraID, id, dir string, persistent bool) string {
+	command := "export JENTERA_ID=" + jenteraID + " JENTERA_SESSION=" + id + "; "
 	if dir != "" {
 		command += "cd -- " + server.Quote(dir) + " || exit 1; "
 	}

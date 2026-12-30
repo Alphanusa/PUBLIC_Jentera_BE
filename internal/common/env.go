@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -20,6 +21,9 @@ type Env struct {
 	// https://jentera.example.com, without a path.
 	PUBLIC_URL string
 	SECRET_KEY string
+	// JENTERA_NAME tells this Jentera apart on servers that several share. Empty means
+	// the host of PUBLIC_URL.
+	JENTERA_NAME string
 	// OIDC_* is the login provider. OIDC_RESOURCE is the API identifier that carries
 	// Jentera's permissions there; empty means PUBLIC_URL.
 	OIDC_ISSUER        string
@@ -83,6 +87,7 @@ func EnvInit() error {
 		LOG_LEVEL:                    getenv("LOG_LEVEL", "info"),
 		PUBLIC_URL:                   strings.TrimSuffix(os.Getenv("PUBLIC_URL"), "/"),
 		SECRET_KEY:                   os.Getenv("SECRET_KEY"),
+		JENTERA_NAME:                 getenv("JENTERA_NAME", hostName(os.Getenv("PUBLIC_URL"))),
 		OIDC_ISSUER:                  os.Getenv("OIDC_ISSUER"),
 		OIDC_CLIENT_ID:               os.Getenv("OIDC_CLIENT_ID"),
 		OIDC_CLIENT_SECRET:           os.Getenv("OIDC_CLIENT_SECRET"),
@@ -122,6 +127,20 @@ func EnvInit() error {
 		AUDIT_RETENTION_DAYS:         p.atoi("AUDIT_RETENTION_DAYS", "365"),
 	}
 	return p.err
+}
+
+// jenteraName is what the install script accepts.
+var jenteraName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$`)
+
+// hostName returns the host of address, cut to a valid JENTERA_NAME, or "Jentera".
+func hostName(address string) string {
+	if u, err := url.Parse(address); err == nil {
+		host := u.Hostname()
+		if host = host[:min(len(host), 40)]; jenteraName.MatchString(host) {
+			return host
+		}
+	}
+	return "Jentera"
 }
 
 // envParser reads typed env values and keeps the first error, so EnvInit can stop
@@ -181,6 +200,9 @@ func ValidateLogin(env Env) error {
 	}
 	if u.Scheme != "https" && (u.Scheme != "http" || env.APP_ENV != "development") {
 		return fmt.Errorf("PUBLIC_URL must use https outside APP_ENV=development (got %q)", env.PUBLIC_URL)
+	}
+	if !jenteraName.MatchString(env.JENTERA_NAME) {
+		return fmt.Errorf("JENTERA_NAME must be at most 40 letters, digits, spaces, or . _ - and start with a letter or digit (got %q)", env.JENTERA_NAME)
 	}
 	for _, v := range []struct{ name, value string }{
 		{"OIDC_ISSUER", env.OIDC_ISSUER}, {"OIDC_CLIENT_ID", env.OIDC_CLIENT_ID}, {"OIDC_CLIENT_SECRET", env.OIDC_CLIENT_SECRET},

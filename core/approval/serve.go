@@ -117,11 +117,15 @@ func badRequest(why string) error { return core.NewError(400, "bad_request", why
 
 // receive stores a new request, or finds the one it repeats.
 func (s *Service) receive(ctx context.Context, server core.Ref, username string, clock time.Duration, raw []byte) (*Record, error) {
+	// Fields that this version does not know are ignored: jentera-sudo is shared by all
+	// Jenteras on the server and may be newer.
 	var r izin.Request
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, badRequest("not a request")
 	}
 	switch {
+	case r.JenteraID != s.servers.ID().String():
+		return nil, badRequest("for another Jentera")
 	case r.ServerID != server.ID.String(), r.User != username:
 		return nil, badRequest("for another server or user")
 	case len(r.Nonce) < 32 || len(r.Nonce) > 64 || len(r.Argv) == 0 || r.Exe == "":
@@ -183,9 +187,11 @@ func (s *Service) receive(ctx context.Context, server core.Ref, username string,
 	return s.applyRule(ctx, row)
 }
 
-// applyRule approves the request when a person allowed exactly this command before.
+// applyRule approves the request when a person allowed exactly this command before. A
+// request that did not come from a login of this Jentera is left to a person: the agents
+// of other Jenteras on the server are the same OS user and can ask here too.
 func (s *Service) applyRule(ctx context.Context, row *Record) (*Record, error) {
-	if s.approvable(ctx, row, true) != nil {
+	if row.SessionCheck != "match" || s.approvable(ctx, row, true) != nil {
 		return row, nil // a person has to look at it
 	}
 	rule, err := s.repo.FindRule(ctx, row.ServerID, row.Exe, row.Argv)

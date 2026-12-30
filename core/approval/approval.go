@@ -30,6 +30,8 @@ const (
 
 // Servers signs permits; server.Service satisfies it.
 type Servers interface {
+	// ID returns the id of this Jentera.
+	ID() uuid.UUID
 	// Permit returns the signing key and why permits are held back ("": they are not).
 	Permit(ctx context.Context, id uuid.UUID) (ed25519.PrivateKey, string, error)
 }
