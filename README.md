@@ -111,6 +111,8 @@ Tanpa `TRUSTED_PROXIES`, siapa pun yang bisa membuka port API langsung bisa mema
 
 Tambah server di web, jalankan perintah instalasinya sebagai root di server itu, lalu cocokkan fingerprint yang ditampilkan script dengan yang ditampilkan web. Link instalasi berlaku 15 menit dan hanya sekali.
 
+Satu server bisa dipakai beberapa Jentera, masing-masing dengan kuncinya sendiri. `JENTERA_NAME` adalah nama yang terlihat oleh pemilik server, dan bawaannya host dari `PUBLIC_URL`. Mencabut satu Jentera memutus koneksi SSH semuanya sebentar, lalu Jentera lain tersambung lagi sendiri. Cara melihat dan mencabutnya ada di [dokumentasi Jentera Agent](https://github.com/Alphanusa/PUBLIC_Jentera_Agent/blob/master/docs/uji-coba.md).
+
 Pasang `tmux` di server supaya terminal tetap hidup saat koneksi putus atau Jentera dimulai ulang. Tanpa `tmux`, terminal tetap bisa dipakai, tetapi berakhir dalam dua keadaan itu.
 
 ## Kontrak API
@@ -152,6 +154,7 @@ Aturan `core/`:
 - Host key dicek pada setiap koneksi. Kalau berubah, koneksi berhenti sampai user mencocokkan fingerprint yang baru.
 - Izin sudo ditandatangani saat dikirim, untuk byte permintaan persis seperti yang diterima. Izin ditahan kalau file keamanan di server bisa diubah user `jentera`.
 - Semua terminal di satu server memakai user OS yang sama. Karena itu asal sesi di permintaan izin (`session`, `session_check`) hanya petunjuk, bukan bukti.
+- Kalau server dipakai beberapa Jentera, AI dari Jentera lain juga memakai user OS itu. Permintaan untuk Jentera lain ditolak, dan "Selalu izinkan" hanya berlaku kalau `session_check` bernilai `match`. Selain itu, permintaannya tetap menunggu jawaban orang. Jentera yang harus benar-benar terpisah membutuhkan server lain.
 - Cookie login `HttpOnly` dan `SameSite=Lax`. Permintaan yang mengubah data dan semua WebSocket wajib membawa `Origin` yang sama dengan `PUBLIC_URL`.
 - Output terminal disimpan di memori saja, 2 sampai 4 MiB terakhir per terminal.
 

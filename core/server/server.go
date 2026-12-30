@@ -26,6 +26,8 @@ const enrollmentTTL = 15 * time.Minute
 
 // Repository is the storage this service uses; *Repository satisfies it.
 type Repository interface {
+	// Installation returns the id of this Jentera, which never changes.
+	Installation(ctx context.Context) (uuid.UUID, error)
 	Create(ctx context.Context, server *Record) error
 	List(ctx context.Context) ([]Record, error)
 	Find(ctx context.Context, id uuid.UUID) (*Record, error)
@@ -43,17 +45,20 @@ type Service struct {
 	audit     *audit.Service
 	events    *core.Events
 	agent     *AgentFiles
+	name      string // what servers call this Jentera
 	publicURL string
 	sudo      SudoHandler
 	deleted   func(id uuid.UUID)
 
 	mu    sync.Mutex
 	ctx   context.Context // nil until Start
+	id    uuid.UUID       // this Jentera, known from Start
 	links map[uuid.UUID]*link
 }
 
-func New(repo Repository, vault *core.Vault, audit *audit.Service, events *core.Events, agent *AgentFiles, publicURL string) *Service {
-	return &Service{repo: repo, vault: vault, audit: audit, events: events, agent: agent, publicURL: publicURL, links: map[uuid.UUID]*link{}}
+// New makes the service. Servers that several Jenteras share show name to their owner.
+func New(repo Repository, vault *core.Vault, audit *audit.Service, events *core.Events, agent *AgentFiles, name, publicURL string) *Service {
+	return &Service{repo: repo, vault: vault, audit: audit, events: events, agent: agent, name: name, publicURL: publicURL, links: map[uuid.UUID]*link{}}
 }
 
 // HostKey is a server's public key as people compare it.
@@ -250,7 +255,7 @@ func (s *Service) InstallScript(ctx context.Context, token string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	script, err := s.agent.Script(s.publicURL, row.Username, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(login.PublicKey())))+" jentera",
+	script, err := s.agent.Script(s.publicURL, s.ID().String(), s.name, row.Username, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(login.PublicKey())))+" jentera",
 		encodePermitKey(permit.Public().(ed25519.PublicKey)), row.ID.String())
 	if err != nil {
 		return "", err
@@ -477,6 +482,13 @@ func parseHostKey(line *string) ssh.PublicKey {
 		return nil
 	}
 	return key
+}
+
+// ID returns the id of this Jentera. Servers may be shared with others.
+func (s *Service) ID() uuid.UUID {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.id
 }
 
 // Name returns the server's name.

@@ -56,8 +56,9 @@ func (a *AgentFiles) Program(name string) ([]byte, bool) {
 
 // Script fills in install.sh for one server. Every value goes inside single quotes
 // there, so none may contain one.
-func (a *AgentFiles) Script(publicURL, user, loginKey, permitKey, serverID string) (string, error) {
+func (a *AgentFiles) Script(publicURL, jenteraID, jenteraName, user, loginKey, permitKey, serverID string) (string, error) {
 	values := map[string]string{
+		"JENTERA_ID": jenteraID, "JENTERA_NAME": jenteraName,
 		"USER": user, "LOGIN_KEY": loginKey, "PERMIT_KEY": permitKey, "SERVER_ID": serverID, "VERSION": a.Version,
 		"DOWNLOAD_URL": publicURL + "/agent/jentera-sudo", "SHA256_AMD64": a.sums["jentera-sudo-amd64"], "SHA256_ARM64": a.sums["jentera-sudo-arm64"],
 	}

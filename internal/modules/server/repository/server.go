@@ -22,6 +22,11 @@ func (r *Repository) servers(ctx context.Context) *gorm.DB {
 	return r.db.WithContext(ctx).Table("server.servers")
 }
 
+func (r *Repository) Installation(ctx context.Context) (id uuid.UUID, err error) {
+	err = r.db.WithContext(ctx).Raw("SELECT id FROM server.installation").Row().Scan(&id)
+	return id, err
+}
+
 func (r *Repository) Create(ctx context.Context, record *server.Record) error {
 	return common.StoreError(r.servers(ctx).Create(record).Error)
 }

@@ -3,7 +3,7 @@ module github.com/alphanusa/public_jentera_be
 go 1.27.0
 
 require (
-	github.com/alphanusa/public_jentera_agent v0.0.0-20261230172620-5544c11735dc
+	github.com/alphanusa/public_jentera_agent v0.0.0-20261230180555-23f45f97ad9a
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/fasthttp/websocket v1.5.12
 	github.com/go-jose/go-jose/v4 v4.1.8

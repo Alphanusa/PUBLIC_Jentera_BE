@@ -41,7 +41,8 @@ type checked struct {
 	heldReason string
 }
 
-// checkScript prints "kind<TAB>name<TAB>value" lines. A file in a folder that the
+// checkScript gets the folder of this Jentera and the files to check. It prints
+// "kind<TAB>name<TAB>value" lines. A file in a folder that the
 // user cannot open is reported as "hidden".
 // shortcut: tools are searched in a fixed PATH, read the login shell's PATH when
 // agents are installed through nvm or similar.
@@ -49,9 +50,10 @@ const checkScript = `
 say() { printf '%s\t%s\t%s\n' "$1" "$2" "$3"; }
 say home - "$HOME"
 say clock - "$(date +%s)"
-say version - "$(cat /etc/jentera/versi 2>/dev/null)"
-say server-id - "$(cat /etc/jentera/server-id 2>/dev/null)"
-say permit-key - "$(cat /etc/jentera/izin.pub 2>/dev/null)"
+say version - "$(cat "$1/versi" 2>/dev/null)"
+say server-id - "$(cat "$1/server-id" 2>/dev/null)"
+say permit-key - "$(cat "$1/izin.pub" 2>/dev/null)"
+shift
 for name in codex claude tmux git; do say tool "$name" "$(command -v "$name")"; done
 for path in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server; do
   if [ -x "$path" ]; then say tool sftp "$path"; break; fi
@@ -71,19 +73,22 @@ const (
 	fileSSHD    = "/etc/ssh/sshd_config.d/00-jentera.conf"
 	fileHelper  = "/usr/local/bin/jentera-sudo"
 	fileSudoers = "/etc/sudoers.d/jentera"
-	filePermit  = "/etc/jentera/izin.pub"
 )
 
-func check(ctx context.Context, client *ssh.Client, serverID, permitKey string) (checked, error) {
+func check(ctx context.Context, client *ssh.Client, jenteraID, serverID, permitKey string) (checked, error) {
 	start := time.Now()
-	out, err := Run(ctx, client, checkScript, fileLogin, fileSSHD, fileHelper, fileSudoers, filePermit)
+	// Only this folder belongs to one Jentera. Every other file is shared by all
+	// Jenteras on the server.
+	folder := "/etc/jentera/" + jenteraID
+	filePermit := folder + "/izin.pub"
+	out, err := Run(ctx, client, checkScript, folder, fileLogin, fileSSHD, fileHelper, fileSudoers, filePermit)
 	if err != nil {
 		return checked{}, err
 	}
-	return parseCheck(out, serverID, permitKey, start), nil
+	return parseCheck(out, filePermit, serverID, permitKey, start), nil
 }
 
-func parseCheck(out, serverID, permitKey string, now time.Time) checked {
+func parseCheck(out, filePermit, serverID, permitKey string, now time.Time) checked {
 	c := checked{sudo: "off", Readiness: Readiness{CheckedAt: now}}
 	values, tools, files := map[string]string{}, map[string]string{}, map[string]string{}
 	for line := range strings.Lines(out) {
@@ -112,7 +117,8 @@ func parseCheck(out, serverID, permitKey string, now time.Time) checked {
 		c.Tools = append(c.Tools, tool)
 	}
 
-	installed := files[fileHelper] != "missing" && files[fileHelper] != ""
+	// Another Jentera may use sudo here while this one does not, so the key tells.
+	installed := files[filePermit] != "missing" && files[filePermit] != ""
 	paths := []string{fileLogin, fileSSHD}
 	if installed {
 		paths = append(paths, fileHelper, fileSudoers, filePermit)

@@ -697,18 +697,86 @@ func TestSudo(t *testing.T) {
 	x.shows("kode-0-")
 
 	// Permits are held while the server's files are not safe.
-	if _, err := world.Machine("chown jentera /etc/jentera/izin.pub"); err != nil {
+	if _, err := world.Machine("chown jentera /etc/jentera/*/izin.pub"); err != nil {
 		t.Fatal(err)
 	}
 	if s := admin.ok("POST", "/v1/servers/"+serverID+"/check", nil).object(t); s["sudo"] != "held" || s["sudo_held_reason"] == nil {
 		t.Errorf("server with an unsafe key = %v", s)
 	}
-	if _, err := world.Machine("chown root /etc/jentera/izin.pub"); err != nil {
+	if _, err := world.Machine("chown root /etc/jentera/*/izin.pub"); err != nil {
 		t.Fatal(err)
 	}
 	if s := admin.ok("POST", "/v1/servers/"+serverID+"/check", nil).object(t); s["sudo"] != "active" {
 		t.Errorf("server after the repair = %v", s)
 	}
+}
+
+// Another Jentera on the same server: it asks for nothing here without a person, and its
+// removal costs this one only a short interruption.
+func TestSharedServer(t *testing.T) {
+	admin := open(t, "admin")
+	id := newSession(admin, "bersama", nil)
+	x := admin.terminal(id, "")
+	x.types("jentera-sudo id -un; echo kode-$?-\r")
+	admin.ok("POST", "/v1/approvals/"+pending(admin, "id -un")["id"].(string)+"/approve", object{"always": true})
+	x.shows("root\r\nkode-0-")
+
+	// The real script, with the id, name, and login key of a second Jentera.
+	command := admin.ok("POST", "/v1/servers/"+serverID+"/enrollments", nil).object(t)["command"].(string)
+	out, err := world.Machine(`set -eo pipefail
+ssh-keygen -q -t ed25519 -N '' -f /root/lain
+` + strings.TrimSuffix(command, " | sudo bash") + ` | sed -E "s|^JENTERA_ID=.*|JENTERA_ID='lain'|; s|^JENTERA_NAME=.*|JENTERA_NAME='Jentera Lain'|; s|^LOGIN_KEY=.*|LOGIN_KEY='$(cat /root/lain.pub)'|" >/root/lain.sh
+bash /root/lain.sh`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours := admin.ok("POST", "/v1/servers/"+serverID+"/check", nil).object(t)
+	if ours["sudo"] != "active" || ours["status"] != "connected" {
+		t.Errorf("our server after the second installation = %v\n%s", ours, out)
+	}
+
+	// The rule still answers our own terminal, but not a login of the other Jentera.
+	x.screen.Reset()
+	x.types("jentera-sudo id -un; echo kode-$?-\r")
+	x.shows("root\r\nkode-0-")
+	x.screen.Reset()
+	x.types("echo id-$JENTERA_ID-\r")
+	x.until("JENTERA_ID", func() bool { return regexp.MustCompile(`id-[0-9a-f-]{36}-`).MatchString(x.screen.String()) })
+	jentera := regexp.MustCompile(`id-([0-9a-f-]{36})-`).FindStringSubmatch(x.screen.String())[1]
+	asOther := "ssh -i /root/lain -o StrictHostKeyChecking=no -p 12222 jentera@127.0.0.1 "
+	if out, err := world.Machine(asOther + "jentera-sudo id -un"); err == nil || !strings.Contains(out, "JENTERA_ID") {
+		t.Errorf("a request without JENTERA_ID: %v\n%s", err, out)
+	}
+	for _, claim := range []string{"", " JENTERA_SESSION=" + id} {
+		answered := make(chan string, 1)
+		go func() {
+			out, _ := world.Machine(asOther + "JENTERA_ID=" + jentera + claim + " jentera-sudo id -un; echo kode-$?-")
+			answered <- out
+		}()
+		r := pending(admin, "id -un")
+		if r["session_check"] == "match" {
+			t.Errorf("a request from the other Jentera = %v", r)
+		}
+		admin.ok("POST", "/v1/approvals/"+r["id"].(string)+"/deny", nil)
+		if out := <-answered; !strings.Contains(out, "kode-77-") {
+			t.Errorf("denied request of the other Jentera:\n%s", out)
+		}
+	}
+
+	// Removing the other one cuts every SSH connection. Ours comes back by itself.
+	if out, err := world.Machine("bash /root/lain.sh cabut lain"); err != nil {
+		t.Fatal(out)
+	}
+	x.until("the loss", func() bool { return x.session["status"] == "disconnected" })
+	x.until("the return", func() bool { return x.session["status"] == "running" })
+	x.screen.Reset()
+	x.types("jentera-sudo id -un; echo kode-$?-\r")
+	x.shows("root\r\nkode-0-")
+
+	for _, rule := range admin.ok("GET", "/v1/approval-rules", nil).list(t) {
+		admin.ok("DELETE", "/v1/approval-rules/"+rule["id"].(string), nil)
+	}
+	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
 }
 
 func TestConfirmation(t *testing.T) {

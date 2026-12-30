@@ -45,7 +45,7 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	})
 	auth := authmw.New(logins)
 
-	servers := server.New(serverrepo.New(deps.DB), deps.Vault, auditLog, hub, deps.Agent, env.PUBLIC_URL)
+	servers := server.New(serverrepo.New(deps.DB), deps.Vault, auditLog, hub, deps.Agent, env.JENTERA_NAME, env.PUBLIC_URL)
 	terminalRepo := terminalrepo.New(deps.DB)
 	terminals := terminal.New(terminalRepo, servers, auditLog, hub, env.SESSION_MAX_PER_SERVER)
 	approvalRepo := approvalrepo.New(deps.DB)

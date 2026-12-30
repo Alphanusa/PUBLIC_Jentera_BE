@@ -1,5 +1,5 @@
-github.com/alphanusa/public_jentera_agent v0.0.0-20261230172620-5544c11735dc h1:JtcRVHy8LnrYCbWXzx197VJZ8GoKQ53ttq88Hz5abCM=
-github.com/alphanusa/public_jentera_agent v0.0.0-20261230172620-5544c11735dc/go.mod h1:SP3D+D+TU/0I2ArUrc+sgdgLudCkGX1wlUlBN3zZZQE=
+github.com/alphanusa/public_jentera_agent v0.0.0-20261230180555-23f45f97ad9a h1:55gND2WvSnDniGEhXVXiOB4pQa0APuGFtJ2hyJZ/dQI=
+github.com/alphanusa/public_jentera_agent v0.0.0-20261230180555-23f45f97ad9a/go.mod h1:SP3D+D+TU/0I2ArUrc+sgdgLudCkGX1wlUlBN3zZZQE=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=
 github.com/beorn7/perks v1.0.1/go.mod h1:G2ZrVWU2WbWT9wwq4/hrbKbnv/1ERSJQ0ibhJ6rlkpw=
 github.com/bsm/ginkgo/v2 v2.12.0 h1:Ny8MWAHyOepLGlLKYmXG4IEkioBysk6GpaRTLC8zwWs=

@@ -57,12 +57,16 @@ type link struct {
 
 // Start connects to every server that a user has confirmed, until ctx ends.
 func (s *Service) Start(ctx context.Context) error {
+	id, err := s.repo.Installation(ctx)
+	if err != nil {
+		return err
+	}
 	rows, err := s.repo.List(ctx)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.ctx = ctx
+	s.ctx, s.id = ctx, id
 	s.mu.Unlock()
 	for i := range rows {
 		s.restart(&rows[i])
@@ -258,13 +262,13 @@ func (s *Service) inspect(ctx context.Context, l *link, row *Record) error {
 	if err != nil {
 		return err
 	}
-	c, err := check(ctx, client, row.ID.String(), encodePermitKey(permit.Public().(ed25519.PublicKey)))
+	c, err := check(ctx, client, s.ID().String(), row.ID.String(), encodePermitKey(permit.Public().(ed25519.PublicKey)))
 	if err != nil {
 		return err
 	}
 	if !open && c.home != "" {
 		// The folder exists on every server that ran the install script.
-		listener, err := client.ListenUnix(c.home + "/.jentera/izin.sock")
+		listener, err := client.ListenUnix(c.home + "/.jentera/" + s.ID().String() + ".sock")
 		if err == nil {
 			s.set(l, row.ID, func() { l.socket = true })
 			go s.serveSudo(ref(row), row.Username, l, listener, down)

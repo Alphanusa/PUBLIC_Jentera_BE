@@ -29,6 +29,8 @@ type Repository interface {
 
 // Servers opens SSH connections; the server module's Service satisfies it.
 type Servers interface {
+	// ID returns the id of this Jentera.
+	ID() uuid.UUID
 	// Name returns the server's name, or core.ErrNotFound.
 	Name(ctx context.Context, id uuid.UUID) (string, error)
 	Dial(ctx context.Context, id uuid.UUID) (*ssh.Client, error)
@@ -242,7 +244,7 @@ func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 	}
 	row.ServerName = serverName
 	t := newTerminal(s, row)
-	if err := t.start(client, startCommand(row.ID.String(), row.WorkingDirectory, row.Persistent)); err != nil {
+	if err := t.start(client, startCommand(s.servers.ID().String(), row.ID.String(), row.WorkingDirectory, row.Persistent)); err != nil {
 		t.end(ctx, "exited")
 		return nil, failed(err)
 	}
@@ -391,7 +393,8 @@ func (t *Terminal) setTerminated(v bool) {
 
 // Origin answers where a sudo request came from: the session it names, if that is a
 // session of this server, and whether the SSH login number agrees ("match",
-// "mismatch", or "unknown"). It is a hint: every session is the same user there.
+// "mismatch", or "unknown"). A session that ended is always "unknown", because login
+// numbers start over at a reboot. It is a hint: every session is the same user there.
 func (s *Service) Origin(ctx context.Context, serverID uuid.UUID, sessionID, loginID string) (*core.Ref, string) {
 	id, err := uuid.Parse(sessionID)
 	if err != nil {
@@ -402,7 +405,7 @@ func (s *Service) Origin(ctx context.Context, serverID uuid.UUID, sessionID, log
 		return nil, "unknown"
 	}
 	check := "unknown"
-	if row.LoginID != nil && loginID != "" {
+	if row.Status != StatusEnded && row.LoginID != nil && loginID != "" {
 		check = "mismatch"
 		if *row.LoginID == loginID {
 			check = "match"

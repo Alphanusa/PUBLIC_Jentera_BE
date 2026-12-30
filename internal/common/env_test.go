@@ -76,7 +76,7 @@ func TestValidateTrustedProxies(t *testing.T) {
 
 func TestValidateLogin(t *testing.T) {
 	valid := Env{
-		PUBLIC_URL: "https://jentera.example.com", OIDC_ISSUER: "https://id.example.com/oidc", OIDC_CLIENT_ID: "id", OIDC_CLIENT_SECRET: "secret",
+		PUBLIC_URL: "https://jentera.example.com", JENTERA_NAME: "Tim Web", OIDC_ISSUER: "https://id.example.com/oidc", OIDC_CLIENT_ID: "id", OIDC_CLIENT_SECRET: "secret",
 		PERMISSION_CHECK_MINUTES: 15, LOGIN_MAX_DAYS: 7, SESSION_MAX_PER_SERVER: 20,
 	}
 	if err := ValidateLogin(valid); err != nil {
@@ -87,6 +87,7 @@ func TestValidateLogin(t *testing.T) {
 		"path":                func(e *Env) { e.PUBLIC_URL += "/app" },
 		"http":                func(e *Env) { e.PUBLIC_URL = "http://jentera.example.com" },
 		"shell characters":    func(e *Env) { e.PUBLIC_URL = "https://a'$(id)'" },
+		"quote in the name":   func(e *Env) { e.JENTERA_NAME = "it's" },
 		"no client secret":    func(e *Env) { e.OIDC_CLIENT_SECRET = "" },
 		"no permission check": func(e *Env) { e.PERMISSION_CHECK_MINUTES = 0 },
 	} {
@@ -99,6 +100,20 @@ func TestValidateLogin(t *testing.T) {
 	valid.PUBLIC_URL, valid.APP_ENV = "http://localhost:5173", "development"
 	if err := ValidateLogin(valid); err != nil {
 		t.Errorf("http in development: %v", err)
+	}
+}
+
+func TestHostName(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://jentera.example.com": "jentera.example.com",
+		"http://localhost:5173":       "localhost",
+		"http://[::1]:8080":           "Jentera",
+		"":                            "Jentera",
+		"https://" + strings.Repeat("a", 60) + ".id": strings.Repeat("a", 40),
+	} {
+		if got := hostName(address); got != want {
+			t.Errorf("hostName(%q) = %q, want %q", address, got, want)
+		}
 	}
 }
 
