@@ -106,7 +106,7 @@ services:
   # start without them). Remove rustfs, rustfs-init, and the S3 lines under app to
   # use another store, or to run without uploads.
   rustfs:
-    image: rustfs/rustfs:1.0.6
+    image: rustfs/rustfs:1.1.0
     ports:
       - "9000:9000" # S3 API: presigned URLs point here
       - "9001:9001" # web console
@@ -130,7 +130,7 @@ services:
   # whose record was never saved would keep its parts forever. Safe to run again;
   # it replaces the bucket's CORS and lifecycle rules.
   rustfs-init:
-    image: rustfs/rustfs:1.0.6
+    image: rustfs/rustfs:1.1.0
     depends_on:
       rustfs:
         condition: service_healthy
