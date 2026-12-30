@@ -18,10 +18,10 @@ const (
 	agentStopped    = 70 // by a person at the PC
 )
 
-// windows lets the agent of the PC keep the terminals.
-type windows struct{}
+// agentMachine lets the agent of the PC keep the terminals.
+type agentMachine struct{}
 
-func (windows) survey(_ context.Context, conn *server.Conn, dir string) (place, error) {
+func (agentMachine) survey(_ context.Context, conn *server.Conn, dir string) (place, error) {
 	p := place{persistent: true, directory: true}
 	if dir == "" {
 		return p, nil
@@ -36,7 +36,7 @@ func (windows) survey(_ context.Context, conn *server.Conn, dir string) (place, 
 	return p, nil
 }
 
-func (windows) start(jenteraID string, row *Record) (string, error) {
+func (agentMachine) start(jenteraID string, row *Record) (string, error) {
 	id := row.ID.String()
 	return server.AgentCommand("jentera-terminal-open", map[string]any{"id": id, "cwd": row.WorkingDirectory, "name": row.Name, "purpose": row.Purpose,
 		"holder": holder(row), "env": map[string]string{"JENTERA_ID": jenteraID, "JENTERA_SESSION": id}})
@@ -56,7 +56,7 @@ type agentTerminal struct {
 	Cols, Rows int
 }
 
-func (windows) attach(ctx context.Context, conn *server.Conn, t *Terminal) (string, bool, error) {
+func (agentMachine) attach(ctx context.Context, conn *server.Conn, t *Terminal) (string, bool, error) {
 	out, err := server.Agent(ctx, conn, "jentera-terminal-list", nil)
 	if err != nil {
 		return "", false, err
@@ -85,7 +85,7 @@ func (windows) attach(ctx context.Context, conn *server.Conn, t *Terminal) (stri
 	return command, true, err
 }
 
-func (windows) over(_ context.Context, _ *server.Conn, _ string, code int) (bool, string) {
+func (agentMachine) over(_ context.Context, _ *server.Conn, _ string, code int) (bool, string) {
 	switch code {
 	case 0:
 		return true, "exited"
@@ -97,7 +97,7 @@ func (windows) over(_ context.Context, _ *server.Conn, _ string, code int) (bool
 	return false, ""
 }
 
-func (windows) kill(ctx context.Context, conn *server.Conn, id string) error {
+func (agentMachine) kill(ctx context.Context, conn *server.Conn, id string) error {
 	_, err := server.Agent(ctx, conn, "jentera-terminal-kill", map[string]string{"id": id})
 	var exit *ssh.ExitError
 	if errors.As(err, &exit) && exit.ExitStatus() == agentNoTerminal {

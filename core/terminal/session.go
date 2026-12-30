@@ -225,7 +225,7 @@ func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 		slog.Error("Opening a terminal failed", "server_id", in.ServerID, "error", err)
 		return core.NewError(http.StatusBadGateway, "terminal_failed", "Terminal tidak bisa dibuka di server")
 	}
-	m := machineOf(client.Platform)
+	m := machineOf(client.Agent)
 	place, err := m.survey(ctx, client, in.WorkingDirectory)
 	if err != nil {
 		return nil, failed(err)
@@ -250,7 +250,7 @@ func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 		_ = client.Close()
 		return nil, err
 	}
-	row.ServerName, row.ServerPlatform = serverName, client.Platform
+	row.ServerName, row.ServerAgent = serverName, client.Agent
 	t := newTerminal(s, row)
 	command, err := m.start(s.servers.ID().String(), &row)
 	if err == nil {
@@ -322,7 +322,7 @@ func (s *Service) control(ctx context.Context, id uuid.UUID, action, note string
 // controlled tells a PC who holds control now. One that cannot be told says itself, when
 // it is connected again, whether somebody there still holds it.
 func (s *Service) controlled(ctx context.Context, t *Terminal) {
-	if t.row.ServerPlatform != server.PlatformWindows {
+	if !t.row.ServerAgent {
 		return
 	}
 	conn, err := s.servers.Dial(ctx, t.row.ServerID)
@@ -401,7 +401,7 @@ func (s *Service) Terminate(ctx context.Context, id uuid.UUID) (*Session, error)
 		}
 		defer func() { _ = client.Close() }()
 		t.setTerminated(true)
-		if err := machineOf(client.Platform).kill(ctx, client, id.String()); err != nil {
+		if err := machineOf(client.Agent).kill(ctx, client, id.String()); err != nil {
 			t.setTerminated(false)
 			return nil, core.NewError(http.StatusBadGateway, "terminal_failed", "Terminal tidak bisa diakhiri")
 		}

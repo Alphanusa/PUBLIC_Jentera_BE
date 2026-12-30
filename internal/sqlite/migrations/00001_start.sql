@@ -21,6 +21,7 @@ CREATE TABLE server_servers (
     sudo_held_reason TEXT,
     readiness TEXT,
     platform TEXT NOT NULL,
+    agent BOOLEAN NOT NULL,
     last_connected_at TIMESTAMP,
     created_at TIMESTAMP NOT NULL,
     updated_at TIMESTAMP NOT NULL

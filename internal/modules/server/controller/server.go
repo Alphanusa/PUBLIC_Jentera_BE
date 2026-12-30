@@ -13,7 +13,7 @@ import (
 
 type postServer struct {
 	Name        string   `json:"name" validate:"required,max=100"`
-	Host        string   `json:"host" validate:"required_unless=Platform windows,omitempty,max=253,hostname_rfc1123|ip"`
+	Host        string   `json:"host" validate:"required_without=PublicKey,omitempty,max=253,hostname_rfc1123|ip"`
 	Port        int      `json:"port" validate:"omitempty,min=1,max=65535"`
 	Username    string   `json:"username" validate:"omitempty,osuser,ne=root"`
 	Environment string   `json:"environment" validate:"omitempty,oneof=development staging production"`

@@ -25,7 +25,7 @@ func (r *Repository) Page(ctx context.Context, filter terminal.Filter, params ty
 func (r *Repository) query(filter terminal.Filter) *gorm.DB {
 	// A subquery, so that "id" and "created_at" of Paginate are not ambiguous.
 	query := r.db.Table("(?) AS sessions", r.db.Table("terminal.sessions AS t").
-		Select("t.*, v.name AS server_name, v.platform AS server_platform").Joins("JOIN server.servers AS v ON v.id = t.server_id"))
+		Select("t.*, v.name AS server_name, v.agent AS server_agent").Joins("JOIN server.servers AS v ON v.id = t.server_id"))
 	if filter.ServerID != uuid.Nil {
 		query = query.Where("server_id = ?", filter.ServerID)
 	}

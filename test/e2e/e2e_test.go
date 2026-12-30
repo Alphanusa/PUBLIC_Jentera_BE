@@ -1612,6 +1612,57 @@ func TestPush(t *testing.T) {
 	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
 }
 
+// A Linux computer with an agent has the connection of a PC and the files of a server.
+func TestLinuxPC(t *testing.T) {
+	admin := open(t, "admin")
+	pc := mock.NewPC(base)
+	admin.refused(400, "validation_error", "POST", "/v1/servers", object{"name": "Laptop", "platform": "linux"})
+	created := admin.ok("POST", "/v1/servers", object{"name": "Laptop", "platform": "linux", "public_key": pc.PublicKey()}).object(t)
+	access := created["agent"].(object)
+	pc.ServerID, pc.LoginKey = access["server_id"].(string), access["login_key"].(string)
+	path := "/v1/servers/" + pc.ServerID
+	if s := created["server"].(object); s["platform"] != "linux" || s["agent"] != true || s["status"] != "pending" || s["port"] != 0.0 || created["enrollment"] != nil {
+		t.Errorf("created = %v", created)
+	}
+	admin.refused(409, "unsupported", "POST", path+"/enrollments", nil)
+	admin.refused(409, "unsupported", "PATCH", path, object{"host": "10.0.0.1"})
+	ended := make(chan int, 1)
+	go func() { code, _ := pc.Serve(); ended <- code }()
+	eventually(t, "the computer connected", 10*time.Second, func() bool { return admin.ok("GET", path, nil).object(t)["status"] == "connected" })
+	if s := admin.ok("GET", path, nil).object(t); s["host"] != "PC-UJI" || s["sudo"] != "off" || s["latest_agent_version"] != nil {
+		t.Errorf("server = %v", s)
+	}
+
+	folder := t.TempDir()
+	testFiles(t, admin, pc.ServerID, folder)
+	admin.ok("POST", path+"/files/mkdir", object{"path": folder + "/satu"})
+	if res, body := admin.send("PUT", path+"/files/content?path="+url.QueryEscape(folder+"/satu/isi.sh"), []byte("echo"), nil); res.StatusCode != 200 {
+		t.Errorf("%s %s", res.Status, body)
+	}
+	admin.ok("POST", path+"/files/chmod", object{"path": folder + "/satu/isi.sh", "mode": "0750"})
+	admin.ok("POST", path+"/files/copy", object{"from": folder + "/satu", "to": folder + "/dua"})
+	if info, err := os.Stat(folder + "/dua/isi.sh"); err != nil || info.Mode().Perm() != 0o750 {
+		t.Errorf("the copy: %v %v", info, err)
+	}
+
+	id := admin.ok("POST", "/v1/sessions", object{"server_id": pc.ServerID, "name": "di laptop", "working_directory": folder}).object(t)["id"].(string)
+	x := admin.terminal(id, "")
+	x.types("pwd; echo hasil-$((40+2))\r")
+	x.shows("hasil-42")
+	admin.ok("POST", "/v1/sessions/"+id+"/control", object{"action": "release"})
+	admin.ok("POST", "/v1/sessions/"+id+"/control", object{"action": "take"})
+	if pc.Holder(id) != "Admin" {
+		t.Errorf("the computer shows %q in control", pc.Holder(id))
+	}
+	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
+	pc.Key = mock.NewPC(base).Key
+	admin.ok("PUT", path+"/agent-key", object{"public_key": pc.PublicKey()})
+	if code := <-ended; code != 4401 {
+		t.Errorf("closed with %d, want 4401", code)
+	}
+	admin.ok("DELETE", path, nil)
+}
+
 func TestLostPermissions(t *testing.T) {
 	operator := open(t, "operator")
 	id := newSession(operator, "dicabut", nil)
