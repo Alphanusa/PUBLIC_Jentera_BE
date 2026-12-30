@@ -59,6 +59,7 @@ CREATE TABLE terminal_sessions (
     control_name TEXT,
     control_since TIMESTAMP,
     control_local BOOLEAN NOT NULL,
+    recording BOOLEAN NOT NULL,
     created_by_id TEXT NOT NULL,
     created_by_name TEXT NOT NULL,
     created_at TIMESTAMP NOT NULL,
@@ -113,6 +114,21 @@ CREATE TABLE approval_settings (
 );
 INSERT INTO approval_settings (id, sudo_confirmation) VALUES (1, 'off');
 
+CREATE TABLE recording_chunks (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES terminal_sessions (id) ON DELETE CASCADE,
+    created_at TIMESTAMP NOT NULL,
+    data BLOB NOT NULL
+);
+CREATE INDEX idx_chunks_session_id ON recording_chunks (session_id, id);
+CREATE INDEX idx_chunks_created_at ON recording_chunks (created_at);
+
+CREATE TABLE recording_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    days INTEGER NOT NULL
+);
+INSERT INTO recording_settings (id, days) VALUES (1, 7);
+
 CREATE TABLE audit_logs (
     id TEXT PRIMARY KEY,
     created_at TIMESTAMP NOT NULL,
@@ -147,6 +163,8 @@ INSERT INTO emergency_state (id, stopped, note) VALUES (1, FALSE, '');
 -- +goose Down
 DROP TABLE emergency_state;
 DROP TABLE audit_logs;
+DROP TABLE recording_settings;
+DROP TABLE recording_chunks;
 DROP TABLE approval_settings;
 DROP TABLE approval_requests;
 DROP TABLE approval_rules;

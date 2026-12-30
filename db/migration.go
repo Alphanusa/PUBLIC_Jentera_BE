@@ -33,6 +33,9 @@ var approvalMigrationsFS embed.FS
 //go:embed migrations/emergency/*.sql
 var emergencyMigrationsFS embed.FS
 
+//go:embed migrations/recording/*.sql
+var recordingMigrationsFS embed.FS
+
 //go:embed migrations/audit/*.sql
 var auditMigrationsFS embed.FS
 
@@ -43,6 +46,7 @@ var migrationSources = []fs.ReadDirFS{
 	subFS(terminalMigrationsFS, "migrations/terminal"),
 	subFS(approvalMigrationsFS, "migrations/approval"),
 	subFS(emergencyMigrationsFS, "migrations/emergency"),
+	subFS(recordingMigrationsFS, "migrations/recording"),
 	subFS(auditMigrationsFS, "migrations/audit"),
 }
 

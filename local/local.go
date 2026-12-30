@@ -106,17 +106,8 @@ func Start(options Options) (*Jentera, error) {
 	j.transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return j.listener.Dial() },
 		DisableCompression: true, IdleConnTimeout: time.Minute}
 
-	// The same order as cmd/api, for the same reasons.
 	modules.Audit.StartCleanup(lifetime, time.Hour, auditDays)
-	err = modules.Emergency.Start(lifetime)
-	if err == nil {
-		modules.Approvals.Start(lifetime)
-		err = modules.Terminals.Start(lifetime)
-	}
-	if err == nil {
-		err = modules.Servers.Start(lifetime)
-	}
-	if err != nil {
+	if err := modules.Start(lifetime); err != nil {
 		return nil, errors.Join(err, j.Close())
 	}
 	go func() {

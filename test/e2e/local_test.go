@@ -128,9 +128,10 @@ func TestLocal(t *testing.T) {
 	if list := me.ok("GET", "/v1/sessions?active=true&server_id="+serverID, nil).list(t); len(list) != 1 || list[0]["purpose"] != "uji" {
 		t.Errorf("sessions = %v", list)
 	}
-	if files := me.ok("GET", server+"/files?path=/etc", nil).object(t); len(files["entries"].([]any)) == 0 {
-		t.Errorf("files = %v", files)
+	if out, err := world.Machine("rm -rf /tmp/uji-lokal; mkdir -m 755 /tmp/uji-lokal; chown jentera: /tmp/uji-lokal"); err != nil {
+		t.Fatal(out)
 	}
+	testFiles(t, me, serverID, "/tmp/uji-lokal")
 	if log := me.ok("GET", "/v1/audit?action=sudo.approve&size=100", nil).list(t); len(log) == 0 {
 		t.Error("the audit log has no approvals")
 	}
@@ -139,6 +140,10 @@ func TestLocal(t *testing.T) {
 		t.Errorf("no events: %v", err)
 	}
 
+	eventually(t, "a recording", 15*time.Second, func() bool {
+		_, raw := me.send("GET", "/v1/sessions/"+id+"/recording", nil, nil)
+		return strings.Contains(string(raw), "kode-77-")
+	})
 	me.refused(409, "server_has_sessions", "DELETE", server, nil)
 	me.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
 	me.ok("DELETE", server, nil)

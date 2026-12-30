@@ -84,7 +84,7 @@ func TestSameTables(t *testing.T) {
 		return found
 	}
 	want := columns(pgtest.DB(t), `SELECT table_schema || '_' || table_name AS "table", column_name AS name, is_nullable = 'YES' AS nullable
-		FROM information_schema.columns WHERE table_schema IN ('server', 'terminal', 'approval', 'audit', 'emergency')`)
+		FROM information_schema.columns WHERE table_schema NOT IN ('auth', 'public', 'pg_catalog', 'information_schema')`)
 	got := columns(open(t, filepath.Join(t.TempDir(), "jentera.db")), `SELECT m.name AS "table", c.name AS name, c."notnull" = 0 AND c.pk = 0 AS nullable
 		FROM sqlite_master AS m JOIN pragma_table_info(m.name) AS c
 		WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite%' AND m.name <> 'goose_db_version'`)

@@ -2,7 +2,6 @@ package controller
 
 import (
 	"context"
-	"strings"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
@@ -27,27 +26,13 @@ type postApprove struct {
 	ReturnTo string `json:"return_to" validate:"max=2000"`
 }
 
-type patchSettings struct {
-	SudoConfirmation string `json:"sudo_confirmation" validate:"required,oneof=off basic mfa"`
-	ReturnTo         string `json:"return_to" validate:"max=2000"`
-}
-
-// Kinds of actions that a repeated verification unlocks.
-const (
-	approveAction  = "sudo.approve"
-	settingsAction = "settings.sudo_confirmation"
-)
+// approveAction is the action that a repeated verification unlocks.
+const approveAction = "sudo.approve"
 
 var errForbidden = core.NewError(fiber.StatusForbidden, "forbidden", "Akunmu tidak punya izin untuk ini")
 
-// Confirmer asks a user to verify again before an action; *authservice.Service satisfies it.
-type Confirmer interface {
-	OnConfirmed(kind string, f authservice.ConfirmedFunc)
-	RequireConfirmation(ctx context.Context, id authservice.Identity, level string, action authservice.Action, returnTo string) error
-}
-
-// Register registers the routes of sudo requests, their rules, and the settings.
-func Register(api fiber.Router, svc *approval.Service, repo *repository.Repository, auth *authmw.Auth, logins Confirmer) {
+// Register registers the routes of sudo requests and their rules.
+func Register(api fiber.Router, svc *approval.Service, repo *repository.Repository, auth *authmw.Auth, logins authservice.Confirmer) {
 	read, decide := auth.Require(permission.SessionRead), auth.Require(permission.SudoApprove)
 
 	logins.OnConfirmed(approveAction, func(ctx context.Context, id authservice.Identity, action authservice.Action, proof approval.Confirmation) error {
@@ -57,14 +42,6 @@ func Register(api fiber.Router, svc *approval.Service, repo *repository.Reposito
 		_, err := svc.Approve(ctx, action.ID, action.Always, action.Value, &proof)
 		return err
 	})
-	logins.OnConfirmed(settingsAction, func(ctx context.Context, id authservice.Identity, action authservice.Action, _ approval.Confirmation) error {
-		if !id.Permissions.Has(permission.SettingsManage) {
-			return errForbidden
-		}
-		from, to, _ := strings.Cut(action.Value, " ")
-		return svc.SetSudoConfirmation(ctx, from, to)
-	})
-
 	api.Get("/approvals", read, func(c fiber.Ctx) error {
 		var query listQuery
 		if err := c.Bind().Query(&query); err != nil {
@@ -119,31 +96,4 @@ func Register(api fiber.Router, svc *approval.Service, repo *repository.Reposito
 	api.Delete("/approval-rules/:id", decide, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
 		return "Izin permanen dicabut", nil, svc.RevokeRule(c.Context(), p.Id)
 	}))
-
-	api.Get("/settings", auth.Login(), func(c fiber.Ctx) error {
-		settings, err := svc.Settings(c.Context())
-		if err != nil {
-			return err
-		}
-		return c.JSON(types.Response{Message: "Pengaturan", Data: settings})
-	})
-
-	api.Patch("/settings", auth.Require(permission.SettingsManage), func(c fiber.Ctx) error {
-		var body patchSettings
-		if err := c.Bind().Body(&body); err != nil {
-			return err
-		}
-		settings, err := svc.Settings(c.Context())
-		if err != nil {
-			return err
-		}
-		from, to := settings.SudoConfirmation, body.SudoConfirmation
-		if from != to {
-			// Also when turning it on, which shows whether the login provider can do it;
-			// and at the stronger level, so nobody turns "mfa" off with less.
-			return logins.RequireConfirmation(c.Context(), authmw.Identity(c), approval.Stronger(from, to),
-				authservice.Action{Kind: settingsAction, Value: from + " " + to}, body.ReturnTo)
-		}
-		return c.JSON(types.Response{Message: "Pengaturan", Data: settings})
-	})
 }

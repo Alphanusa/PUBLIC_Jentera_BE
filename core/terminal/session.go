@@ -13,6 +13,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/permission"
+	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
 )
 
@@ -43,6 +44,7 @@ type Service struct {
 	servers      Servers
 	audit        *audit.Service
 	events       *core.Events
+	recordings   *recording.Service
 	maxPerServer int
 	ctx          context.Context
 
@@ -51,8 +53,8 @@ type Service struct {
 	opening   map[uuid.UUID]int // sessions being created, per server
 }
 
-func New(repo Repository, servers Servers, audit *audit.Service, events *core.Events, maxPerServer int) *Service {
-	return &Service{repo: repo, servers: servers, audit: audit, events: events, maxPerServer: maxPerServer, ctx: context.Background(),
+func New(repo Repository, servers Servers, audit *audit.Service, events *core.Events, recordings *recording.Service, maxPerServer int) *Service {
+	return &Service{repo: repo, servers: servers, audit: audit, events: events, recordings: recordings, maxPerServer: maxPerServer, ctx: context.Background(),
 		terminals: map[uuid.UUID]*Terminal{}, opening: map[uuid.UUID]int{}}
 }
 
@@ -76,17 +78,21 @@ type Session struct {
 	Cols             int        `json:"cols"`
 	Rows             int        `json:"rows"`
 	Control          control    `json:"control"`
+	Recording        bool       `json:"recording"`
 	CreatedBy        core.Ref   `json:"created_by"`
 	CreatedAt        time.Time  `json:"created_at"`
 	LastActivityAt   time.Time  `json:"last_activity_at"`
 	EndedAt          *time.Time `json:"ended_at"`
 }
 
+// Ref names the session.
+func (s *Session) Ref() core.Ref { return core.Ref{ID: s.ID, Name: s.Name} }
+
 // View returns a stored session as the API shows it.
 func View(row *Record) *Session {
 	return &Session{ID: row.ID, Server: core.Ref{ID: row.ServerID, Name: row.ServerName}, Name: row.Name, Purpose: row.Purpose,
 		WorkingDirectory: row.WorkingDirectory, Origin: "manual", Status: row.Status, EndedReason: row.EndedReason, Persistent: row.Persistent,
-		Cols: row.Cols, Rows: row.Rows, Control: control{core.RefOf(row.ControlID, row.ControlName), row.ControlSince, row.ControlLocal},
+		Cols: row.Cols, Rows: row.Rows, Control: control{core.RefOf(row.ControlID, row.ControlName), row.ControlSince, row.ControlLocal}, Recording: row.Recording,
 		CreatedBy: core.Ref{ID: row.CreatedByID, Name: row.CreatedByName}, CreatedAt: row.CreatedAt, LastActivityAt: row.LastActivityAt, EndedAt: row.EndedAt}
 }
 
@@ -231,7 +237,7 @@ func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 
 	actor, now := core.Actor(ctx), time.Now()
 	row := Record{ID: core.NewID(), ServerID: in.ServerID, Name: in.Name, Purpose: in.Purpose, WorkingDirectory: in.WorkingDirectory,
-		Persistent: place.persistent, Status: StatusRunning, Cols: in.Cols, Rows: in.Rows, LoginID: place.login, BootID: place.boot,
+		Persistent: place.persistent, Recording: s.recordings.Days() > 0, Status: StatusRunning, Cols: in.Cols, Rows: in.Rows, LoginID: place.login, BootID: place.boot,
 		ControlID: &actor.ID, ControlName: &actor.Name, ControlSince: &now, CreatedByID: actor.ID, CreatedByName: actor.Name, CreatedAt: now, LastActivityAt: now}
 	if row.Cols == 0 {
 		row.Cols = 80

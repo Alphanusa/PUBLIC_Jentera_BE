@@ -77,7 +77,7 @@ func (s *Service) dial(ctx context.Context, id uuid.UUID) (*client, error) {
 }
 
 func (c *client) close() {
-	_ = c.Client.Close()
+	_ = c.Close()
 	_ = c.conn.Close()
 }
 

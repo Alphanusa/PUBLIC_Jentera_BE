@@ -5,6 +5,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
+	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 
@@ -35,12 +36,31 @@ type Deps struct {
 
 // Modules are the services whose background work cmd/api starts.
 type Modules struct {
-	Audit     *audit.Service
-	Logins    *authservice.Service
-	Servers   *server.Service
-	Terminals *terminal.Service
-	Approvals *approval.Service
-	Emergency *emergency.Service
+	Audit      *audit.Service
+	Logins     *authservice.Service
+	Servers    *server.Service
+	Terminals  *terminal.Service
+	Approvals  *approval.Service
+	Emergency  *emergency.Service
+	Recordings *recording.Service
+}
+
+// Start starts the work that goes on until lifetime ends, except that of the logins and
+// the cleanup of the audit log.
+func (m *Modules) Start(lifetime context.Context) error {
+	// Before anything that could hand out a permit.
+	if err := m.Emergency.Start(lifetime); err != nil {
+		return err
+	}
+	m.Approvals.Start(lifetime)
+	if err := m.Recordings.Start(lifetime); err != nil {
+		return err
+	}
+	// The terminals first: they wait for their servers to connect.
+	if err := m.Terminals.Start(lifetime); err != nil {
+		return err
+	}
+	return m.Servers.Start(lifetime)
 }
 
 func Init(app *fiber.App, deps Deps) *Modules {

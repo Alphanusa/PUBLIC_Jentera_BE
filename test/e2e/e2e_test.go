@@ -1016,7 +1016,7 @@ func TestEmergencyStop(t *testing.T) {
 // send makes a request with a raw body and returns the whole answer.
 func (b *browser) send(method, path string, body []byte, header http.Header) (*http.Response, []byte) {
 	b.t.Helper()
-	req := must(http.NewRequest(method, base+path, bytes.NewReader(body)))
+	req := must(http.NewRequest(method, cmp.Or(b.local, base)+path, bytes.NewReader(body)))
 	for name, values := range header {
 		req.Header[name] = values
 	}
@@ -1368,6 +1368,122 @@ func TestWindowsPC(t *testing.T) {
 	connect()
 	admin.ok("DELETE", path, nil)
 	endsWith(4404)
+}
+
+// recorded returns the text of a recording and its events after the header.
+func recorded(b *browser, id string) (output string, events [][]any) {
+	b.t.Helper()
+	res, raw := b.send("GET", "/v1/sessions/"+id+"/recording", nil, nil)
+	if res.StatusCode == 404 {
+		return "", nil
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	var header object
+	if json.Unmarshal([]byte(lines[0]), &header) != nil || header["version"] != 2.0 || header["width"].(float64) < 1 || header["height"].(float64) < 1 ||
+		!strings.HasPrefix(res.Header.Get("Content-Type"), "application/x-asciicast") {
+		b.t.Fatalf("recording: %s %s", res.Header.Get("Content-Type"), lines[0])
+	}
+	var last float64
+	for _, line := range lines[1:] {
+		var event []any
+		if err := json.Unmarshal([]byte(line), &event); err != nil || len(event) != 3 || event[0].(float64) < last {
+			b.t.Fatalf("event %q after %v: %v", line, last, err)
+		}
+		last = event[0].(float64)
+		if event[1] == "o" {
+			output += event[2].(string)
+		}
+		events = append(events, event)
+	}
+	return output, events
+}
+
+func TestRecording(t *testing.T) {
+	admin, operator, viewer, nobody := open(t, "admin"), open(t, "operator"), open(t, "pengamat"), open(t, "")
+	id := newSession(admin, "direkam", nil)
+	path := "/v1/sessions/" + id + "/recording"
+	x := admin.terminal(id, "")
+	x.types("echo satu-$((40+2)) é€😀\r")
+	x.shows("satu-42 é€😀")
+	if admin.ok("GET", "/v1/sessions/"+id, nil).object(t)["recording"] != true {
+		t.Error("the session does not say that it is recorded")
+	}
+	eventually(t, "a recording of the running session", 15*time.Second, func() bool {
+		text, _ := recorded(viewer, id)
+		return strings.Contains(text, "satu-42 é€😀")
+	})
+	nobody.refused(401, "unauthenticated", "GET", path, nil)
+	if res, _ := admin.send("GET", path+"?download=true", nil, nil); !strings.HasPrefix(res.Header.Get("Content-Disposition"), "attachment") {
+		t.Error("download=true is not an attachment")
+	}
+
+	if err := x.conn.WriteJSON(object{"type": "resize", "cols": 101, "rows": 31}); err != nil {
+		t.Fatal(err)
+	}
+	x.types("read -s rahasia; echo dua-$((40+2))\r")
+	time.Sleep(time.Second)
+	x.types("tidak-terekam\r")
+	x.shows("dua-42")
+	// What is still in memory is saved when Jentera stops, and recording goes on after it.
+	if err := world.StopAPI(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.StartAPI(); err != nil {
+		t.Fatal(err)
+	}
+	x = admin.terminal(id, "")
+	x.until("the session", func() bool { return x.session["status"] == "running" })
+	x.types("echo tiga-$((40+2))\r")
+	x.shows("tiga-42")
+	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
+	eventually(t, "the whole recording", 10*time.Second, func() bool {
+		text, _ := recorded(admin, id)
+		return strings.Contains(text, "satu-42") && strings.Contains(text, "dua-42") && strings.Contains(text, "tiga-42")
+	})
+	text, events := recorded(admin, id)
+	if strings.Contains(text, "tidak-terekam") {
+		t.Error("what was typed without echo is recorded")
+	}
+	resized := false
+	for _, event := range events {
+		resized = resized || event[1] == "r" && event[2] == "101x31"
+	}
+	if !resized {
+		t.Error("the new size is not recorded")
+	}
+
+	operator.refused(403, "forbidden", "DELETE", path, nil)
+	admin.ok("DELETE", path, nil)
+	admin.refused(404, "not_found", "DELETE", path, nil)
+	admin.refused(404, "not_found", "GET", path, nil)
+
+	// Turning it off deletes everything and records nothing more.
+	operator.refused(403, "forbidden", "PATCH", "/v1/settings", object{"recording_days": 0})
+	admin.refused(400, "validation_error", "PATCH", "/v1/settings", object{"recording_days": 366})
+	id = newSession(admin, "direkam lagi", nil)
+	x = admin.terminal(id, "")
+	x.types("echo satu-$((40+2))\r")
+	x.shows("satu-42")
+	eventually(t, "a recording", 15*time.Second, func() bool { text, _ := recorded(admin, id); return strings.Contains(text, "satu-42") })
+	settings := admin.ok("PATCH", "/v1/settings", object{"recording_days": 0}).object(t)
+	if settings["recording_days"] != 0.0 || settings["sudo_confirmation"] != "off" {
+		t.Errorf("settings = %v", settings)
+	}
+	x.types("echo dua-$((40+2))\r")
+	x.shows("dua-42")
+	quiet := newSession(admin, "tidak direkam", nil)
+	if admin.ok("GET", "/v1/sessions/"+quiet, nil).object(t)["recording"] != false {
+		t.Error("the session says that it is recorded")
+	}
+	admin.ok("POST", "/v1/sessions/"+quiet+"/terminate", nil)
+	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
+	time.Sleep(time.Second)
+	for _, id := range []string{id, quiet} {
+		if text, _ := recorded(admin, id); text != "" {
+			t.Errorf("recorded although it is off: %q", text)
+		}
+	}
+	admin.ok("PATCH", "/v1/settings", object{"recording_days": 7})
 }
 
 func TestLostPermissions(t *testing.T) {
