@@ -43,6 +43,7 @@ func TestLocal(t *testing.T) {
 		t.Errorf("info = %v", info)
 	}
 	me.refused(409, "confirmation_unsupported", "PATCH", "/v1/settings", object{"sudo_confirmation": "basic"})
+	me.refused(409, "unsupported", "POST", "/v1/servers", object{"name": "pc", "platform": "windows", "public_key": "ssh-ed25519 AAAA"})
 	events, _, err := me.dial("/v1/events")
 	if err != nil {
 		t.Fatal(err)
@@ -126,6 +127,9 @@ func TestLocal(t *testing.T) {
 	}
 	if list := me.ok("GET", "/v1/sessions?active=true&server_id="+serverID, nil).list(t); len(list) != 1 || list[0]["purpose"] != "uji" {
 		t.Errorf("sessions = %v", list)
+	}
+	if files := me.ok("GET", server+"/files?path=/etc", nil).object(t); len(files["entries"].([]any)) == 0 {
+		t.Errorf("files = %v", files)
 	}
 	if log := me.ok("GET", "/v1/audit?action=sudo.approve&size=100", nil).list(t); len(log) == 0 {
 		t.Error("the audit log has no approvals")

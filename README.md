@@ -5,10 +5,13 @@ API Jentera, ditulis dengan Go, [Fiber](https://gofiber.io/) v3, dan PostgreSQL.
 - **Login** lewat Logto atau penyedia OpenID Connect lain, dengan permission yang dicek di backend.
 - **Tambah server** lewat [Jentera Agent](https://github.com/Alphanusa/PUBLIC_Jentera_Agent): satu link instalasi sekali pakai, lalu fingerprint server dicocokkan.
 - **Terminal live** lewat SSH: shell biasa milik user `jentera`, boleh beberapa sekaligus, dan tetap berjalan saat browser ditutup.
+- **PC Windows** yang menghubungi Jentera sendiri lewat aplikasi desktop, tanpa port terbuka.
+- **File** di server lewat SFTP: lihat, cari, ubah, unggah sampai 10 GiB, dan unduh.
+- **Stop darurat** untuk semua AI dan semua izin sudo.
 - **Izin sudo**: setiap command root menunggu persetujuan, dan persetujuan ditandatangani untuk command itu saja.
 - **Audit** untuk semua tindakan di atas.
 
-MCP, leader dan worker, task, pemakaian AI, rekaman terminal, dan emergency stop belum ada di tahap ini.
+MCP, leader dan worker, task, pemakaian AI, rekaman terminal, dan notifikasi menyusul.
 
 ## Mencoba tanpa Logto dan tanpa server
 
@@ -86,7 +89,7 @@ docker compose up -d --build
 
 ### 3. Reverse proxy
 
-Web dan API memakai satu alamat, yaitu `PUBLIC_URL`. Proxy mengirim `/v1`, `/s`, dan `/agent` ke API, dan sisanya ke frontend. `/v1/events` dan `/v1/sessions/{id}/terminal` memakai WebSocket. Contoh nginx:
+Web dan API memakai satu alamat, yaitu `PUBLIC_URL`. Proxy mengirim `/v1`, `/s`, dan `/agent` ke API, dan sisanya ke frontend. `/v1/events`, `/v1/sessions/{id}/terminal`, dan `/v1/agent/connect` memakai WebSocket. Contoh nginx:
 
 ```nginx
 location ~ ^/(v1|s|agent)/ {
@@ -113,6 +116,8 @@ Tambah server di web, jalankan perintah instalasinya sebagai root di server itu,
 
 Satu server bisa dipakai beberapa Jentera, masing-masing dengan kuncinya sendiri. `JENTERA_NAME` adalah nama yang terlihat oleh pemilik server, dan bawaannya host dari `PUBLIC_URL`. Mencabut satu Jentera memutus koneksi SSH semuanya sebentar, lalu Jentera lain tersambung lagi sendiri. Cara melihat dan mencabutnya ada di [dokumentasi Jentera Agent](https://github.com/Alphanusa/PUBLIC_Jentera_Agent/blob/master/docs/uji-coba.md).
 
+PC Windows didaftarkan dari aplikasi Jentera di PC itu, setelah login. Agent di PC yang menghubungi Jentera, jadi tidak ada port yang dibuka. Isi `APPS_URL` dengan halaman unduhan aplikasinya supaya web bisa menampilkannya.
+
 Pasang `tmux` di server supaya terminal tetap hidup saat koneksi putus atau Jentera dimulai ulang. Tanpa `tmux`, terminal tetap bisa dipakai, tetapi berakhir dalam dua keadaan itu.
 
 ## Kontrak API
@@ -128,10 +133,11 @@ Tes di `internal/router` gagal kalau ada route yang tidak tertulis di `openapi.y
 
 ```
 core/                 Inti: semua yang tidak butuh HTTP, login, atau database tertentu
-├── server/           Daftar server, kunci, koneksi SSH, pemeriksaan kesiapan
-├── terminal/         Terminal, buffer output, kendali
+├── server/           Daftar server, kunci, koneksi SSH, koneksi dari PC Windows, pemeriksaan kesiapan
+├── terminal/         Terminal di server Linux (tmux) dan PC Windows (Agent), buffer output, kendali
 ├── approval/         Permintaan izin sudo dan tanda tangannya
 ├── emergency/        Stop darurat
+├── files/            File di server lewat SFTP
 ├── audit/            Catatan audit
 └── permission/       Nama permission
 local/                Workspace Lokal: Jentera di dalam aplikasi desktop, satu user tanpa login

@@ -20,6 +20,7 @@ CREATE TABLE server_servers (
     sudo TEXT NOT NULL,
     sudo_held_reason TEXT,
     readiness TEXT,
+    platform TEXT NOT NULL,
     last_connected_at TIMESTAMP,
     created_at TIMESTAMP NOT NULL,
     updated_at TIMESTAMP NOT NULL
@@ -57,6 +58,7 @@ CREATE TABLE terminal_sessions (
     control_id TEXT,
     control_name TEXT,
     control_since TIMESTAMP,
+    control_local BOOLEAN NOT NULL,
     created_by_id TEXT NOT NULL,
     created_by_name TEXT NOT NULL,
     created_at TIMESTAMP NOT NULL,

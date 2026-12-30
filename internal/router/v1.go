@@ -11,6 +11,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
+	"github.com/alphanusa/public_jentera_be/core/files"
 	"github.com/alphanusa/public_jentera_be/core/permission"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
@@ -27,6 +28,7 @@ import (
 	emergencycontroller "github.com/alphanusa/public_jentera_be/internal/modules/emergency/controller"
 	emergencyrepo "github.com/alphanusa/public_jentera_be/internal/modules/emergency/repository"
 	"github.com/alphanusa/public_jentera_be/internal/modules/events"
+	filescontroller "github.com/alphanusa/public_jentera_be/internal/modules/files/controller"
 	servercontroller "github.com/alphanusa/public_jentera_be/internal/modules/server/controller"
 	serverrepo "github.com/alphanusa/public_jentera_be/internal/modules/server/repository"
 	terminalcontroller "github.com/alphanusa/public_jentera_be/internal/modules/terminal/controller"
@@ -54,6 +56,7 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	modules := register(router, deps, setup{name: env.JENTERA_NAME, publicURL: env.PUBLIC_URL, maxSessions: env.SESSION_MAX_PER_SERVER}, auditLog, auth, logins)
 	modules.Logins = logins
 	servercontroller.RegisterInstall(app, modules.Servers)
+	servercontroller.RegisterAgent(deps.Lifetime, router, modules.Servers, deps.Cache)
 	logins.OnPermissionsLost(func(ctx context.Context, user core.Ref, remaining permission.Set) {
 		if !remaining.Has(permission.SessionControl) {
 			modules.Terminals.ReleaseAll(ctx, user)
@@ -83,8 +86,10 @@ func register(router fiber.Router, deps Deps, setup setup, auditLog *audit.Servi
 
 	servers.OnSudo(approvals.Serve)
 	servers.OnDeleted(terminals.ServerDeleted)
+	servers.OnLocalControl(terminals.LocalControl)
 
 	servercontroller.Register(router, servers, auth)
+	filescontroller.Register(router, files.New(servers, auditLog), auth)
 	terminalcontroller.Register(deps.Lifetime, router, terminals, terminalRepo, auth)
 	approvalcontroller.Register(router, approvals, approvalRepo, auth, confirmer)
 	emergencycontroller.Register(router, stop, auth)

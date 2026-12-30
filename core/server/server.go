@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -51,6 +50,8 @@ type Service struct {
 	install   InstallFunc // nil: servers fetch their script from publicURL
 	deleted   func(id uuid.UUID)
 
+	localControl func(serverID uuid.UUID, c LocalControl)
+
 	mu    sync.Mutex
 	ctx   context.Context // nil until Start
 	id    uuid.UUID       // this Jentera, known from Start
@@ -77,6 +78,7 @@ type enrollmentView struct {
 type Server struct {
 	ID                 uuid.UUID       `json:"id"`
 	Name               string          `json:"name"`
+	Platform           string          `json:"platform"`
 	Host               string          `json:"host"`
 	Port               int             `json:"port"`
 	Username           string          `json:"username"`
@@ -89,7 +91,7 @@ type Server struct {
 	HostKey            *HostKey        `json:"host_key"`
 	Enrollment         *enrollmentView `json:"enrollment"`
 	AgentVersion       *string         `json:"agent_version"`
-	LatestAgentVersion string          `json:"latest_agent_version"`
+	LatestAgentVersion *string         `json:"latest_agent_version"`
 	Sudo               string          `json:"sudo"`
 	SudoHeldReason     *string         `json:"sudo_held_reason"`
 	Readiness          json.RawMessage `json:"readiness"`
@@ -117,12 +119,15 @@ type EnrollmentCommand struct {
 type InstallFunc func(server *Record, script string, programs map[string][]byte) (command string, err error)
 
 func (s *Service) view(row *Record) *Server {
-	v := &Server{ID: row.ID, Name: row.Name, Host: row.Host, Port: row.Port, Username: row.Username, Environment: row.Environment,
-		Tags: row.Tags, Description: row.Description, Enabled: row.Enabled, AgentVersion: row.AgentVersion, LatestAgentVersion: s.agent.Version,
+	v := &Server{ID: row.ID, Name: row.Name, Platform: row.Platform, Host: row.Host, Port: row.Port, Username: row.Username, Environment: row.Environment,
+		Tags: row.Tags, Description: row.Description, Enabled: row.Enabled, AgentVersion: row.AgentVersion, LatestAgentVersion: &s.agent.Version,
 		Sudo: row.Sudo, SudoHeldReason: row.SudoHeldReason, Readiness: row.Readiness, ActiveSessions: row.ActiveSessions,
 		LastConnectedAt: row.LastConnectedAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
 	if key := parseHostKey(row.HostKey); key != nil {
 		v.HostKey = &HostKey{key.Type(), ssh.FingerprintSHA256(key)}
+	}
+	if row.Platform == PlatformWindows {
+		v.LatestAgentVersion = nil // the desktop app keeps itself up to date
 	}
 	if e := row.Enrollment; e != nil {
 		v.Enrollment = &enrollmentView{e.ExpiresAt, e.UsedAt}
@@ -137,6 +142,9 @@ func (s *Service) view(row *Record) *Server {
 		v.Status = status
 		if reason != "" {
 			v.StatusReason = &reason
+		}
+		if row.Platform == PlatformWindows && row.LastConnectedAt == nil && status != StatusConnected {
+			v.Status, v.StatusReason = StatusPending, nil
 		}
 	}
 	return v
@@ -185,39 +193,65 @@ type Input struct {
 	Environment string
 	Tags        []string
 	Description string
+	Platform    string
+	PublicKey   string // of a PC
 }
 
-// Create registers a server with keys of its own and returns its install command.
-func (s *Service) Create(ctx context.Context, in Input) (*Server, *EnrollmentCommand, error) {
+// Created is a new server with what comes next: Enrollment for Linux, Agent for Windows.
+type Created struct {
+	Server     *Server            `json:"server"`
+	Enrollment *EnrollmentCommand `json:"enrollment"`
+	Agent      *AgentAccess       `json:"agent"`
+}
+
+// Create registers a server with keys of its own.
+func (s *Service) Create(ctx context.Context, in Input) (*Created, error) {
 	now := time.Now()
-	row := &Record{ID: core.NewID(), Name: in.Name, Host: in.Host, Port: in.Port, Username: in.Username, Environment: in.Environment,
+	row := &Record{ID: core.NewID(), Name: in.Name, Host: in.Host, Port: in.Port, Username: in.Username, Environment: in.Environment, Platform: PlatformLinux,
 		Tags: append([]string{}, in.Tags...), Description: in.Description, Enabled: true, Sudo: "off", CreatedAt: now, UpdatedAt: now}
-	if row.Port == 0 {
-		row.Port = 22
-	}
-	if row.Username == "" {
-		row.Username = "jentera"
+	details := map[string]any{"host": in.Host}
+	if in.Platform == PlatformWindows {
+		if s.install != nil { // like a server, the PC could not reach this Jentera
+			return nil, errUnsupported
+		}
+		key, err := agentKey(in.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		row.Platform, row.HostKey, details = in.Platform, &key, map[string]any{"platform": in.Platform, "fingerprint": fingerprint(key)}
+		row.Host, row.Port, row.Username = "", 0, ""
+	} else {
+		if row.Port == 0 {
+			row.Port = 22
+		}
+		if row.Username == "" {
+			row.Username = "jentera"
+		}
+		details["port"], details["username"] = row.Port, row.Username
 	}
 	if row.Environment == "" {
 		row.Environment = "development"
 	}
-	for label, column := range map[string]*[]byte{loginLabel: &row.LoginKey, permitLabel: &row.PermitKey} {
-		_, private, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			return nil, nil, err
-		}
-		*column = s.vault.Seal(label+row.ID.String(), private.Seed())
+	if err := s.newKeys(row); err != nil {
+		return nil, err
 	}
 	if err := s.repo.Create(ctx, row); err != nil {
-		return nil, nil, nameTaken(err)
+		return nil, nameTaken(err)
 	}
-	s.audit.Record(ctx, audit.Entry{Action: "server.create", Server: ref(row), Details: map[string]any{"host": row.Host, "port": row.Port, "username": row.Username}})
-	command, err := s.enroll(ctx, row)
+	s.audit.Record(ctx, audit.Entry{Action: "server.create", Server: ref(row), Details: details})
+	created := &Created{}
+	var err error
+	if row.Platform == PlatformWindows {
+		created.Agent, err = s.agentAccess(row)
+		s.publish(ctx, row.ID)
+	} else {
+		created.Enrollment, err = s.enroll(ctx, row)
+	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	view, err := s.Get(ctx, row.ID)
-	return view, command, err
+	created.Server, err = s.Get(ctx, row.ID)
+	return created, err
 }
 
 func nameTaken(err error) error {
@@ -234,6 +268,9 @@ func (s *Service) Enroll(ctx context.Context, id uuid.UUID) (*EnrollmentCommand,
 	row, err := s.repo.Find(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if row.Platform != PlatformLinux {
+		return nil, errUnsupported
 	}
 	return s.enroll(ctx, row)
 }
@@ -315,6 +352,9 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, change Change) (*Ser
 	if err != nil {
 		return nil, err
 	}
+	if row.Platform == PlatformWindows && (change.Host != nil || change.Port != nil) {
+		return nil, errUnsupported
+	}
 	var fields []string
 	set(&fields, "name", &row.Name, change.Name)
 	set(&fields, "environment", &row.Environment, change.Environment)
@@ -361,7 +401,7 @@ func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
 	if !deleted {
 		return core.Conflict("server_has_sessions", "Masih ada sesi yang berjalan di server ini")
 	}
-	s.stop(id)
+	s.stop(id, ErrAgentGone)
 	if s.deleted != nil {
 		s.deleted(id)
 	}
@@ -377,6 +417,9 @@ func (s *Service) Scan(ctx context.Context, id uuid.UUID) (key HostKey, trusted 
 	row, err := s.repo.Find(ctx, id)
 	if err != nil {
 		return key, false, err
+	}
+	if row.Platform != PlatformLinux {
+		return key, false, errUnsupported
 	}
 	var seen ssh.PublicKey
 	_, err = dial(ctx, row.Host, row.Port, row.Username, nil, nil, func(k ssh.PublicKey) error {
@@ -397,6 +440,9 @@ func (s *Service) Connect(ctx context.Context, id uuid.UUID, fingerprint string)
 	row, err := s.repo.Find(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if row.Platform != PlatformLinux {
+		return nil, errUnsupported
 	}
 	if !row.Enabled {
 		return nil, core.Conflict("server_disabled", "Server ini dinonaktifkan")

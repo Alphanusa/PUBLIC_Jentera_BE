@@ -45,7 +45,7 @@ func (s *Service) OnSudo(h SudoHandler) { s.sudo = h }
 // link keeps one server connected. Its fields are guarded by Service.mu.
 type link struct {
 	ctx     context.Context // ends when the server is disabled, deleted, or changed
-	cancel  context.CancelFunc
+	cancel  context.CancelCauseFunc
 	settled chan struct{} // closed after the first attempt
 	status  string
 	reason  string
@@ -92,11 +92,12 @@ func (s *Service) connected(id uuid.UUID) *link {
 	return nil
 }
 
-func (s *Service) stop(id uuid.UUID) {
+// stop ends the link of a server. An agent is told why.
+func (s *Service) stop(id uuid.UUID, why error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if l := s.links[id]; l != nil {
-		l.cancel()
+		l.cancel(why)
 		delete(s.links, id)
 	}
 }
@@ -104,13 +105,17 @@ func (s *Service) stop(id uuid.UUID) {
 // restart drops the server's connection and, if the server should have one, starts
 // over. It returns nil when it should not.
 func (s *Service) restart(row *Record) *link {
-	s.stop(row.ID)
+	why := error(nil)
+	if !row.Enabled {
+		why = ErrAgentDisabled
+	}
+	s.stop(row.ID, why)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ctx == nil || !row.Enabled || row.HostKey == nil {
+	if s.ctx == nil || !row.Enabled || row.HostKey == nil || row.Platform == PlatformWindows { // a PC connects by itself
 		return nil
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
+	ctx, cancel := context.WithCancelCause(s.ctx)
 	l := &link{ctx: ctx, cancel: cancel, settled: make(chan struct{}), status: StatusDisconnected}
 	s.links[row.ID] = l
 	core.Background.Go("Server connection failed", func() { s.run(ctx, l, row.ID) })
@@ -258,6 +263,14 @@ func (s *Service) inspect(ctx context.Context, l *link, row *Record) error {
 	if client == nil {
 		return errNotConnected
 	}
+	if row.Platform == PlatformWindows {
+		clock, err := inspectPC(ctx, client, row)
+		if err != nil {
+			return err
+		}
+		s.set(l, row.ID, func() { l.clock = clock })
+		return s.repo.Update(ctx, row, "readiness", "agent_version", "host", "username")
+	}
 	permit, err := s.permitKey(row)
 	if err != nil {
 		return err
@@ -322,8 +335,9 @@ func (s *Service) serveSudo(server core.Ref, username string, l *link, listener 
 }
 
 // Dial opens another SSH connection to a connected server, for a terminal: sshd allows
-// only a few channels per connection, and every session needs a login of its own.
-func (s *Service) Dial(ctx context.Context, id uuid.UUID) (*ssh.Client, error) {
+// only a few channels per connection, and every session needs a login of its own. A PC
+// has one connection, which it opened, and shares it.
+func (s *Service) Dial(ctx context.Context, id uuid.UUID) (*Conn, error) {
 	row, err := s.repo.Find(ctx, id)
 	if err != nil {
 		return nil, err
@@ -331,6 +345,14 @@ func (s *Service) Dial(ctx context.Context, id uuid.UUID) (*ssh.Client, error) {
 	l := s.connected(id)
 	if l == nil {
 		return nil, errNotConnected
+	}
+	if row.Platform == PlatformWindows {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if l.client == nil {
+			return nil, errNotConnected
+		}
+		return &Conn{l.client, PlatformWindows, true}, nil
 	}
 	client, err := s.dialRow(ctx, row)
 	if err != nil {
@@ -342,5 +364,5 @@ func (s *Service) Dial(ctx context.Context, id uuid.UUID) (*ssh.Client, error) {
 		_ = client.Wait()
 		stop()
 	}()
-	return client, nil
+	return &Conn{client, PlatformLinux, false}, nil
 }

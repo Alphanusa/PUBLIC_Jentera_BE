@@ -17,6 +17,7 @@ type Record struct {
 	ID               uuid.UUID
 	ServerID         uuid.UUID
 	ServerName       string `gorm:"->"` // from server.servers
+	ServerPlatform   string `gorm:"->"`
 	Name             string
 	Purpose          string
 	WorkingDirectory string
@@ -30,6 +31,7 @@ type Record struct {
 	ControlID        *uuid.UUID
 	ControlName      *string
 	ControlSince     *time.Time
+	ControlLocal     bool // a person at the PC holds control
 	CreatedByID      uuid.UUID
 	CreatedByName    string
 	CreatedAt        time.Time
