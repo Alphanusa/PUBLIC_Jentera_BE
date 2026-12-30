@@ -7,6 +7,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 out="${1:-agent}"
 module=github.com/alphanusa/public_jentera_agent
 version="$(go list -m -f '{{.Version}}' "$module")"
+# Without the download, Dir is empty on a computer that never fetched the module.
+go mod download "$module"
 source="$(go list -m -f '{{.Dir}}' "$module")"
 mkdir -p "$out"
 for arch in amd64 arm64; do
