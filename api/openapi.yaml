@@ -939,6 +939,7 @@ paths:
 
         Tanpa header, file yang sudah ada tidak ditimpa: `409 file_exists`. Dengan `If-Match` berisi `ETag` dari
         saat membaca, file hanya diganti kalau belum berubah: `409 file_changed`. `If-Match: *` menimpa apa pun isinya.
+        Jawabannya membawa `ETag` file yang baru.
       parameters:
         - { name: path, in: query, required: true, schema: { type: string }, description: "Path lengkap" }
         - { name: purpose, in: query, required: false, schema: { type: string }, description: "Untuk apa file ini, opsional" }
@@ -1107,6 +1108,7 @@ paths:
         Butuh `session:control`.
         Lalu kirim potongannya berurutan ke `/v1/uploads/{id}`, dan akhiri dengan `/complete`. Ukuran paling besar
         10 GiB (`413 file_too_large`). Unggahan yang diam satu jam dibuang beserta file sementaranya.
+        `409 file_exists` langsung kalau tujuannya sudah ada dan `overwrite` false.
       requestBody:
         required: true
         content:
@@ -1838,10 +1840,11 @@ components:
         request_id: { type: string }
     Info:
       type: object
-      required: [name, api_version]
+      required: [name, api_version, apps_url]
       properties:
         name: { type: string, description: "`JENTERA_NAME`" }
         api_version: { type: string, examples: ["0.2.0"], description: Sama dengan `info.version` di dokumen ini }
+        apps_url: { type: string, description: "Halaman unduhan aplikasi Windows dan Android (`APPS_URL`). Kosong kalau pengelola belum mengisinya" }
     AppToken:
       type: object
       required: [token, expires_at]

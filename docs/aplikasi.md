@@ -38,9 +38,9 @@ Jentera memakai Web Push standar (RFC 8030, 8291, dan 8292), untuk browser maupu
 Isi notifikasi, setelah didekripsi:
 
 ```json
-{ "type": "approval", "id": "0190...", "title": "Izin sudo menunggu", "body": "web-1", "path": "/persetujuan/0190...", "expires_at": "2026-12-31T00:10:00Z" }
+{ "type": "approval", "id": "0190...", "title": "Izin sudo menunggu", "body": "web-1", "path": "/izin?id=0190...", "expires_at": "2026-12-31T00:10:00Z" }
 ```
 
 - `type` sama dengan `PushKind`. Percobaan memakai `test`.
-- `id` adalah ID permintaan izin, sesi, atau task. `path` adalah halaman di web. Keduanya, dan `expires_at`, bisa kosong atau tidak ada.
+- `id` adalah ID permintaan izin, sesi, atau task. `path` adalah halaman di web: `/izin?id=ID`, `/sesi/ID`, `/tugas/ID`, atau `/akun-ai`. Keduanya, dan `expires_at`, bisa kosong atau tidak ada.
 - Command tidak pernah ikut, karena notifikasi bisa terlihat di layar terkunci. Notifikasi bukan tempat menyetujui.

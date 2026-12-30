@@ -66,26 +66,31 @@ Butuh `pty-req`. Membuka terminal baru yang dipegang Agent, lalu langsung menyam
 { "id": "UUID sesi", "cwd": "/C:/proyek", "command": ["codex"], "env": { "JENTERA_SESSION": "UUID sesi" } }
 ```
 
-`cwd` kosong berarti home. `command` kosong berarti shell bawaan. Exit code 66 kalau `cwd` tidak ada.
+`cwd` kosong berarti home. `command` kosong berarti shell bawaan. Exit code 66 kalau `cwd` tidak ada. Field opsional `name`, `purpose`, dan `holder` hanya untuk ditampilkan di PC.
 
 ### `jentera-terminal-attach JSON`
 
 Butuh `pty-req`. `{ "id": "...", "after": 18231 }`. Mengirim output mulai dari offset `after`, atau dari awal buffer kalau bagian itu sudah terbuang, lalu output live. Input dan `window-change` diteruskan ke terminal. Agent menyimpan sedikitnya 1 MiB output terakhir setiap terminal, dan offset dihitung dari byte pertama sejak terminal dibuka.
 
-- Selesai dengan kode 0 kalau terminalnya berakhir, dan 69 kalau tidak ada.
+- Selesai dengan kode 0 kalau terminalnya berakhir, 70 kalau dihentikan orang di PC, dan 69 kalau tidak ada.
+- Terminal yang berakhir saat koneksi putus masih bisa di-`attach` selama satu jam: sisa outputnya dikirim, lalu selesai seperti biasa.
 - Menutup channel atau putusnya koneksi hanya melepas. Terminal tetap berjalan.
 
 ### `jentera-terminal-list`
 
 ```json
-[ { "id": "...", "title": "PowerShell", "cwd": "/C:/proyek", "cols": 120, "rows": 30, "start": 0, "end": 18231, "origin": "jentera" } ]
+[ { "id": "...", "title": "PowerShell", "cwd": "/C:/proyek", "cols": 120, "rows": 30, "start": 0, "end": 18231, "origin": "jentera", "local": false } ]
 ```
 
-Terminal yang masih hidup. `start` dan `end` adalah offset buffer. `origin` bernilai `jentera`, atau `pc` untuk terminal yang dibuka di PC lewat Agent.
+Terminal yang masih hidup. `start` dan `end` adalah offset buffer. `origin` bernilai `jentera`, atau `pc` untuk terminal yang dibuka di PC lewat Agent. `local` true selama orang di PC memegang kendali.
 
 ### `jentera-terminal-kill JSON`
 
 `{ "id": "..." }`. Mengakhiri terminal beserta semua proses di dalamnya, lalu keluar dengan 0 setelah terbukti berhenti. Kode 69 kalau tidak ada.
+
+### `jentera-terminal-control JSON`
+
+`{ "id": "...", "holder": "Bujank" }`. Dikirim saat pemegang kendali di Jentera berubah karena tindakan orang, dan mengembalikan kendali dari orang di PC. `holder` kosong berarti tidak ada. Tidak pernah dikirim karena AI. Kode 69 kalau terminalnya tidak ada.
 
 ### `jentera-run JSON`
 
@@ -97,7 +102,19 @@ Command non-interaktif, misalnya dari MCP. stdout, stderr, stdin, dan exit code 
 
 `script` menggantikan `argv` untuk menjalankan teks PowerShell.
 
+## Kendali dari PC
+
+Orang di depan PC bisa mengambil kendali terminal yang dibuka Jentera. Setiap kali ia mengambil, melepas, atau mengubah ukurannya, Agent membuka channel `jentera-control@jentera` dengan data tambahan:
+
+```json
+{ "id": "...", "local": true, "cols": 120, "rows": 30 }
+```
+
+Jentera menerima lalu langsung menutup channel itu, dan melepas pemegang kendali di Jentera. Selama `local` true, Agent membuang input dan `window-change` dari Jentera.
+
 ## Terminal yang dibuka di PC
+
+Belum dibuat di Agent. Bagian ini berlaku setelah ada.
 
 Terminal yang dibuka user lewat Agent di PC-nya juga tampil di Jentera. Agent membuka channel `jentera-terminal@jentera` dengan data tambahan JSON yang bentuknya sama dengan satu isi `jentera-terminal-list`. Jentera menerima lalu langsung menutup channel itu, membuat sesi dengan `origin: pc`, dan menyambung dengan `attach`. Setelah tersambung ulang, Jentera memakai `jentera-terminal-list`, jadi Agent tidak perlu mengumumkan lagi.
 
