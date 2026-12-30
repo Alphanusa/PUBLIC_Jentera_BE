@@ -40,6 +40,12 @@ tags:
     description: Terminal yang berjalan di server
   - name: approvals
     description: Izin sudo
+  - name: connections
+    description: Aplikasi AI yang tersambung lewat MCP, chat, dan project
+  - name: tasks
+    description: Tugas yang dibagi AI ke Codex dan Claude Code
+  - name: ai
+    description: Akun AI, login, dan pemakaian
   - name: settings
     description: Pengaturan bersama
   - name: audit
@@ -365,6 +371,10 @@ paths:
           in: query
           description: true hanya sesi yang belum berakhir, false hanya yang sudah
           schema: { type: boolean }
+        - { name: project_id, in: query, schema: { type: string, format: uuid } }
+        - { name: chat_id, in: query, schema: { type: string, format: uuid } }
+        - { name: connection_id, in: query, schema: { type: string, format: uuid } }
+        - { name: origin, in: query, schema: { type: string, enum: [manual, ai, pc] } }
       responses:
         "200":
           description: Daftar sesi
@@ -432,6 +442,7 @@ paths:
       description: |
         Butuh `session:control`. `take` langsung memindahkan kendali, juga dari user lain. `release`
         hanya untuk pemegang kendali (`409 not_in_control`). Kendali tidak lepas saat tab ditutup.
+        Di sesi AI, `take` memblokir input AI, dan `release` mengembalikan kendali ke chat yang tadi memegangnya.
       requestBody:
         required: true
         content:
@@ -653,9 +664,921 @@ paths:
       responses:
         "101": { description: Beralih ke WebSocket }
         "426": { $ref: "#/components/responses/Error" }
+  /oauth/authorize:
+    get:
+      tags: [connections]
+      operationId: oauthAuthorize
+      summary: Awal persetujuan koneksi MCP
+      description: |
+        Dibuka aplikasi AI di browser user, bukan oleh frontend. Jentera memeriksa aplikasi, `redirect_uri`,
+        `resource`, dan PKCE, lalu membawa browser ke halaman web `/koneksi/izinkan?request=ID`.
+        Kalau aplikasi atau `redirect_uri` tidak bisa dipercaya, browser dibawa ke
+        `/koneksi/izinkan?error=KODE` dan tidak pernah dikirim balik ke aplikasi. Kodenya: `unknown_app`,
+        `bad_redirect`, `app_unreachable`, dan `bad_request`. Kesalahan lain dikirim ke `redirect_uri` sesuai OAuth.
+
+        **Alur di halaman web.**
+
+        1. Panggil `GET /v1/connection-requests/{id}`. Kalau dijawab 401, bawa user ke
+           `/masuk?return_to=/koneksi/izinkan?request=ID` (di-encode), lalu ulangi.
+        2. Tampilkan `app.name`, `app.host`, `callback_host`, dan peringatan kalau `callback_local` true,
+           karena aplikasi apa pun di komputer itu bisa mengaku sebagai aplikasi ini.
+        3. User memilih akses, lalu kirim ke `/approve` atau `/deny`.
+        4. Buka `data.redirect_url` dengan `location.assign`. Untuk Claude Code dan Codex alamatnya `http://localhost:PORT/...`.
+      security: []
+      parameters:
+        - { name: response_type, in: query, required: true, schema: { type: string, enum: [code] } }
+        - { name: client_id, in: query, required: true, schema: { type: string } }
+        - { name: redirect_uri, in: query, required: true, schema: { type: string } }
+        - { name: code_challenge, in: query, required: true, schema: { type: string } }
+        - { name: code_challenge_method, in: query, required: true, schema: { type: string, enum: [S256] } }
+        - { name: resource, in: query, required: true, schema: { type: string }, description: "`PUBLIC_URL/mcp`" }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: scope, in: query, schema: { type: string } }
+      responses:
+        "302": { description: "Ke halaman persetujuan, atau ke `redirect_uri` dengan `error`" }
+        "429": { $ref: "#/components/responses/Error" }
+  /oauth/token:
+    post:
+      tags: [connections]
+      operationId: oauthToken
+      summary: Tukar kode atau refresh token
+      description: Untuk aplikasi AI. Jawabannya mengikuti RFC 6749, bukan bentuk jawaban API Jentera. Tidak butuh `Origin`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded: { schema: { type: object, additionalProperties: { type: string } } }
+      responses:
+        "200": { description: Token, content: { application/json: { schema: { type: object } } } }
+        "400": { description: "`{error, error_description}`", content: { application/json: { schema: { type: object } } } }
+  /oauth/register:
+    post:
+      tags: [connections]
+      operationId: oauthRegister
+      summary: Daftarkan aplikasi AI (RFC 7591)
+      description: Untuk aplikasi AI yang tidak memakai Client ID Metadata Document. Tidak memberi akses apa pun.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object } }
+      responses:
+        "201": { description: Aplikasi terdaftar, content: { application/json: { schema: { type: object } } } }
+        "400": { description: "`{error, error_description}`", content: { application/json: { schema: { type: object } } } }
+        "429": { $ref: "#/components/responses/Error" }
+  /oauth/revoke:
+    post:
+      tags: [connections]
+      operationId: oauthRevoke
+      summary: Cabut token (RFC 7009)
+      description: Untuk aplikasi AI. Koneksinya ikut terputus.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded: { schema: { type: object, additionalProperties: { type: string } } }
+      responses:
+        "200": { description: Selalu berhasil }
+  /.well-known/oauth-authorization-server:
+    get:
+      tags: [connections]
+      operationId: oauthMetadata
+      summary: Metadata server OAuth (RFC 8414)
+      security: []
+      responses:
+        "200": { description: Metadata, content: { application/json: { schema: { type: object } } } }
+  /.well-known/oauth-protected-resource:
+    get:
+      tags: [connections]
+      operationId: resourceMetadata
+      summary: Metadata alamat MCP (RFC 9728)
+      security: []
+      responses:
+        "200": { description: Metadata, content: { application/json: { schema: { type: object } } } }
+  /.well-known/oauth-protected-resource/mcp:
+    get:
+      tags: [connections]
+      operationId: resourceMetadataMCP
+      summary: Sama dengan /.well-known/oauth-protected-resource
+      security: []
+      responses:
+        "200": { description: Metadata, content: { application/json: { schema: { type: object } } } }
+  /mcp:
+    post:
+      tags: [connections]
+      operationId: mcp
+      summary: Server MCP
+      description: |
+        Streamable HTTP untuk ChatGPT, Claude, Claude Code, dan Codex. Butuh access token dari `/oauth/token`,
+        bukan cookie. Daftar tool ada di `docs/mcp.md`.
+
+        Yang ditampilkan di halaman Koneksi MCP cukup alamat ini, `PUBLIC_URL/mcp`, dan dua perintah siap salin:
+        `claude mcp add --transport http jentera PUBLIC_URL/mcp` dan `codex mcp add jentera --url PUBLIC_URL/mcp`.
+      security: [{ mcp: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { type: object } }
+      responses:
+        "200": { description: Jawaban JSON-RPC, content: { application/json: { schema: { type: object } } } }
+        "401": { description: "Token tidak ada atau tidak berlaku. `WWW-Authenticate` menunjuk metadata." }
+  /v1/connection-requests/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string }, description: "`request` dari alamat halaman" }
+    get:
+      tags: [connections]
+      operationId: getConnectionRequest
+      summary: Aplikasi yang meminta tersambung
+      description: |
+        Butuh `mcp:manage`. Berlaku 15 menit: `404 not_found` kalau sudah lewat atau sudah dijawab.
+        User pertama yang membukanya menjadi pemiliknya, jadi user lain mendapat 404.
+      responses:
+        "200":
+          description: Permintaan
+          content:
+            application/json:
+              schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/ConnectionRequest" } } }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/connection-requests/{id}/approve:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [connections]
+      operationId: approveConnectionRequest
+      summary: Izinkan aplikasi
+      description: |
+        Butuh `mcp:manage`. Tanpa `connection_id`, koneksi baru dibuat. Dengan `connection_id` dari `existing`,
+        koneksi lama dipakai lagi: aksesnya diganti dengan `access`, token lamanya dicabut, dan chat serta sesinya tetap.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [access]
+              properties:
+                connection_id: { type: [string, "null"], format: uuid }
+                label: { type: string, maxLength: 100, description: "Kosong berarti nama aplikasi" }
+                access: { $ref: "#/components/schemas/ConnectionAccessInput" }
+      responses:
+        "200": { $ref: "#/components/responses/Redirect" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/connection-requests/{id}/deny:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [connections]
+      operationId: denyConnectionRequest
+      summary: Tolak aplikasi
+      description: Butuh login, tanpa permission khusus.
+      responses:
+        "200": { $ref: "#/components/responses/Redirect" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/connections:
+    get:
+      tags: [connections]
+      operationId: listConnections
+      summary: Aplikasi AI yang tersambung
+      description: |
+        Butuh `mcp:manage`. Hanya milik user itu sendiri; `admin` melihat milik semua user. Yang sudah diputus tidak ikut.
+        Urut dari yang terakhir dipakai. Perubahannya dikirim sebagai event `connection.updated` dan `connection.deleted`,
+        yang hanya berisi `id`; ambil ulang daftar ini saat menerimanya.
+      responses:
+        "200":
+          description: Daftar koneksi
+          content:
+            application/json:
+              schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { type: array, items: { $ref: "#/components/schemas/Connection" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/connections/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [connections]
+      operationId: getConnection
+      summary: Detail koneksi
+      description: Butuh `mcp:manage`.
+      responses:
+        "200": { $ref: "#/components/responses/Connection" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [connections]
+      operationId: updateConnection
+      summary: Ubah label, akses, atau profil yang dipakai chat
+      description: Butuh `mcp:manage`. Field yang tidak dikirim tidak berubah. Akses langsung berlaku di permintaan berikutnya. Sesi yang sudah berjalan tidak dihentikan.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label: { type: string, minLength: 1, maxLength: 100 }
+                access: { $ref: "#/components/schemas/ConnectionAccessInput" }
+                chat_account_id:
+                  type: [string, "null"]
+                  format: uuid
+                  description: "Akun AI yang dipakai chat di aplikasi ini. Hanya penanda, supaya akun itu terlihat sedang dipakai."
+      responses:
+        "200": { $ref: "#/components/responses/Connection" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [connections]
+      operationId: deleteConnection
+      summary: Putuskan
+      description: |
+        Butuh `mcp:manage`. Token langsung dicabut, input semua chat di koneksi itu diblokir, dan antrean tugasnya dijeda.
+        Program yang sudah berjalan di server tidak dihentikan; `data.active_sessions` menyebut jumlahnya.
+      responses:
+        "200":
+          description: Sudah diputus
+          content:
+            application/json:
+              schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { type: object, required: [active_sessions], properties: { active_sessions: { type: integer } } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/access-requests:
+    get:
+      tags: [connections]
+      operationId: listAccessRequests
+      summary: Permintaan akses dari AI
+      description: |
+        Butuh `mcp:manage`. Permintaan dari koneksi milik user ini (`admin`: semua) yang masih menunggu.
+        AI memintanya lewat MCP, misalnya untuk server lain, folder lain, sesi milik koneksi lain, atau
+        kendali yang sedang dipegang user. Perubahannya dikirim sebagai event `access_request.updated` berisi `id`.
+      responses:
+        "200":
+          description: Daftar permintaan
+          content:
+            application/json:
+              schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { type: array, items: { $ref: "#/components/schemas/AccessRequest" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/access-requests/{id}/approve:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [connections]
+      operationId: approveAccessRequest
+      summary: Beri akses
+      description: |
+        Butuh `mcp:manage`. Untuk `server` dan `folder`, akses koneksi ditambah. Untuk `session` dan `task_list`,
+        hanya objek itu yang dibuka. Untuk `handover`, kendali sesi pindah dari user ke chat itu.
+        `409 already_decided` kalau sudah dijawab.
+      responses:
+        "200": { $ref: "#/components/responses/AccessRequest" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/access-requests/{id}/deny:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [connections]
+      operationId: denyAccessRequest
+      summary: Tolak permintaan akses
+      description: Butuh `mcp:manage`. `409 already_decided` kalau sudah dijawab.
+      responses:
+        "200": { $ref: "#/components/responses/AccessRequest" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/projects:
+    get:
+      tags: [connections]
+      operationId: listProjects
+      summary: Project dan chat-nya
+      description: |
+        Butuh `session:read`. Project muncul sendiri saat chat mendaftar lewat MCP; tidak ada endpoint untuk membuatnya.
+        Chat tanpa project ada di item dengan `id: null` dan `name` kosong, paling akhir; tampilkan sebagai "Tanpa project".
+        Perubahannya dikirim sebagai event `project.updated` berisi `id`.
+      responses:
+        "200":
+          description: Daftar project
+          content:
+            application/json:
+              schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { type: array, items: { $ref: "#/components/schemas/Project" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/projects/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [connections]
+      operationId: getProject
+      summary: Detail project
+      description: Butuh `session:read`. Sesinya diambil dari `/v1/sessions?project_id=ID`, dan tugasnya dari `/v1/task-lists?project_id=ID`.
+      responses:
+        "200": { $ref: "#/components/responses/Project" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [connections]
+      operationId: renameProject
+      summary: Betulkan nama project
+      description: Butuh `session:control`. Nama dari user tidak ditimpa pendaftaran berikutnya. Nama tidak memengaruhi akses.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [name], properties: { name: { type: string, minLength: 1, maxLength: 100 } } }
+      responses:
+        "200": { $ref: "#/components/responses/Project" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/chats/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      tags: [connections]
+      operationId: updateChat
+      summary: Betulkan label chat atau pindahkan project-nya
+      description: Butuh `session:control`. `project_id` harus dari aplikasi yang sama, atau null untuk "Tanpa project".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label: { type: string, minLength: 1, maxLength: 200 }
+                project_id: { type: [string, "null"], format: uuid }
+      responses:
+        "200":
+          description: Chat
+          content:
+            application/json:
+              schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/Chat" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/ai-actions:
+    get:
+      tags: [connections]
+      operationId: listAIActions
+      summary: Langkah yang dikerjakan AI
+      description: |
+        Butuh `session:read`. Command, prompt, input, dan file yang dikirim lewat MCP, urut dari yang terbaru.
+        `purpose` adalah pernyataan AI, bukan bukti. Kalau kosong, tampilkan "Tanpa deskripsi".
+      parameters:
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Size" }
+        - { name: session_id, in: query, schema: { type: string, format: uuid } }
+        - { name: chat_id, in: query, schema: { type: string, format: uuid } }
+        - { name: server_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar langkah
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data, meta]
+                properties:
+                  message: { type: string }
+                  data: { type: array, items: { $ref: "#/components/schemas/AIAction" } }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/task-lists:
+    get:
+      tags: [tasks]
+      operationId: listTaskLists
+      summary: Daftar tugas dari chat
+      description: |
+        Butuh `session:read`. Urut dari yang terbaru, sudah berisi tugas-tugasnya. Daftar dibuat AI lewat MCP; user hanya
+        mengatur dan memeriksa. Perubahannya dikirim sebagai event `task_list.updated` dengan isi yang sama.
+      parameters:
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Size" }
+        - { name: active, in: query, description: "true hanya yang belum selesai atau dibatalkan", schema: { type: boolean } }
+        - { name: project_id, in: query, schema: { type: string, format: uuid } }
+        - { name: chat_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data, meta]
+                properties:
+                  message: { type: string }
+                  data: { type: array, items: { $ref: "#/components/schemas/TaskList" } }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/task-lists/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [tasks]
+      operationId: getTaskList
+      summary: Satu daftar tugas
+      description: Butuh `session:read`.
+      responses:
+        "200": { $ref: "#/components/responses/TaskList" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [tasks]
+      operationId: updateTaskList
+      summary: Ubah urutan atau jumlah yang boleh paralel
+      description: |
+        Butuh `session:control`. `order` berisi semua ID tugas di daftar itu, dan menentukan mana yang mulai lebih dulu
+        di antara yang sudah boleh mulai. Tugas yang harus ditunggu tetap ditunggu.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                order: { type: array, items: { type: string, format: uuid } }
+                max_parallel: { type: integer, minimum: 1, maximum: 10 }
+      responses:
+        "200": { $ref: "#/components/responses/TaskList" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/task-lists/{id}/pause:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [tasks]
+      operationId: pauseTaskList
+      summary: Jeda
+      description: Butuh `session:control`. Tugas yang sedang berjalan diselesaikan, dan yang antre tidak dimulai. `409 task_list_finished` kalau sudah selesai.
+      responses:
+        "200": { $ref: "#/components/responses/TaskList" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/task-lists/{id}/resume:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [tasks]
+      operationId: resumeTaskList
+      summary: Lanjutkan
+      description: Butuh `session:control`. Dipakai juga setelah stop darurat dilepas, karena antrean tidak jalan lagi sendiri.
+      responses:
+        "200": { $ref: "#/components/responses/TaskList" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/task-lists/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [tasks]
+      operationId: cancelTaskList
+      summary: Batalkan semua yang belum selesai
+      description: Butuh `session:control`. Agent yang sedang berjalan ikut diakhiri. Perubahan file yang sudah dibuat tidak dibatalkan.
+      responses:
+        "200": { $ref: "#/components/responses/TaskList" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/tasks/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [tasks]
+      operationId: getTask
+      summary: Detail tugas
+      description: Butuh `session:read`.
+      responses:
+        "200": { $ref: "#/components/responses/Task" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/tasks/{id}/review:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [tasks]
+      operationId: reviewTask
+      summary: Nyatakan hasil pemeriksaan
+      description: |
+        Butuh `session:control`. Untuk tugas berstatus `review` atau `failed`. `passed: true` membuatnya `done`, lalu tugas yang
+        menunggunya berjalan. `passed: false` membuatnya `failed`. `409 not_reviewable` untuk status lain.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [passed], properties: { passed: { type: boolean }, note: { type: string, maxLength: 5000 } } }
+      responses:
+        "200": { $ref: "#/components/responses/Task" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/tasks/{id}/retry:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [tasks]
+      operationId: retryTask
+      summary: Ulangi
+      description: |
+        Butuh `session:control`. Untuk tugas `failed`, `cancelled`, atau `review`. Akun, model, dan effort boleh diganti;
+        yang tidak dikirim sama seperti sebelumnya. Dari user tidak dibatasi; AI paling banyak dua kali per tugas.
+        Kalau akunnya sama, agent melanjutkan percakapan sebelumnya. `409 not_retryable` untuk status lain,
+        dan kode yang sama seperti `POST /v1/ai/runs` kalau pilihannya tidak boleh dipakai.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { account_id: { type: string, format: uuid }, model: { type: string }, effort: { type: [string, "null"] }, note: { type: string, maxLength: 5000, description: Petunjuk tambahan untuk agent } } }
+      responses:
+        "200": { $ref: "#/components/responses/Task" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/tasks/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [tasks]
+      operationId: cancelTask
+      summary: Batalkan satu tugas
+      description: Butuh `session:control`. Tugas yang menunggunya tetap menunggu. `409 task_finished` kalau sudah selesai.
+      responses:
+        "200": { $ref: "#/components/responses/Task" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/ai/accounts:
+    get:
+      tags: [ai]
+      operationId: listAIAccounts
+      summary: Akun AI beserta status dan pemakaiannya
+      description: |
+        Butuh `session:read`. Jentera tidak menyimpan kredensial akun; login disimpan CLI resmi di setiap server.
+        Perubahannya dikirim sebagai event `ai_account.updated` dengan isi yang sama, dan `ai_account.deleted` berisi `id`.
+      responses:
+        "200":
+          description: Daftar akun
+          content:
+            application/json:
+              schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { type: array, items: { $ref: "#/components/schemas/AIAccount" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [ai]
+      operationId: createAIAccount
+      summary: Tambah akun
+      description: |
+        `subscription` dan `team` butuh `session:control`, dan pembuatnya menjadi pemilik. `api_key` butuh `settings:manage`
+        dan bisa dipakai semua anggota. `409 name_taken` kalau label sudah dipakai untuk provider itu.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, label]
+              properties:
+                provider: { $ref: "#/components/schemas/AIProvider" }
+                label: { type: string, minLength: 1, maxLength: 50 }
+                email: { type: string, maxLength: 254, description: Hanya penanda }
+                kind: { $ref: "#/components/schemas/AIAccountKind" }
+                max_sessions: { type: integer, minimum: 1, maximum: 20, default: 1 }
+                server_ids: { type: array, items: { type: string, format: uuid } }
+      responses:
+        "201": { $ref: "#/components/responses/AIAccount" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/ai/accounts/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [ai]
+      operationId: getAIAccount
+      summary: Detail akun
+      description: Butuh `session:read`.
+      responses:
+        "200": { $ref: "#/components/responses/AIAccount" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [ai]
+      operationId: updateAIAccount
+      summary: Ubah akun
+      description: |
+        Pemilik akun, atau `settings:manage`. Field yang tidak dikirim tidak berubah. Mematikan model atau server hanya mencegah
+        sesi baru; sesi yang berjalan tidak dihentikan dan akunnya tidak diganti.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label: { type: string, minLength: 1, maxLength: 50 }
+                email: { type: string, maxLength: 254 }
+                max_sessions: { type: integer, minimum: 1, maximum: 20 }
+                server_ids: { type: array, description: Server yang boleh memakai akun ini. Mengganti daftar lama., items: { type: string, format: uuid } }
+                models:
+                  type: array
+                  description: Model yang boleh dipakai. Mengganti daftar lama. Boleh berisi ID yang tidak ada di `/models`.
+                  items:
+                    type: object
+                    required: [id]
+                    properties:
+                      id: { type: string, maxLength: 100, pattern: "^[A-Za-z0-9][A-Za-z0-9._:/\\[\\]-]*$" }
+                      efforts: { type: array, description: "Kosong berarti semua effort model itu", items: { type: string } }
+                default_model: { type: [string, "null"], description: "Harus ada di `models`" }
+      responses:
+        "200": { $ref: "#/components/responses/AIAccount" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [ai]
+      operationId: deleteAIAccount
+      summary: Hapus akun dari Jentera
+      description: |
+        Pemilik akun, atau `settings:manage`. Login di server tidak ikut dihapus; keluarkan dulu lewat `/logout`.
+        `409 account_in_use` kalau masih ada sesi atau tugas yang memakainya.
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/ai/accounts/{id}/models:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [ai]
+      operationId: listAIModels
+      summary: Model yang tersedia untuk akun ini
+      description: |
+        Butuh `session:read`. Diambil dari CLI di server yang sudah login, lalu disimpan satu jam. `fetched_at` null berarti
+        belum pernah berhasil diambil, dan untuk Claude Code yang ditampilkan adalah alias resminya.
+      parameters:
+        - { name: refresh, in: query, schema: { type: boolean }, description: Ambil ulang sekarang }
+      responses:
+        "200":
+          description: Daftar model
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data:
+                    type: object
+                    required: [models, fetched_at]
+                    properties:
+                      models: { type: array, items: { $ref: "#/components/schemas/AIModel" } }
+                      fetched_at: { type: [string, "null"], format: date-time }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/ai/accounts/{id}/check:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [ai]
+      operationId: checkAIAccount
+      summary: Cek status login sekarang
+      description: Butuh `session:read`. Semua server akun itu yang sedang tersambung diperiksa. Dipakai tombol Cek status.
+      responses:
+        "200": { $ref: "#/components/responses/AIAccount" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/ai/accounts/{id}/login:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [ai]
+      operationId: startAILogin
+      summary: Mulai login lewat browser
+      description: |
+        Pemilik akun, atau `settings:manage`. Jentera menjalankan CLI resmi di server itu dan menyampaikan link-nya.
+
+        1. Panggil endpoint ini saat user menekan tombol, bukan saat halaman dibuka, karena kodenya cepat kedaluwarsa.
+           Login yang masih berjalan untuk akun dan server yang sama dipakai lagi, kecuali `restart` true ("Minta link baru").
+        2. Panggil `GET /v1/ai/logins/{id}` setiap 2 detik sampai statusnya akhir. Tidak ada event untuk ini, karena isinya
+           hanya untuk user yang memulai.
+        3. `waiting_browser`: tampilkan `url` dengan tombol Buka dan Salin.
+           Codex: tampilkan juga `user_code`, yang diketik user di halaman ChatGPT.
+           Claude Code: setelah login, browser menampilkan kode. Tampilkan kolom untuk menempelkannya, lalu kirim ke `/code`.
+        4. `succeeded`: selesai, dan tugas yang menunggu lanjut sendiri. `failed`, `expired`, `cancelled`: tampilkan `error` dan
+           tombol Minta link baru.
+
+        Halaman web untuk link dari AI: `/akun-ai/login?account=ID&server=ID`.
+        Gagal: `409 server_not_connected`, `409 cli_missing`, `409 account_not_allowed` (server tidak ada di daftar akun).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [server_id], properties: { server_id: { type: string, format: uuid }, restart: { type: boolean, default: false } } }
+      responses:
+        "200": { $ref: "#/components/responses/AILogin" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/ai/logins/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [ai]
+      operationId: getAILogin
+      summary: Keadaan login
+      description: Hanya user yang memulainya.
+      responses:
+        "200": { $ref: "#/components/responses/AILogin" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [ai]
+      operationId: cancelAILogin
+      summary: Batalkan login
+      description: Hanya user yang memulainya.
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/ai/logins/{id}/code:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [ai]
+      operationId: sendAILoginCode
+      summary: Kirim kode dari browser (Claude Code)
+      description: Hanya user yang memulainya. Kode diteruskan ke CLI dan tidak disimpan. `409 login_finished` kalau login sudah berakhir.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [code], properties: { code: { type: string, maxLength: 2000 } } }
+      responses:
+        "200": { $ref: "#/components/responses/AILogin" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/ai/accounts/{id}/logout:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [ai]
+      operationId: logoutAIAccount
+      summary: Keluarkan akun dari satu server
+      description: Pemilik akun, atau `settings:manage`. Menghapus login, token, dan API key akun itu di server tersebut. `409 account_in_use` kalau masih ada sesi yang memakainya di sana.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [server_id], properties: { server_id: { type: string, format: uuid } } }
+      responses:
+        "200": { $ref: "#/components/responses/AIAccount" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
+  /v1/ai/accounts/{id}/key:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      tags: [ai]
+      operationId: installAIKey
+      summary: Pasang atau ganti API key
+      description: |
+        Butuh `settings:manage`, dan untuk akun milik orang lain ditolak. Key diteruskan ke setiap server lewat SSH, tidak disimpan
+        dan tidak dicatat, kecuali empat karakter terakhirnya. Selalu dijawab 200; lihat hasil per server.
+        `api_key` berlaku untuk semua jenis akun, tetapi satu akun hanya punya satu cara login per server.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key, server_ids]
+              properties:
+                key: { type: string, minLength: 20, maxLength: 500 }
+                server_ids: { type: array, minItems: 1, items: { type: string, format: uuid } }
+      responses:
+        "200": { $ref: "#/components/responses/AIKeyResult" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [ai]
+      operationId: removeAIKey
+      summary: Hapus API key dari server
+      description: Butuh `settings:manage`. Server yang terputus dijawab `ok` false dan key-nya belum terhapus. Kalau key bocor, cabut juga di konsol penyedia.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [server_ids], properties: { server_ids: { type: array, minItems: 1, items: { type: string, format: uuid } } } }
+      responses:
+        "200": { $ref: "#/components/responses/AIKeyResult" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/ai:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [ai]
+      operationId: getServerAI
+      summary: Akun AI di satu server
+      description: Butuh `server:read`.
+      responses:
+        "200": { $ref: "#/components/responses/ServerAI" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [ai]
+      operationId: updateServerAI
+      summary: Pilih akun yang boleh dipakai di server ini, dan akun bawaannya
+      description: |
+        Butuh `settings:manage`, atau pemilik dari setiap akun yang diubah. Mematikan akun hanya mencegah sesi baru.
+        Akun bawaan hanya dipakai saat user memulai sesi sendiri, bukan oleh AI.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account_ids]
+              properties:
+                account_ids: { type: array, items: { type: string, format: uuid } }
+                default_codex_id: { type: [string, "null"], format: uuid }
+                default_claude_id: { type: [string, "null"], format: uuid }
+      responses:
+        "200": { $ref: "#/components/responses/ServerAI" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/servers/{id}/ai/install:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [ai]
+      operationId: installAICLI
+      summary: Pasang Codex atau Claude Code
+      description: |
+        Butuh `session:control` dan `server:write`. Tampilkan `install_command` dari `GET /v1/servers/{id}/ai` dulu dan minta persetujuan user.
+        Membuka sesi terminal yang menjalankan installer resmi sebagai user OS Jentera, tanpa sudo. Status CLI dicek lagi setelah sesinya berakhir.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [provider], properties: { provider: { $ref: "#/components/schemas/AIProvider" } } }
+      responses:
+        "201": { $ref: "#/components/responses/Session" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/ai/runs:
+    get:
+      tags: [ai]
+      operationId: listAIRuns
+      summary: Sesi Codex dan Claude Code beserta pemakaiannya
+      description: Butuh `session:read`. Urut dari yang terbaru.
+      parameters:
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Size" }
+        - { name: account_id, in: query, schema: { type: string, format: uuid } }
+        - { name: server_id, in: query, schema: { type: string, format: uuid } }
+        - { name: active, in: query, schema: { type: boolean } }
+      responses:
+        "200":
+          description: Daftar
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data, meta]
+                properties:
+                  message: { type: string }
+                  data: { type: array, items: { $ref: "#/components/schemas/AIRun" } }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [ai]
+      operationId: startAIRun
+      summary: Mulai Codex atau Claude Code sendiri
+      description: |
+        Butuh `session:control`. Membuka sesi terminal yang langsung menjalankan CLI, dan pembuatnya memegang kendali.
+        Sesinya manual: tidak terlihat lewat MCP dan tidak ikut stop darurat.
+
+        Gagal, semuanya 409 kecuali disebut lain: `account_not_allowed` (akun tidak diizinkan di server ini atau milik orang lain),
+        `account_full` (batas sesi tercapai), `account_logged_out`, `model_not_allowed` (daftar yang boleh ada di `data.models`),
+        `cli_missing`, `server_not_connected`, `400 working_directory_missing`, `502 terminal_failed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [server_id, account_id, working_directory]
+              properties:
+                server_id: { type: string, format: uuid }
+                account_id: { type: string, format: uuid }
+                model: { type: [string, "null"], description: "Kosong berarti `default_model` akun itu" }
+                effort: { type: [string, "null"] }
+                name: { type: string, maxLength: 100, description: "Kosong berarti nama CLI dan akunnya" }
+                working_directory: { type: string, maxLength: 4096 }
+                prompt: { type: string, maxLength: 100000 }
+                cols: { type: integer, minimum: 2, maximum: 500, default: 80 }
+                rows: { type: integer, minimum: 1, maximum: 200, default: 24 }
+      responses:
+        "201": { $ref: "#/components/responses/Session" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     session: { type: apiKey, in: cookie, name: jentera_session }
+    mcp: { type: http, scheme: bearer, description: Access token dari `/oauth/token`, hanya untuk `/mcp` }
   parameters:
     Id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
     Page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
@@ -728,6 +1651,69 @@ components:
             properties:
               message: { type: string }
               data: { $ref: "#/components/schemas/Settings" }
+    Redirect:
+      description: Buka alamat ini di browser
+      content:
+        application/json:
+          schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { type: object, required: [redirect_url], properties: { redirect_url: { type: string } } } } }
+    Connection:
+      description: Koneksi
+      content:
+        application/json:
+          schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/Connection" } } }
+    AccessRequest:
+      description: Permintaan akses
+      content:
+        application/json:
+          schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/AccessRequest" } } }
+    Project:
+      description: Project
+      content:
+        application/json:
+          schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/Project" } } }
+    TaskList:
+      description: Daftar tugas
+      content:
+        application/json:
+          schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/TaskList" } } }
+    Task:
+      description: Tugas
+      content:
+        application/json:
+          schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/Task" } } }
+    AIAccount:
+      description: Akun AI
+      content:
+        application/json:
+          schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/AIAccount" } } }
+    AILogin:
+      description: Login yang sedang berjalan
+      content:
+        application/json:
+          schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/AILogin" } } }
+    ServerAI:
+      description: Akun AI di satu server
+      content:
+        application/json:
+          schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/ServerAI" } } }
+    AIKeyResult:
+      description: Hasil per server
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [message, data]
+            properties:
+              message: { type: string }
+              data:
+                type: array
+                items:
+                  type: object
+                  required: [server, ok, error]
+                  properties:
+                    server: { $ref: "#/components/schemas/Ref" }
+                    ok: { type: boolean }
+                    error: { type: [string, "null"], description: Kalimat untuk ditampilkan }
   schemas:
     Error:
       type: object
@@ -904,14 +1890,26 @@ components:
         rows: { type: integer, minimum: 1, maximum: 200, default: 24 }
     Session:
       type: object
-      required: [id, server, name, purpose, working_directory, origin, status, ended_reason, persistent, cols, rows, control, created_by, created_at, last_activity_at, ended_at]
+      required: [id, server, name, purpose, working_directory, origin, status, ended_reason, persistent, cols, rows, control, connection, chat, project, agent, created_by, created_at, last_activity_at, ended_at]
       properties:
         id: { type: string, format: uuid }
         server: { $ref: "#/components/schemas/Ref" }
         name: { type: string }
         purpose: { type: string, description: Kosong berarti tanpa deskripsi }
         working_directory: { type: string }
-        origin: { type: string, enum: [manual], description: Bertambah saat MCP tersedia }
+        origin: { type: string, enum: [manual, ai, pc], description: "`manual` dibuka user di Jentera, `ai` dibuka koneksi AI, `pc` dibuka di PC Windows-nya sendiri" }
+        connection:
+          description: "Koneksi AI yang membuka sesi ini. null kecuali `origin` bernilai `ai`."
+          oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        chat:
+          description: Chat yang memegang sesi ini sekarang. null untuk sesi manual.
+          oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        project:
+          description: Project dari `chat`. null berarti "Tanpa project" atau sesi manual.
+          oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        agent:
+          description: Codex atau Claude Code yang berjalan di sesi ini. null untuk terminal biasa.
+          oneOf: [{ $ref: "#/components/schemas/AIRun" }, { type: "null" }]
         status:
           type: string
           description: |
@@ -930,8 +1928,12 @@ components:
         rows: { type: integer }
         control:
           type: object
-          required: [holder, since]
+          required: [holder, kind, since]
           properties:
+            kind:
+              type: [string, "null"]
+              enum: [user, ai, null]
+              description: "`ai` berarti `holder` adalah chat, bukan user"
             holder:
               description: null berarti tidak ada yang memegang
               oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
@@ -1024,6 +2026,35 @@ components:
         - sudo.rule_create
         - sudo.rule_revoke
         - settings.update
+        - connection.create
+        - connection.update
+        - connection.revoke
+        - connection.token_reuse
+        - access.request
+        - access.approve
+        - access.deny
+        - chat.register
+        - session.input
+        - command.run
+        - task_list.create
+        - task_list.update
+        - task_list.pause
+        - task_list.resume
+        - task_list.cancel
+        - task.start
+        - task.end
+        - task.review
+        - task.retry
+        - agent.start
+        - agent.end
+        - agent.prompt
+        - ai_account.create
+        - ai_account.update
+        - ai_account.delete
+        - ai_account.login
+        - ai_account.logout
+        - ai_account.key_install
+        - ai_account.key_remove
     AuditOutcome:
       type: string
       enum: [success, denied, failed]
@@ -1048,3 +2079,396 @@ components:
           additionalProperties: true
         ip: { type: string }
         request_id: { type: string }
+    ConnectionCapability:
+      type: string
+      description: |
+        `terminal` membuka terminal, mengetik, dan menjalankan command. `files` membaca, menulis, dan menghapus file.
+        `agent` menjalankan Codex dan Claude Code, termasuk tugas. `agent` butuh `terminal`.
+      enum: [terminal, files, agent]
+    ConnectionAccessInput:
+      type: object
+      required: [all_servers, server_ids, folders, capabilities]
+      properties:
+        all_servers: { type: boolean, description: "Semua server, termasuk yang ditambahkan nanti" }
+        server_ids: { type: array, description: "Diabaikan kalau `all_servers` true", items: { type: string, format: uuid } }
+        folders:
+          type: array
+          maxItems: 20
+          description: |
+            Folder yang boleh dipakai, berlaku di semua server yang dipilih. Kosong berarti tidak dibatasi.
+            File dibatasi penuh. Command hanya dibatasi tempat mulainya, karena shell bisa membuka apa pun yang boleh dibuka user OS.
+          items: { type: string, maxLength: 4096, examples: ["/srv"] }
+        capabilities: { type: array, items: { $ref: "#/components/schemas/ConnectionCapability" } }
+        all_accounts: { type: boolean, default: true, description: "Semua akun AI yang boleh dipakai user ini" }
+        account_ids: { type: array, description: "Diabaikan kalau `all_accounts` true", items: { type: string, format: uuid } }
+    ConnectionAccess:
+      type: object
+      required: [all_servers, servers, folders, capabilities, all_accounts, accounts]
+      properties:
+        all_servers: { type: boolean }
+        servers: { type: array, items: { $ref: "#/components/schemas/Ref" } }
+        folders: { type: array, items: { type: string } }
+        capabilities: { type: array, items: { $ref: "#/components/schemas/ConnectionCapability" } }
+        all_accounts: { type: boolean }
+        accounts: { type: array, items: { $ref: "#/components/schemas/Ref" } }
+    App:
+      type: object
+      description: Aplikasi AI. Nama berasal dari aplikasi itu sendiri dan bisa ditiru, jadi selalu tampilkan `host` bersamanya.
+      required: [name, host]
+      properties:
+        name: { type: string, examples: [ChatGPT, Claude, Claude Code] }
+        host: { type: string, description: "Host asal aplikasi. Kosong kalau aplikasi hanya mendaftar sendiri tanpa alamat.", examples: [chatgpt.com] }
+    Connection:
+      type: object
+      required: [id, app, label, owner, status, access, chat_account, chats, active_sessions, last_used_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        app: { $ref: "#/components/schemas/App" }
+        label: { type: string }
+        owner: { $ref: "#/components/schemas/Ref" }
+        status:
+          type: string
+          enum: [active, blocked]
+          description: "`blocked` berarti pemiliknya tidak lagi punya `mcp:manage`. Aktif lagi setelah pemiliknya login dengan permission itu."
+        access: { $ref: "#/components/schemas/ConnectionAccess" }
+        chat_account:
+          oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        chats: { type: integer, description: Jumlah chat yang pernah mendaftar }
+        active_sessions: { type: integer }
+        last_used_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    ConnectionRequest:
+      type: object
+      required: [id, app, callback_host, callback_local, existing, expires_at]
+      properties:
+        id: { type: string }
+        app: { $ref: "#/components/schemas/App" }
+        callback_host: { type: string, description: Ke mana browser kembali setelah dijawab }
+        callback_local: { type: boolean, description: "Kembali ke `localhost`, jadi identitas aplikasinya tidak bisa dipastikan" }
+        existing: { type: array, description: Koneksi milik user ini dari aplikasi yang sama. Tawarkan memperbarui atau membuat baru., items: { $ref: "#/components/schemas/Connection" } }
+        expires_at: { type: string, format: date-time }
+    AccessRequest:
+      type: object
+      required: [id, connection, chat, kind, server, folder, session, task_list, reason, status, decided_by, decided_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        connection: { $ref: "#/components/schemas/Ref" }
+        chat: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        kind: { type: string, enum: [server, folder, session, task_list, handover] }
+        server: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        folder: { type: [string, "null"] }
+        session: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        task_list: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        reason: { type: string, description: "Pernyataan AI, bukan bukti" }
+        status: { type: string, enum: [pending, approved, denied] }
+        decided_by: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        decided_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    Chat:
+      type: object
+      required: [id, label, connection, app, project, active_sessions, last_active_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        label: { type: string }
+        connection: { $ref: "#/components/schemas/Ref" }
+        app: { $ref: "#/components/schemas/App" }
+        project: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        active_sessions: { type: integer }
+        last_active_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+    Project:
+      type: object
+      required: [id, name, original_name, app, chats, servers, folders, active_sessions, last_active_at]
+      properties:
+        id: { type: [string, "null"], format: uuid }
+        name: { type: string }
+        original_name: { type: string, description: Nama yang dikirim chat }
+        app:
+          description: null untuk "Tanpa project"
+          oneOf: [{ $ref: "#/components/schemas/App" }, { type: "null" }]
+        chats: { type: array, items: { $ref: "#/components/schemas/Chat" } }
+        servers: { type: array, items: { $ref: "#/components/schemas/Ref" } }
+        folders:
+          type: array
+          description: Folder kerja yang pernah dipakai sesi di project ini, terbaru dulu
+          items:
+            type: object
+            required: [server, path, branch, chat, last_used_at]
+            properties:
+              server: { $ref: "#/components/schemas/Ref" }
+              path: { type: string }
+              branch: { type: [string, "null"], description: "Branch git saat terakhir diketahui. null kalau tidak diketahui." }
+              chat: { $ref: "#/components/schemas/Ref" }
+              last_used_at: { type: string, format: date-time }
+        active_sessions: { type: integer }
+        last_active_at: { type: [string, "null"], format: date-time }
+    AIAction:
+      type: object
+      required: [id, connection, chat, server, session, kind, content, purpose, status, exit_code, created_at, finished_at]
+      properties:
+        id: { type: string, format: uuid }
+        connection: { $ref: "#/components/schemas/Ref" }
+        chat: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        server: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        session: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        kind:
+          type: string
+          enum: [open_session, command, input, prompt, file_read, file_write, file_mkdir, file_move, file_delete, check]
+          description: "`check` adalah command pemeriksaan tugas"
+        content: { type: string, description: "Command, isi yang diketik, atau path. Dipotong di 4000 karakter; isi file tidak disimpan." }
+        purpose: { type: string }
+        status: { type: string, enum: [running, success, failed, timed_out, interrupted, unknown] }
+        exit_code: { type: [integer, "null"] }
+        created_at: { type: string, format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+    TaskStatus:
+      type: string
+      description: |
+        | Status | Tampilan | Arti |
+        |---|---|---|
+        | `queued` | Antre | Belum mulai. Alasannya di `waiting_for` |
+        | `running` | Dikerjakan | Agent sedang bekerja |
+        | `waiting_input` | Menunggu kamu | Agent bertanya atau meminta izin. Buka terminalnya untuk menjawab |
+        | `waiting_login` | Menunggu login | Akun AI ter-logout. Buka login untuk `account` di `server`; tugas lanjut sendiri setelah berhasil |
+        | `checking` | Diperiksa | Agent selesai, dan command pemeriksaan sedang berjalan |
+        | `review` | Menunggu pemeriksaan | Agent selesai, dan tidak ada command pemeriksaan. AI atau user yang menyatakan hasilnya |
+        | `done` | Selesai | Pemeriksaan berhasil |
+        | `failed` | Gagal | Agent gagal, pemeriksaan gagal, atau hasilnya tidak pasti. Penjelasannya di `error` |
+        | `cancelled` | Dibatalkan | Dibatalkan AI atau user |
+      enum: [queued, running, waiting_input, waiting_login, checking, review, done, failed, cancelled]
+    Task:
+      type: object
+      required: [id, list_id, title, instructions, criteria, check_command, server, working_directory, branch, provider, account, account_reason, backup_account, model, model_used, model_reason, effort, depends_on, status, waiting_for, attempt, session, summary, links, error, check, usage, position, started_at, ended_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        list_id: { type: string, format: uuid }
+        title: { type: string }
+        instructions: { type: string, description: "Kosong kalau AI memakai file instruksi, yang path-nya ada di `instructions_file`" }
+        instructions_file: { type: [string, "null"] }
+        criteria: { type: string, description: Kapan tugas dianggap selesai }
+        check_command: { type: [string, "null"], description: Dijalankan Jentera setelah agent selesai }
+        server: { $ref: "#/components/schemas/Ref" }
+        working_directory: { type: string }
+        branch: { type: [string, "null"] }
+        provider: { $ref: "#/components/schemas/AIProvider" }
+        account: { $ref: "#/components/schemas/Ref" }
+        account_reason: { type: string, description: "Kenapa AI memilih akun ini. Kosong kalau tidak disebutkan." }
+        backup_account:
+          description: Dipakai hanya kalau `account` penuh saat tugas akan mulai
+          oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        model: { type: string, description: Yang diminta }
+        model_used: { type: [string, "null"], description: Yang benar-benar dipakai menurut CLI }
+        model_reason: { type: string }
+        effort: { type: [string, "null"] }
+        depends_on: { type: array, items: { type: string, format: uuid }, description: Tugas di daftar yang sama yang harus `done` dulu }
+        status: { $ref: "#/components/schemas/TaskStatus" }
+        waiting_for:
+          type: [string, "null"]
+          description: |
+            Hanya untuk `queued`: `tasks` menunggu tugas lain, `account` akun penuh, `parallel` batas paralel tercapai,
+            `server` server terputus, `paused` daftar dijeda, `stopped` AI sedang dihentikan, `access` akses koneksi berubah.
+          enum: [tasks, account, parallel, server, paused, stopped, access, null]
+        attempt: { type: integer, description: "0 sebelum mulai, 1 untuk percobaan pertama" }
+        session:
+          description: Terminal percobaan terakhir
+          oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        summary: { type: string, description: "Hasil. Pesan terakhir agent, atau ringkasan dari AI yang memeriksanya." }
+        links: { type: array, items: { type: string }, description: Misalnya link pull request }
+        error: { type: [string, "null"], description: Kalimat untuk ditampilkan }
+        check:
+          description: Hasil command pemeriksaan terakhir
+          oneOf:
+            - type: object
+              required: [exit_code, output, at]
+              properties:
+                exit_code: { type: [integer, "null"], description: null kalau tidak pasti }
+                output: { type: string, description: Bagian akhir output }
+                at: { type: string, format: date-time }
+            - type: "null"
+        usage:
+          description: Jumlah dari semua percobaan. null berarti tidak tersedia.
+          oneOf: [{ $ref: "#/components/schemas/AIUsage" }, { type: "null" }]
+        position: { type: integer }
+        started_at: { type: [string, "null"], format: date-time }
+        ended_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    TaskList:
+      type: object
+      required: [id, title, status, max_parallel, connection, chat, project, tasks, usage, created_at, ended_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        status:
+          type: string
+          enum: [active, paused, done, cancelled]
+          description: "`done` berarti semua tugas selesai atau dibatalkan. Tugas gagal membuat daftar tetap `active`."
+        max_parallel: { type: integer }
+        connection: { $ref: "#/components/schemas/Ref" }
+        chat: { $ref: "#/components/schemas/Ref" }
+        project: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        tasks: { type: array, items: { $ref: "#/components/schemas/Task" } }
+        usage: { oneOf: [{ $ref: "#/components/schemas/AIUsage" }, { type: "null" }] }
+        created_at: { type: string, format: date-time }
+        ended_at: { type: [string, "null"], format: date-time }
+    AIProvider:
+      type: string
+      enum: [codex, claude]
+      description: "`codex` Codex CLI, `claude` Claude Code"
+    AIAccountKind:
+      type: string
+      enum: [subscription, team, api_key]
+      default: subscription
+      description: "`subscription` langganan pribadi, `team` akun dari paket tim, `api_key` API key perusahaan"
+    AILoginStatus:
+      type: string
+      enum: [logged_in, logged_out, cli_missing, disconnected, unknown]
+      description: "Menurut CLI di server itu. `disconnected` berarti server terputus, dan status terakhirnya tidak bisa dipastikan. `unknown` belum pernah dicek."
+    AIAccountServer:
+      type: object
+      required: [server, status, method, expires_at, key_last4, installed_by, installed_at, checked_at, token_command]
+      properties:
+        server: { $ref: "#/components/schemas/Ref" }
+        status: { $ref: "#/components/schemas/AILoginStatus" }
+        method:
+          type: [string, "null"]
+          enum: [browser, token, api_key, null]
+          description: "`token` token langganan Claude yang dipasang user lewat SSH"
+        expires_at: { type: [string, "null"], format: date-time, description: "Perkiraan paling lambat. null berarti tidak tersedia. Peringatkan kalau kurang dari 7 hari." }
+        key_last4: { type: [string, "null"] }
+        installed_by: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        installed_at: { type: [string, "null"], format: date-time }
+        checked_at: { type: [string, "null"], format: date-time }
+        token_command:
+          type: [string, "null"]
+          description: "Hanya untuk Claude Code: perintah siap salin untuk memasang token langganan dari SSH milik user. Tokennya diketik di sana dan tidak lewat Jentera."
+    AIModel:
+      type: object
+      required: [id, name, description, efforts]
+      properties:
+        id: { type: string, examples: [sonnet] }
+        name: { type: string }
+        description: { type: string }
+        efforts: { type: array, items: { type: string }, description: "Kosong berarti model ini tidak punya pilihan effort atau tidak diketahui" }
+    AILimit:
+      type: object
+      required: [used_percent, resets_at]
+      properties:
+        used_percent: { type: number }
+        resets_at: { type: [string, "null"], format: date-time }
+    AIUsage:
+      type: object
+      description: Perkiraan dari CLI. null di setiap angka berarti tidak tersedia, bukan nol.
+      required: [input_tokens, output_tokens, cached_tokens, total_tokens, cost_usd, measured_at]
+      properties:
+        input_tokens: { type: [integer, "null"] }
+        output_tokens: { type: [integer, "null"] }
+        cached_tokens: { type: [integer, "null"] }
+        total_tokens: { type: [integer, "null"] }
+        cost_usd: { type: [number, "null"] }
+        measured_at: { type: string, format: date-time }
+    AIAccount:
+      type: object
+      required: [id, provider, label, email, kind, owner, can_manage, can_use, max_sessions, models, default_model, servers, active, queued, chat_connections, limits, today, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        provider: { $ref: "#/components/schemas/AIProvider" }
+        label: { type: string }
+        email: { type: string, description: Bisa kosong }
+        kind: { $ref: "#/components/schemas/AIAccountKind" }
+        owner:
+          description: null untuk `api_key`, yang dipakai bersama
+          oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        can_manage: { type: boolean, description: "User ini boleh mengubah, login, dan menghapusnya. Tidak ada di event." }
+        can_use: { type: boolean, description: "User ini boleh memulai sesi dengannya. Tidak ada di event." }
+        max_sessions: { type: integer }
+        models:
+          type: array
+          description: Model yang boleh dipakai
+          items: { type: object, required: [id, efforts], properties: { id: { type: string }, efforts: { type: array, items: { type: string } } } }
+        default_model: { type: [string, "null"] }
+        servers: { type: array, items: { $ref: "#/components/schemas/AIAccountServer" } }
+        active: { type: array, description: Sesi yang sedang memakai akun ini, items: { $ref: "#/components/schemas/AIRun" } }
+        queued: { type: integer, description: Tugas yang menunggu akun ini }
+        chat_connections: { type: array, description: Koneksi yang chat-nya memakai akun ini menurut user, items: { $ref: "#/components/schemas/Ref" } }
+        limits:
+          description: Sisa limit dari penyedia. null berarti tidak tersedia, misalnya untuk API key.
+          oneOf:
+            - type: object
+              required: [five_hour, seven_day, measured_at]
+              properties:
+                five_hour: { oneOf: [{ $ref: "#/components/schemas/AILimit" }, { type: "null" }] }
+                seven_day: { oneOf: [{ $ref: "#/components/schemas/AILimit" }, { type: "null" }] }
+                measured_at: { type: string, format: date-time }
+            - type: "null"
+        today:
+          description: Pemakaian lewat Jentera dalam 24 jam terakhir. null berarti tidak tersedia.
+          oneOf: [{ $ref: "#/components/schemas/AIUsage" }, { type: "null" }]
+        created_at: { type: string, format: date-time }
+    AIRun:
+      type: object
+      required: [id, session, server, provider, account, model, model_used, effort, state, chat, task, started_by, usage, started_at, ended_at]
+      properties:
+        id: { type: string, format: uuid }
+        session: { $ref: "#/components/schemas/Ref" }
+        server: { $ref: "#/components/schemas/Ref" }
+        provider: { $ref: "#/components/schemas/AIProvider" }
+        account: { $ref: "#/components/schemas/Ref" }
+        model: { type: string, description: Yang diminta }
+        model_used: { type: [string, "null"], description: "Yang benar-benar dipakai menurut CLI. null berarti belum diketahui." }
+        effort: { type: [string, "null"] }
+        state:
+          type: string
+          description: |
+            `starting` baru dimulai, `working` sedang bekerja, `waiting_input` bertanya atau meminta izin, `idle` gilirannya
+            selesai, `logged_out` akun ter-logout, `limited` kena limit, `finished` program berakhir, `failed` program gagal,
+            `unknown` tidak bisa dipastikan.
+          enum: [starting, working, waiting_input, idle, logged_out, limited, finished, failed, unknown]
+        chat: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        task: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        started_by: { $ref: "#/components/schemas/Ref" }
+        usage: { oneOf: [{ $ref: "#/components/schemas/AIUsage" }, { type: "null" }] }
+        started_at: { type: string, format: date-time }
+        ended_at: { type: [string, "null"], format: date-time }
+    AILogin:
+      type: object
+      required: [id, account, server, provider, status, url, user_code, needs_code, error, expires_at]
+      properties:
+        id: { type: string, format: uuid }
+        account: { $ref: "#/components/schemas/Ref" }
+        server: { $ref: "#/components/schemas/Ref" }
+        provider: { $ref: "#/components/schemas/AIProvider" }
+        status: { type: string, enum: [starting, waiting_browser, checking, succeeded, failed, expired, cancelled] }
+        url: { type: [string, "null"], description: Link dari CLI resmi }
+        user_code: { type: [string, "null"], description: "Codex: kode yang diketik di halaman ChatGPT" }
+        needs_code: { type: boolean, description: "Claude Code: tampilkan kolom untuk menempelkan kode dari browser" }
+        error: { type: [string, "null"], description: Kalimat untuk ditampilkan }
+        expires_at: { type: string, format: date-time }
+    ServerAI:
+      type: object
+      required: [clis, accounts, default_codex_id, default_claude_id]
+      properties:
+        clis:
+          type: array
+          items:
+            type: object
+            required: [provider, installed, version, install_command]
+            properties:
+              provider: { $ref: "#/components/schemas/AIProvider" }
+              installed: { type: [boolean, "null"], description: "null kalau server belum pernah tersambung" }
+              version: { type: [string, "null"] }
+              install_command: { type: string, description: "Installer resmi yang akan dijalankan. Tampilkan sebelum memasang." }
+        accounts:
+          type: array
+          description: Semua akun, dengan `enabled` untuk server ini
+          items:
+            type: object
+            required: [id, provider, label, enabled, can_manage, status]
+            properties:
+              id: { type: string, format: uuid }
+              provider: { $ref: "#/components/schemas/AIProvider" }
+              label: { type: string }
+              enabled: { type: boolean }
+              can_manage: { type: boolean }
+              status: { $ref: "#/components/schemas/AILoginStatus" }
+        default_codex_id: { type: [string, "null"], format: uuid }
+        default_claude_id: { type: [string, "null"], format: uuid }

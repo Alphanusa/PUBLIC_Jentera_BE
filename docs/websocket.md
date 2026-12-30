@@ -22,12 +22,23 @@ Pesan text JSON, hanya dari server. User butuh salah satu dari `server:read` ata
 { "type": "server.deleted", "data": { "id": "..." } }
 { "type": "session.updated", "data": { "...": "Session" } }
 { "type": "approval.updated", "data": { "...": "Approval" } }
+{ "type": "task_list.updated", "data": { "...": "TaskList" } }
+{ "type": "ai_account.updated", "data": { "...": "AIAccount" } }
+{ "type": "ai_account.deleted", "data": { "id": "..." } }
+{ "type": "project.updated", "data": { "id": "..." } }
+{ "type": "connection.updated", "data": { "id": "..." } }
+{ "type": "connection.deleted", "data": { "id": "..." } }
+{ "type": "access_request.updated", "data": { "id": "..." } }
 ```
 
 - `data` berisi objek utuh, sama dengan skema di `api/openapi.yaml`. Event yang sama dipakai saat objek baru dibuat.
 - `server.updated` juga dikirim saat link instalasi dipakai, yaitu saat `enrollment.used_at` terisi.
 - Event tidak disimpan. Setiap menerima `ready`, termasuk setelah sambung ulang, ambil ulang daftar lewat HTTP.
-- `server.*` butuh `server:read`. `session.updated` dan `approval.updated` butuh `session:read`.
+- `server.*` butuh `server:read`. `session.updated`, `approval.updated`, `task_list.updated`, `ai_account.*`, dan `project.updated` butuh `session:read`. `connection.*` dan `access_request.updated` butuh `mcp:manage`.
+- `project.updated`, `connection.*`, dan `access_request.updated` hanya berisi `id`, karena isi lengkapnya berbeda untuk setiap user. Ambil ulang datanya lewat HTTP.
+- `ai_account.updated` tidak berisi `can_manage` dan `can_use`; pertahankan nilai yang lama.
+- Setiap perubahan satu tugas mengirim `task_list.updated` untuk seluruh daftarnya.
+- Login akun AI tidak punya event. Panggil `GET /v1/ai/logins/{id}` setiap 2 detik selama layarnya terbuka.
 
 ## `GET /v1/sessions/{id}/terminal`
 
