@@ -1475,10 +1475,11 @@ paths:
     put:
       tags: [ai]
       operationId: updateServerAI
-      summary: Pilih akun yang boleh dipakai di server ini, dan akun bawaannya
+      summary: Pilih akun yang boleh dipakai di server ini, dan urutan prioritasnya
       description: |
         Butuh `settings:manage`, atau pemilik dari setiap akun yang diubah. Mematikan akun hanya mencegah sesi baru.
-        Akun bawaan hanya dipakai saat user memulai sesi sendiri, bukan oleh AI.
+        Urutan `account_ids` adalah prioritas di server ini. Akun pertama dari setiap provider menjadi pilihan awal saat user memulai
+        sesi. Leader mendapat urutan ini lewat MCP sebagai data, dan tetap memilih sendiri. Sesi yang berjalan tidak pernah berpindah akun.
       requestBody:
         required: true
         content:
@@ -1487,9 +1488,7 @@ paths:
               type: object
               required: [account_ids]
               properties:
-                account_ids: { type: array, items: { type: string, format: uuid } }
-                default_codex_id: { type: [string, "null"], format: uuid }
-                default_claude_id: { type: [string, "null"], format: uuid }
+                account_ids: { type: array, description: "Akun yang boleh dipakai, dari prioritas tertinggi", items: { type: string, format: uuid } }
       responses:
         "200": { $ref: "#/components/responses/ServerAI" }
         "400": { $ref: "#/components/responses/Error" }
@@ -1501,7 +1500,7 @@ paths:
     post:
       tags: [ai]
       operationId: installAICLI
-      summary: Pasang Codex atau Claude Code
+      summary: Pasang atau perbarui Codex atau Claude Code
       description: |
         Butuh `session:control` dan `server:write`. Tampilkan `install_command` dari `GET /v1/servers/{id}/ai` dulu dan minta persetujuan user.
         Membuka sesi terminal yang menjalankan installer resmi sebagai user OS Jentera, tanpa sudo. Status CLI dicek lagi setelah sesinya berakhir.
@@ -2316,9 +2315,13 @@ components:
       description: "`codex` Codex CLI, `claude` Claude Code"
     AIAccountKind:
       type: string
-      enum: [subscription, team, api_key]
+      enum: [subscription, team, api_key, builtin]
       default: subscription
-      description: "`subscription` langganan pribadi, `team` akun dari paket tim, `api_key` API key perusahaan"
+      description: |
+        `subscription` langganan pribadi, `team` akun dari paket tim, `api_key` API key perusahaan. `builtin` login Codex atau
+        Claude Code yang sudah ada di mesin itu ("Bawaan"). Jentera membuatnya sendiri saat menemukannya, tidak bisa dibuat lewat API,
+        hanya bisa dipakai di `machine`, dan hanya oleh pemiliknya. Login dan pengaturannya tidak pernah diubah Jentera, jadi login,
+        logout, API key, dan hapus dijawab `409 builtin_account`. Mematikannya lewat `PUT /v1/servers/{id}/ai`.
     AILoginStatus:
       type: string
       enum: [logged_in, logged_out, cli_missing, disconnected, unknown]
@@ -2368,15 +2371,19 @@ components:
         measured_at: { type: string, format: date-time }
     AIAccount:
       type: object
-      required: [id, provider, label, email, kind, owner, can_manage, can_use, max_sessions, models, default_model, servers, active, queued, chat_connections, limits, today, created_at]
+      required: [id, provider, label, email, kind, machine, plan, owner, can_manage, can_use, max_sessions, models, default_model, servers, active, queued, chat_connections, limits, today, created_at]
       properties:
         id: { type: string, format: uuid }
         provider: { $ref: "#/components/schemas/AIProvider" }
         label: { type: string }
         email: { type: string, description: Bisa kosong }
         kind: { $ref: "#/components/schemas/AIAccountKind" }
+        machine:
+          description: Mesin tempat login `builtin` ditemukan. null untuk jenis lain.
+          oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        plan: { type: [string, "null"], description: "Paket menurut CLI, misalnya `max` atau `plus`. null kalau CLI tidak menyebutnya." }
         owner:
-          description: null untuk `api_key`, yang dipakai bersama
+          description: null untuk `api_key`, yang dipakai bersama, dan untuk `builtin` di server yang pendaftarnya tidak diketahui
           oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
         can_manage: { type: boolean, description: "User ini boleh mengubah, login, dan menghapusnya. Tidak ada di event." }
         can_use: { type: boolean, description: "User ini boleh memulai sesi dengannya. Tidak ada di event." }
@@ -2451,24 +2458,29 @@ components:
           type: array
           items:
             type: object
-            required: [provider, installed, version, install_command]
+            required: [provider, installed, version, outdated, min_version, install_command]
             properties:
               provider: { $ref: "#/components/schemas/AIProvider" }
               installed: { type: [boolean, "null"], description: "null kalau server belum pernah tersambung" }
               version: { type: [string, "null"] }
-              install_command: { type: string, description: "Installer resmi yang akan dijalankan. Tampilkan sebelum memasang." }
+              outdated: { type: boolean, description: "Versinya di bawah `min_version`. Tampilkan tombol Perbarui, yang memanggil endpoint yang sama dengan Pasang. Tidak menghalangi pemakaian." }
+              min_version: { type: string, description: Versi terlama yang sudah diuji dengan Jentera }
+              install_command: { type: string, description: "Installer resmi yang akan dijalankan, juga untuk memperbarui. Tampilkan sebelum memasang." }
         accounts:
           type: array
-          description: Semua akun, dengan `enabled` untuk server ini
+          description: |
+            Semua akun yang bisa dipakai di server ini, dengan `enabled`. Yang aktif lebih dulu, sesuai urutan prioritas server ini.
+            Tidak ada urutan prioritas global.
           items:
             type: object
-            required: [id, provider, label, enabled, can_manage, status]
+            required: [id, provider, label, kind, enabled, can_manage, status]
             properties:
               id: { type: string, format: uuid }
               provider: { $ref: "#/components/schemas/AIProvider" }
               label: { type: string }
+              kind: { $ref: "#/components/schemas/AIAccountKind" }
               enabled: { type: boolean }
               can_manage: { type: boolean }
               status: { $ref: "#/components/schemas/AILoginStatus" }
-        default_codex_id: { type: [string, "null"], format: uuid }
-        default_claude_id: { type: [string, "null"], format: uuid }
+        default_codex_id: { type: [string, "null"], format: uuid, description: Akun Codex pertama dalam urutan prioritas }
+        default_claude_id: { type: [string, "null"], format: uuid, description: Akun Claude Code pertama dalam urutan prioritas }
