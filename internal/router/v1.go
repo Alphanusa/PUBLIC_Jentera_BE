@@ -11,6 +11,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
+	"github.com/alphanusa/public_jentera_be/core/files"
 	"github.com/alphanusa/public_jentera_be/core/permission"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
@@ -27,6 +28,7 @@ import (
 	emergencycontroller "github.com/alphanusa/public_jentera_be/internal/modules/emergency/controller"
 	emergencyrepo "github.com/alphanusa/public_jentera_be/internal/modules/emergency/repository"
 	"github.com/alphanusa/public_jentera_be/internal/modules/events"
+	filescontroller "github.com/alphanusa/public_jentera_be/internal/modules/files/controller"
 	servercontroller "github.com/alphanusa/public_jentera_be/internal/modules/server/controller"
 	serverrepo "github.com/alphanusa/public_jentera_be/internal/modules/server/repository"
 	terminalcontroller "github.com/alphanusa/public_jentera_be/internal/modules/terminal/controller"
@@ -74,6 +76,7 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	servercontroller.RegisterInstall(app, servers)
 	servercontroller.Register(router, servers, auth)
 	servercontroller.RegisterAgent(deps.Lifetime, router, servers, deps.Cache)
+	filescontroller.Register(router, files.New(servers, auditLog), auth)
 	terminalcontroller.Register(deps.Lifetime, router, terminals, terminalRepo, auth)
 	approvalcontroller.Register(router, approvals, approvalRepo, auth, logins)
 	emergencycontroller.Register(router, stop, auth)
