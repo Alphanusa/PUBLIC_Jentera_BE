@@ -112,7 +112,7 @@ func (s *Service) restart(row *Record) *link {
 	s.stop(row.ID, why)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ctx == nil || !row.Enabled || row.HostKey == nil || row.Platform == PlatformWindows { // a PC connects by itself
+	if s.ctx == nil || !row.Enabled || row.HostKey == nil || row.Agent { // it connects by itself
 		return nil
 	}
 	ctx, cancel := context.WithCancelCause(s.ctx)
@@ -263,7 +263,7 @@ func (s *Service) inspect(ctx context.Context, l *link, row *Record) error {
 	if client == nil {
 		return errNotConnected
 	}
-	if row.Platform == PlatformWindows {
+	if row.Agent {
 		clock, err := inspectPC(ctx, client, row)
 		if err != nil {
 			return err
@@ -336,7 +336,7 @@ func (s *Service) serveSudo(server core.Ref, username string, l *link, listener 
 
 // Dial opens another SSH connection to a connected server, for a terminal: sshd allows
 // only a few channels per connection, and every session needs a login of its own. A PC
-// has one connection, which it opened, and shares it.
+// with an agent has one connection, which it opened, and shares it.
 func (s *Service) Dial(ctx context.Context, id uuid.UUID) (*Conn, error) {
 	row, err := s.repo.Find(ctx, id)
 	if err != nil {
@@ -346,13 +346,13 @@ func (s *Service) Dial(ctx context.Context, id uuid.UUID) (*Conn, error) {
 	if l == nil {
 		return nil, errNotConnected
 	}
-	if row.Platform == PlatformWindows {
+	if row.Agent {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if l.client == nil {
 			return nil, errNotConnected
 		}
-		return &Conn{l.client, PlatformWindows, true}, nil
+		return &Conn{l.client, row.Platform, true}, nil
 	}
 	client, err := s.dialRow(ctx, row)
 	if err != nil {
@@ -364,5 +364,5 @@ func (s *Service) Dial(ctx context.Context, id uuid.UUID) (*Conn, error) {
 		_ = client.Wait()
 		stop()
 	}()
-	return &Conn{client, PlatformLinux, false}, nil
+	return &Conn{client, row.Platform, false}, nil
 }

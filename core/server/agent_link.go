@@ -59,7 +59,7 @@ func (s *Service) ReplaceAgentKey(ctx context.Context, id uuid.UUID, key string)
 	if err != nil {
 		return nil, err
 	}
-	if row.Platform != PlatformWindows {
+	if !row.Agent {
 		return nil, errUnsupported
 	}
 	line, err := agentKey(key)
@@ -92,7 +92,7 @@ func (s *Service) OnLocalControl(f func(serverID uuid.UUID, c LocalControl)) { s
 // agentAllowed returns why the PC of row may not connect.
 func agentAllowed(row *Record, err error) error {
 	switch {
-	case errors.Is(err, core.ErrNotFound), err == nil && row.Platform != PlatformWindows:
+	case errors.Is(err, core.ErrNotFound), err == nil && !row.Agent:
 		return ErrAgentGone
 	case err == nil && !row.Enabled:
 		return ErrAgentDisabled

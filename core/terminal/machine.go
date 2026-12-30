@@ -6,7 +6,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/server"
 )
 
-// machine is how the terminals of one platform work.
+// machine is how terminals work with sshd or with an agent.
 type machine interface {
 	// survey finds out what must be known before a terminal starts in dir.
 	survey(ctx context.Context, conn *server.Conn, dir string) (place, error)
@@ -20,11 +20,11 @@ type machine interface {
 	kill(ctx context.Context, conn *server.Conn, id string) error
 }
 
-func machineOf(platform string) machine {
-	if platform == server.PlatformWindows {
-		return windows{}
+func machineOf(agent bool) machine {
+	if agent {
+		return agentMachine{}
 	}
-	return linux{}
+	return tmuxMachine{}
 }
 
 // place is what must be known before a terminal starts.
