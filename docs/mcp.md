@@ -76,9 +76,9 @@ Jentera adalah server OAuth-nya sendiri: authorization code dengan PKCE S256, Cl
 
 ## Yang sudah dan belum dicoba
 
-Codex 0.180.0 dan Claude Code 2.1.358 yang asli sudah login ke `/mcp` dan membaca daftar tool-nya, dengan dynamic client registration. Yang belum:
+Codex 0.180.0 dan Claude Code 2.1.358 yang asli sudah login ke `/mcp` dan membaca daftar tool-nya, dengan dynamic client registration. Keduanya juga sudah menjalankan daftar tugas lewat Jentera di server tiruan, dengan API key dan model tiruan: status, pertanyaan "percaya folder ini?", limit, login yang ditolak, dan pemakaian token terbaca. Yang belum:
 
 - Client ID Metadata Document sungguhan, yaitu cara utama Codex dan Claude Code. Server Jentera harus bisa membuka `https://chatgpt.com` dan `https://claude.ai` untuk membaca dokumen itu.
 - Koneksi dari ChatGPT dan Claude di web, karena butuh alamat yang terbuka di internet.
-- Akun langganan sungguhan. Login, limit, dan pekerjaan agent diuji dengan CLI tiruan, dan hook, pesan kesalahan, serta alur loginnya dicocokkan dengan Codex 0.180.0 dan Claude Code 2.1.358 yang asli tanpa akun.
+- Akun langganan sungguhan. Alur login lewat link dan sisa limit langganan hanya diuji dengan CLI tiruan, yang dicocokkan dengan CLI asli tanpa akun.
 - Agent di PC Windows. Di sana Jentera tidak tahu apa yang sedang dikerjakan agent, jadi tugas baru dianggap selesai setelah programnya berakhir.
