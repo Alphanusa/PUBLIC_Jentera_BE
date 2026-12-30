@@ -33,7 +33,8 @@ import (
 // maxWait is how long one call may wait. Apps and proxies give up after 30 to 60 seconds.
 const maxWait = 20 * time.Second
 
-// Tokens tells which connection a token belongs to: core.ErrNotFound for none.
+// Tokens tells which connection a token belongs to: core.ErrNotFound for none. With a
+// *core.APIError the app may see which tools there are, and each answers with that error.
 type Tokens interface {
 	Verify(ctx context.Context, token string) (connectionID uuid.UUID, expires time.Time, err error)
 }
@@ -112,6 +113,10 @@ func (s *Server) Handler() http.Handler {
 		if errors.Is(err, core.ErrNotFound) {
 			return nil, auth.ErrInvalidToken
 		}
+		var refused *core.APIError
+		if errors.As(err, &refused) {
+			return &auth.TokenInfo{Expiration: time.Now().Add(time.Minute), Extra: map[string]any{"refused": refused}}, nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -157,7 +162,11 @@ func add[In any](s *Server, t tool, run func(ctx context.Context, c *call, in In
 	}
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: t.name, Title: t.title, Description: t.about, Annotations: hints},
 		func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
-			c := &call{Grant: req.Extra.TokenInfo.Extra["grant"].(*connection.Grant)}
+			who := req.Extra.TokenInfo.Extra
+			if refused, ok := who["refused"].(*core.APIError); ok {
+				return nil, nil, forModel(t.name, refused)
+			}
+			c := &call{Grant: who["grant"].(*connection.Grant)}
 			result, err := s.run(ctx, t, c, in, func(ctx context.Context) (any, error) { return run(ctx, c, in) })
 			if err != nil {
 				return nil, nil, forModel(t.name, err)

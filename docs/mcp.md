@@ -19,6 +19,21 @@ Browser membuka Jentera. User memilih server, folder, akun AI, dan kemampuan (`t
 - **Batas folder** berlaku untuk tool file dan folder awal terminal, command, agent, dan tugas. Command di terminal tetap bisa membuka folder lain yang boleh dibaca user `jentera` di server itu. Kalau AI harus benar-benar dibatasi, jangan beri `terminal`.
 - **Putuskan** langsung mencabut token dan menjeda tugasnya. Terminal yang sedang berjalan tidak dimatikan.
 
+### Workspace Lokal di aplikasi desktop
+
+Workspace Lokal tidak punya alamat. Aplikasi AI di komputer yang sama menjalankan `Jentera mcp`, yang meneruskan stdio ke aplikasi desktop yang sedang terbuka:
+
+```bash
+claude mcp add jentera-lokal -- "C:\Program Files\Jentera\Jentera.exe" mcp
+codex mcp add jentera-lokal -- "C:\Program Files\Jentera\Jentera.exe" mcp
+```
+
+Tool, izin, antrean tugas, dan halaman persetujuannya sama. Bedanya:
+
+- Tidak ada login dan token. Aplikasi dikenali dari nama yang disebutnya sendiri, dan user mengizinkannya satu kali. Sebelum itu semua tool menjawab `waiting_for_user`, atau `denied_by_user` selama 15 menit setelah ditolak.
+- Program lain yang berjalan dengan akun user yang sama bisa memakai nama aplikasi yang sudah diizinkan, seperti program itu juga bisa membaca token yang disimpan aplikasi AI.
+- Antrean berhenti selama aplikasi desktop tertutup.
+
 ## Cara AI bekerja
 
 1. `register_controller` mendaftarkan chat dengan sebuah nama, dan nama project kalau ada. Semua tool lain memakai `controller_id` yang dikembalikan. Chat baru menemukan pekerjaan lama lewat `get_work_context`.

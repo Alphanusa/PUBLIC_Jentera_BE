@@ -252,7 +252,13 @@ func (s *Server) addAgents() {
 			if s.LoginWanted != nil {
 				s.LoginWanted(ctx, c.Connection.OwnerID, account, "Akun "+name+" di "+server.Name, page)
 			}
-			return map[string]any{"url": s.URL + page, "account": name, "server": server.Name}, nil
+			result := map[string]any{"account": name, "server": server.Name}
+			if s.URL == "" {
+				result["where"] = "The Jentera app on this computer told the user. It is also on its page Akun AI."
+			} else {
+				result["url"] = s.URL + page
+			}
+			return result, nil
 		})
 
 	type startIn struct {
