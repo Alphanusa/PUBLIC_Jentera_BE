@@ -12,9 +12,10 @@ type Record struct {
 	ID              uuid.UUID
 	Name            string
 	Platform        string
+	Agent           bool // the agent there connects to Jentera, and not the other way round
 	Host            string
 	Port            int
-	Username        string // the Windows account for a PC, which logs in with its key only
+	Username        string // with Agent the account it runs in, only to be shown
 	Environment     string
 	Tags            []string `gorm:"serializer:json"`
 	Description     string

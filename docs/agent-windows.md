@@ -1,6 +1,8 @@
-# Koneksi Agent Windows
+# Koneksi Agent di komputer user
 
-Agent berjalan sebagai aplikasi biasa di akun Windows yang sedang dipakai, dan menghubungi Jentera. Tidak ada port yang dibuka di PC dan OpenSSH tidak dipakai.
+Dokumen ini berlaku untuk komputer Windows dan untuk "Komputer ini" di Linux. Bedanya ada di bagian [Linux](#linux).
+
+Agent berjalan sebagai aplikasi biasa di akun yang sedang dipakai, dan menghubungi Jentera. Tidak ada port yang dibuka di PC dan OpenSSH tidak dipakai.
 
 Di dalam koneksi itu, Jentera dan Agent memakai protokol SSH sebagai format pesan: Agent memegang sisi server, dan Jentera sisi client. Dengan begitu, terminal, file, dan command memakai kode yang sama dengan server Linux, dan keduanya saling membuktikan identitas dengan key.
 
@@ -14,7 +16,7 @@ Di dalam koneksi itu, Jentera dan Agent memakai protokol SSH sebagai format pesa
 Tidak ada kode pairing. User sudah login di aplikasi Jentera di PC itu, dan login itulah yang mendaftarkannya. Cara login ada di [aplikasi.md](aplikasi.md).
 
 1. Aplikasi membuat key PC. Private key-nya tidak pernah keluar dari PC.
-2. Aplikasi meminta nama dan deskripsi PC, lalu memanggil `POST /v1/servers` dengan `platform: windows`, `name`, `description`, dan `public_key`. Aturannya sama dengan server Linux, dan keduanya bisa diubah nanti lewat `PATCH /v1/servers/{id}`. User butuh `server:write`.
+2. Aplikasi meminta nama dan deskripsi PC, lalu memanggil `POST /v1/servers` dengan `platform` (`windows` atau `linux`), `name`, `description`, dan `public_key`. Aturannya sama dengan server Linux, dan keduanya bisa diubah nanti lewat `PATCH /v1/servers/{id}`. User butuh `server:write`.
 3. `data.agent` di jawabannya berisi ID dan nama Jentera, `server_id`, dan `login_key`. Simpan semuanya, lalu buka koneksi di bawah. `login_key` tidak pernah berubah.
 
 Koneksi tidak memakai login user: setelah didaftarkan, PC membuktikan diri dengan key-nya, jadi tetap tersambung setelah user logout. Menghapus server di Jentera mencabut PC itu. Menonaktifkannya memutus koneksinya sampai diaktifkan lagi.
@@ -101,7 +103,7 @@ Command non-interaktif, misalnya dari MCP. stdout, stderr, stdin, dan exit code 
 { "argv": ["git", "status"], "cwd": "/C:/proyek", "env": {} }
 ```
 
-`script` menggantikan `argv` untuk menjalankan teks PowerShell.
+`script` menggantikan `argv` untuk menjalankan teks PowerShell, atau teks sh di Linux.
 
 ## Kendali dari PC
 
@@ -122,6 +124,16 @@ Terminal yang dibuka user lewat Agent di PC-nya juga tampil di Jentera. Agent me
 - `id` dibuat Agent sebagai UUID acak.
 - Input dari PC dan dari Jentera masuk ke terminal yang sama. Ukurannya mengikuti `window-change` terakhir, dari sisi mana pun.
 - Terminal lain di PC, dan riwayat Codex atau Claude Code, tidak dibaca.
+
+## Linux
+
+Pendaftaran, koneksi, command, dan exit code sama. `public_key` di `POST /v1/servers` yang membedakannya dari server Linux biasa.
+
+- Path adalah path POSIX biasa, misalnya `/home/nama/proyek`, dan SFTP melayani `chmod`.
+- `script` di `jentera-run` dijalankan dengan `/bin/sh -c`.
+- Menyalin file dan menghapus folder memakai `cp` dan `rm` lewat `jentera-run`.
+- Shell bawaan terminal adalah shell milik user. tmux tidak dibutuhkan, karena Agent yang memegang terminal.
+- Izin sudo Jentera tidak berlaku, jadi `sudo` selalu `off`. Agent menolak dijalankan sebagai root.
 
 ## Administrator
 

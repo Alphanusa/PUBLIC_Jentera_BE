@@ -25,7 +25,7 @@ func (r *Repository) Page(ctx context.Context, filter terminal.Filter, params ty
 func (r *Repository) query(filter terminal.Filter) *gorm.DB {
 	// A subquery, so that "id" and "created_at" of Paginate are not ambiguous.
 	query := r.db.Table("(?) AS sessions", r.db.Table("terminal.sessions AS t").
-		Select("t.*, v.name AS server_name, v.platform AS server_platform, o.label AS connection_label, c.label AS chat_label, p.id AS project_id, p.name AS project_name, w.id AS chat_connection_id, w.label AS chat_connection_label").
+		Select("t.*, v.name AS server_name, v.agent AS server_agent, o.label AS connection_label, c.label AS chat_label, p.id AS project_id, p.name AS project_name, w.id AS chat_connection_id, w.label AS chat_connection_label").
 		Joins("JOIN server.servers AS v ON v.id = t.server_id").
 		Joins("LEFT JOIN connection.connections AS o ON o.id = t.connection_id").
 		Joins("LEFT JOIN connection.chats AS c ON c.id = t.chat_id").
@@ -84,7 +84,7 @@ func (r *Repository) Unfinished(ctx context.Context) ([]terminal.Record, error) 
 }
 
 func (r *Repository) Create(ctx context.Context, session *terminal.Record) error {
-	return r.db.WithContext(ctx).Table("terminal.sessions").Omit("server_name", "server_platform").Create(session).Error
+	return r.db.WithContext(ctx).Table("terminal.sessions").Omit("server_name", "server_agent").Create(session).Error
 }
 
 // Save writes everything that changes during a session's life.

@@ -62,7 +62,7 @@ var ErrNoScreen = errors.New("no screen")
 // Screen returns what the terminal shows now, as text. Only tmux can tell that.
 func (s *Service) Screen(ctx context.Context, t *Terminal) (string, error) {
 	row := t.Record()
-	if row.ServerPlatform != server.PlatformLinux || !row.Persistent || row.Status != StatusRunning {
+	if row.ServerAgent || !row.Persistent || row.Status != StatusRunning {
 		return "", ErrNoScreen
 	}
 	conn, err := s.servers.Dial(ctx, row.ServerID)

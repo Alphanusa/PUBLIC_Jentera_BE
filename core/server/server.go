@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
@@ -81,6 +82,7 @@ type Server struct {
 	ID                 uuid.UUID       `json:"id"`
 	Name               string          `json:"name"`
 	Platform           string          `json:"platform"`
+	Agent              bool            `json:"agent"`
 	Host               string          `json:"host"`
 	Port               int             `json:"port"`
 	Username           string          `json:"username"`
@@ -121,14 +123,14 @@ type EnrollmentCommand struct {
 type InstallFunc func(server *Record, script string, programs map[string][]byte) (command string, err error)
 
 func (s *Service) view(row *Record) *Server {
-	v := &Server{ID: row.ID, Name: row.Name, Platform: row.Platform, Host: row.Host, Port: row.Port, Username: row.Username, Environment: row.Environment,
+	v := &Server{ID: row.ID, Name: row.Name, Platform: row.Platform, Agent: row.Agent, Host: row.Host, Port: row.Port, Username: row.Username, Environment: row.Environment,
 		Tags: row.Tags, Description: row.Description, Enabled: row.Enabled, AgentVersion: row.AgentVersion, LatestAgentVersion: &s.agent.Version,
 		Sudo: row.Sudo, SudoHeldReason: row.SudoHeldReason, Readiness: row.Readiness, ActiveSessions: row.ActiveSessions,
 		LastConnectedAt: row.LastConnectedAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
 	if key := parseHostKey(row.HostKey); key != nil {
 		v.HostKey = &HostKey{key.Type(), ssh.FingerprintSHA256(key)}
 	}
-	if row.Platform == PlatformWindows {
+	if row.Agent {
 		v.LatestAgentVersion = nil // the desktop app keeps itself up to date
 	}
 	if e := row.Enrollment; e != nil {
@@ -145,7 +147,7 @@ func (s *Service) view(row *Record) *Server {
 		if reason != "" {
 			v.StatusReason = &reason
 		}
-		if row.Platform == PlatformWindows && row.LastConnectedAt == nil && status != StatusConnected {
+		if row.Agent && row.LastConnectedAt == nil && status != StatusConnected {
 			v.Status, v.StatusReason = StatusPending, nil
 		}
 	}
@@ -196,10 +198,11 @@ type Input struct {
 	Tags        []string
 	Description string
 	Platform    string
-	PublicKey   string // of a PC
+	PublicKey   string // of a computer whose agent connects by itself
 }
 
-// Created is a new server with what comes next: Enrollment for Linux, Agent for Windows.
+// Created is a new server with what comes next: Agent for a computer that connects by
+// itself, or else Enrollment.
 type Created struct {
 	Server     *Server            `json:"server"`
 	Enrollment *EnrollmentCommand `json:"enrollment"`
@@ -209,10 +212,10 @@ type Created struct {
 // Create registers a server with keys of its own.
 func (s *Service) Create(ctx context.Context, in Input) (*Created, error) {
 	now := time.Now()
-	row := &Record{ID: core.NewID(), Name: in.Name, Host: in.Host, Port: in.Port, Username: in.Username, Environment: in.Environment, Platform: PlatformLinux,
+	row := &Record{ID: core.NewID(), Name: in.Name, Host: in.Host, Port: in.Port, Username: in.Username, Environment: in.Environment, Platform: cmp.Or(in.Platform, PlatformLinux),
 		Tags: append([]string{}, in.Tags...), Description: in.Description, Enabled: true, Sudo: "off", CreatedAt: now, UpdatedAt: now}
 	details := map[string]any{"host": in.Host}
-	if in.Platform == PlatformWindows {
+	if in.PublicKey != "" || in.Platform == PlatformWindows {
 		if s.install != nil { // like a server, the PC could not reach this Jentera
 			return nil, errUnsupported
 		}
@@ -220,7 +223,7 @@ func (s *Service) Create(ctx context.Context, in Input) (*Created, error) {
 		if err != nil {
 			return nil, err
 		}
-		row.Platform, row.HostKey, details = in.Platform, &key, map[string]any{"platform": in.Platform, "fingerprint": fingerprint(key)}
+		row.Agent, row.HostKey, details = true, &key, map[string]any{"platform": row.Platform, "fingerprint": fingerprint(key)}
 		row.Host, row.Port, row.Username = "", 0, ""
 	} else {
 		if row.Port == 0 {
@@ -246,7 +249,7 @@ func (s *Service) Create(ctx context.Context, in Input) (*Created, error) {
 	s.audit.Record(ctx, audit.Entry{Action: "server.create", Server: ref(row), Details: details})
 	created := &Created{}
 	var err error
-	if row.Platform == PlatformWindows {
+	if row.Agent {
 		created.Agent, err = s.agentAccess(row)
 		s.publish(ctx, row.ID)
 	} else {
@@ -274,7 +277,7 @@ func (s *Service) Enroll(ctx context.Context, id uuid.UUID) (*EnrollmentCommand,
 	if err != nil {
 		return nil, err
 	}
-	if row.Platform != PlatformLinux {
+	if row.Agent {
 		return nil, errUnsupported
 	}
 	return s.enroll(ctx, row)
@@ -357,7 +360,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, change Change) (*Ser
 	if err != nil {
 		return nil, err
 	}
-	if row.Platform == PlatformWindows && (change.Host != nil || change.Port != nil) {
+	if row.Agent && (change.Host != nil || change.Port != nil) {
 		return nil, errUnsupported
 	}
 	var fields []string
@@ -423,7 +426,7 @@ func (s *Service) Scan(ctx context.Context, id uuid.UUID) (key HostKey, trusted 
 	if err != nil {
 		return key, false, err
 	}
-	if row.Platform != PlatformLinux {
+	if row.Agent {
 		return key, false, errUnsupported
 	}
 	var seen ssh.PublicKey
@@ -446,7 +449,7 @@ func (s *Service) Connect(ctx context.Context, id uuid.UUID, fingerprint string)
 	if err != nil {
 		return nil, err
 	}
-	if row.Platform != PlatformLinux {
+	if row.Agent {
 		return nil, errUnsupported
 	}
 	if !row.Enabled {

@@ -19,7 +19,7 @@ type Record struct {
 	ID               uuid.UUID
 	ServerID         uuid.UUID
 	ServerName       string `gorm:"->"` // from server.servers
-	ServerPlatform   string `gorm:"->"`
+	ServerAgent      bool   `gorm:"->"`
 	Name             string
 	Purpose          string
 	WorkingDirectory string

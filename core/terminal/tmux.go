@@ -21,12 +21,12 @@ const tmuxOptions = `set -g status off \; set -g prefix None \; set -g prefix2 N
 	`set -g history-limit 50000 \; set -g escape-time 10 \; set -g default-terminal screen-256color \; ` +
 	`set -g terminal-overrides ',*:smcup@:rmcup@' \; set -g set-clipboard off \; set -g window-size latest \; `
 
-// linux keeps terminals in tmux.
-type linux struct{}
+// tmuxMachine keeps terminals in tmux.
+type tmuxMachine struct{}
 
 // start opens the terminal of row in its folder ("": home). jentera-sudo reads both
 // variables: which Jentera to ask, and which session asks.
-func (linux) start(jenteraID string, row *Record) (string, error) {
+func (tmuxMachine) start(jenteraID string, row *Record) (string, error) {
 	id := row.ID.String()
 	command := "export JENTERA_ID=" + jenteraID + " JENTERA_SESSION=" + id
 	for name, value := range row.Env {
@@ -52,7 +52,7 @@ func (linux) start(jenteraID string, row *Record) (string, error) {
 	return command + `exec "${SHELL:-/bin/sh}" -l`, nil
 }
 
-func (linux) attach(ctx context.Context, conn *server.Conn, t *Terminal) (string, bool, error) {
+func (tmuxMachine) attach(ctx context.Context, conn *server.Conn, t *Terminal) (string, bool, error) {
 	id := t.row.ID.String()
 	exists, err := alive(ctx, conn, id)
 	if err != nil || !exists {
@@ -66,7 +66,7 @@ func (linux) attach(ctx context.Context, conn *server.Conn, t *Terminal) (string
 	return "exec " + tmux(id) + "attach-session -d -t =main", true, nil
 }
 
-func (linux) over(ctx context.Context, conn *server.Conn, id string, _ int) (bool, string) {
+func (tmuxMachine) over(ctx context.Context, conn *server.Conn, id string, _ int) (bool, string) {
 	// An error leaves it open whether the terminal still runs.
 	exists, err := alive(ctx, conn, id)
 	return err == nil && !exists, "exited"
@@ -93,7 +93,7 @@ func scrollback(ctx context.Context, conn *server.Conn, id string) (string, erro
 
 // kill ends the tmux session and every process of its terminal, also those that
 // ignore the hangup. It reports an error unless the session is gone.
-func (linux) kill(ctx context.Context, conn *server.Conn, id string) error {
+func (tmuxMachine) kill(ctx context.Context, conn *server.Conn, id string) error {
 	t := tmux(id)
 	_, err := server.Run(ctx, conn, `pids=$(`+t+`list-panes -a -F '#{pane_pid}' 2>/dev/null)
 `+t+`kill-server 2>/dev/null
@@ -106,7 +106,7 @@ for p in $pids; do pkill -KILL -s "$p"; done
 
 // survey runs on the connection that will start the terminal, so its login number is
 // the one that the terminal's processes get.
-func (linux) survey(ctx context.Context, conn *server.Conn, dir string) (place, error) {
+func (tmuxMachine) survey(ctx context.Context, conn *server.Conn, dir string) (place, error) {
 	out, err := server.Run(ctx, conn, `
 command -v tmux >/dev/null && echo tmux
 if [ -z "$1" ] || { [ -d "$1" ] && [ -x "$1" ]; }; then echo directory; fi

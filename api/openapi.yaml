@@ -215,10 +215,11 @@ paths:
       operationId: createServer
       summary: Daftarkan server dan buat link instalasi
       description: |
-        Butuh `server:write`. `409 name_taken` kalau nama sudah dipakai. Di workspace Lokal, `409 unsupported` untuk `windows`.
+        Butuh `server:write`. `409 name_taken` kalau nama sudah dipakai. Di workspace Lokal, `409 unsupported` kalau ada `public_key`.
 
-        PC Windows didaftarkan oleh aplikasi Jentera di PC itu sendiri, dengan login user, nama, deskripsi, dan
-        `public_key` yang dibuat di sana. Web tidak bisa mendaftarkannya, karena key-nya hanya ada di PC.
+        Komputer user, Windows atau Linux, didaftarkan oleh aplikasi Jentera di komputer itu sendiri, dengan login
+        user, nama, deskripsi, dan `public_key` yang dibuat di sana. Web tidak bisa mendaftarkannya, karena key-nya
+        hanya ada di komputer itu. Setelah itu Agent di sana yang menghubungi Jentera, dan `agent` di `Server` true.
       requestBody:
         required: true
         content:
@@ -240,10 +241,10 @@ paths:
                     properties:
                       server: { $ref: "#/components/schemas/Server" }
                       enrollment:
-                        description: null untuk `windows`
+                        description: null kalau didaftarkan dengan `public_key`
                         oneOf: [{ $ref: "#/components/schemas/EnrollmentCommand" }, { type: "null" }]
                       agent:
-                        description: Untuk aplikasi di PC yang didaftarkan. null untuk `linux`
+                        description: Untuk aplikasi di komputer yang didaftarkan. null tanpa `public_key`
                         oneOf: [{ $ref: "#/components/schemas/AgentAccess" }, { type: "null" }]
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
@@ -295,10 +296,10 @@ paths:
     put:
       tags: [servers]
       operationId: replaceAgentKey
-      summary: Ganti key PC Windows
+      summary: Ganti key komputer yang memakai Agent
       description: |
         Dipanggil aplikasi di PC, bukan web, misalnya setelah dipasang ulang. Butuh `server:write`.
-        Koneksi dengan key lama langsung putus. `409 unsupported` untuk server Linux.
+        Koneksi dengan key lama langsung putus. `409 unsupported` kalau `agent` false.
       requestBody:
         required: true
         content:
@@ -325,7 +326,7 @@ paths:
       tags: [servers]
       operationId: createEnrollment
       summary: Buat link instalasi baru
-      description: Butuh `server:write`. Link lama yang belum dipakai langsung tidak berlaku. Dipakai juga untuk memperbarui Jentera Agent. `409 unsupported` untuk PC Windows.
+      description: Butuh `server:write`. Link lama yang belum dipakai langsung tidak berlaku. Dipakai juga untuk memperbarui Jentera Agent. `409 unsupported` kalau `agent` true.
       responses:
         "201":
           description: Perintah instalasi
@@ -1384,7 +1385,7 @@ paths:
     get:
       tags: [system]
       operationId: connectAgent
-      summary: WebSocket koneksi keluar dari Agent Windows
+      summary: WebSocket koneksi keluar dari Agent di komputer user
       description: |
         Dipanggil Agent, bukan frontend. Lihat `docs/agent-windows.md`. `404 server_not_found` kalau servernya sudah dihapus.
       security: []
@@ -2570,8 +2571,8 @@ components:
       properties:
         name: { type: string, maxLength: 100 }
         platform: { $ref: "#/components/schemas/Platform" }
-        host: { type: string, maxLength: 253, description: "IP atau nama domain. Wajib untuk `linux`. Untuk `windows`, `host`, `port`, dan `username` tidak diisi; Agent yang menghubungi Jentera." }
-        public_key: { $ref: "#/components/schemas/PublicKey" }
+        host: { type: string, maxLength: 253, description: "IP atau nama domain. Wajib tanpa `public_key`. Dengan `public_key`, `host`, `port`, dan `username` diabaikan, karena Agent yang menghubungi Jentera." }
+        public_key: { $ref: "#/components/schemas/PublicKey", description: "Hanya dari aplikasi di komputer yang didaftarkan. Wajib untuk `windows`" }
         port: { type: integer, minimum: 1, maximum: 65535, default: 22 }
         username: { type: string, pattern: "^[a-z_][a-z0-9_-]{0,31}$", default: jentera, description: Tidak bisa diubah setelah dibuat }
         environment: { $ref: "#/components/schemas/Environment" }
@@ -2611,7 +2612,7 @@ components:
         expires_at: { type: string, format: date-time }
     Platform:
       type: string
-      description: "`linux` dihubungi Jentera lewat SSH. `windows` PC yang Agent-nya menghubungi Jentera."
+      description: "Sistem operasinya. Siapa yang menghubungi siapa ada di `agent`. `windows` selalu memakai Agent."
       enum: [linux, windows]
       default: linux
     ServerStatus:
@@ -2622,13 +2623,18 @@ components:
       enum: [pending, connected, disconnected, host_key_changed, disabled]
     Server:
       type: object
-      required: [id, name, platform, host, port, username, environment, tags, description, enabled, status, status_reason, host_key, enrollment, agent_version, latest_agent_version, sudo, sudo_held_reason, readiness, active_sessions, last_connected_at, created_at, updated_at]
+      required: [id, name, platform, agent, host, port, username, environment, tags, description, enabled, status, status_reason, host_key, enrollment, agent_version, latest_agent_version, sudo, sudo_held_reason, readiness, active_sessions, last_connected_at, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         platform: { $ref: "#/components/schemas/Platform" }
-        host: { type: string, description: "Untuk `windows`: nama PC, kosong sebelum tersambung pertama kali" }
-        port: { type: integer, description: "0 untuk `windows`" }
+        agent:
+          type: boolean
+          description: |
+            `true` untuk komputer yang Agent-nya menghubungi Jentera, Windows atau Linux. Sembunyikan host, port,
+            link instalasi, dan sudo. `false` untuk server yang dihubungi Jentera lewat SSH.
+        host: { type: string, description: "Dengan `agent`: nama komputernya, kosong sebelum tersambung pertama kali" }
+        port: { type: integer, description: "0 dengan `agent`" }
         username: { type: string }
         environment: { $ref: "#/components/schemas/Environment" }
         tags: { type: array, items: { type: string } }
@@ -2652,7 +2658,7 @@ components:
                 used_at: { type: [string, "null"], format: date-time, description: Kapan script diunduh. Belum tentu selesai dijalankan. }
             - type: "null"
         agent_version: { type: [string, "null"] }
-        latest_agent_version: { type: [string, "null"], description: "Berbeda dari `agent_version` berarti ada pembaruan. null untuk `windows`." }
+        latest_agent_version: { type: [string, "null"], description: "Berbeda dari `agent_version` berarti ada pembaruan. null dengan `agent`." }
         sudo:
           type: string
           description: "`off` tidak dipasang, `active` lewat persetujuan, `held` ditahan karena keamanan file tidak lolos"
@@ -2707,7 +2713,7 @@ components:
         name: { type: string }
         purpose: { type: string, description: Kosong berarti tanpa deskripsi }
         working_directory: { type: string }
-        origin: { type: string, enum: [manual, ai, pc], description: "`manual` dibuka user di Jentera, `ai` dibuka koneksi AI, `pc` dibuka di PC Windows-nya sendiri" }
+        origin: { type: string, enum: [manual, ai, pc], description: "`manual` dibuka user di Jentera, `ai` dibuka koneksi AI, `pc` dibuka di komputernya sendiri lewat Agent" }
         connection:
           description: "Koneksi AI yang membuka sesi ini. null kecuali `origin` bernilai `ai`."
           oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
@@ -2749,7 +2755,7 @@ components:
               description: null berarti tidak ada yang memegang
               oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
             since: { type: [string, "null"], format: date-time }
-            local: { type: boolean, description: "Orang di depan PC Windows sedang memegang kendali, jadi `holder` null. `take` mengambilnya kembali" }
+            local: { type: boolean, description: "Orang di depan komputer itu sedang memegang kendali, jadi `holder` null. `take` mengambilnya kembali" }
         created_by: { $ref: "#/components/schemas/Ref" }
         created_at: { type: string, format: date-time }
         last_activity_at: { type: string, format: date-time }

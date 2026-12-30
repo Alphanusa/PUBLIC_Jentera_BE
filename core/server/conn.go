@@ -29,12 +29,12 @@ const (
 type Conn struct {
 	*ssh.Client
 	Platform string
-	shared   bool
+	Agent    bool // the agent there serves it, not sshd: see docs/agent-windows.md
 }
 
-// Close ends the connection. That of a PC is shared and stays; only sessions end there.
+// Close ends the connection. That of an agent is shared and stays; only sessions end there.
 func (c *Conn) Close() error {
-	if c.shared {
+	if c.Agent {
 		return nil
 	}
 	return c.Client.Close()
@@ -45,7 +45,7 @@ type opener interface {
 	NewSession() (*ssh.Session, error)
 }
 
-// Run executes script with sh as the user, with an environment that the user's shell
+// Run executes script with sh as the user of a server that has sshd, with an environment that the user's shell
 // files cannot change much, and returns its output. The user owns the account, so the
 // output is information, not proof.
 func Run(ctx context.Context, conn opener, script string, args ...string) (string, error) {
@@ -56,7 +56,7 @@ func Run(ctx context.Context, conn opener, script string, args ...string) (strin
 	return output(ctx, conn, command)
 }
 
-// Agent runs one of the commands of docs/agent-windows.md on a PC.
+// Agent runs one of the commands of docs/agent-windows.md where an agent serves conn.
 func Agent(ctx context.Context, conn opener, name string, in any) (string, error) {
 	command, err := AgentCommand(name, in)
 	if err != nil {
@@ -106,7 +106,7 @@ func (l *limited) Write(p []byte) (int, error) {
 func Quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // ExecInput is a command that needs no terminal: Argv, or else Script for sh, or for
-// PowerShell on a PC. Cwd "" is the home folder.
+// PowerShell on Windows. Cwd "" is the home folder.
 type ExecInput struct {
 	Argv   []string
 	Script string
@@ -137,7 +137,7 @@ func (s *Service) Exec(ctx context.Context, id uuid.UUID, in ExecInput, stdout, 
 
 // Exec is Service.Exec on an open connection.
 func (c *Conn) Exec(ctx context.Context, in ExecInput, stdout, stderr io.Writer) (int, error) {
-	command, err := execCommand(c.Platform, in)
+	command, err := execCommand(c.Agent, in)
 	if err != nil {
 		return 0, err
 	}
@@ -157,7 +157,7 @@ func (c *Conn) Exec(ctx context.Context, in ExecInput, stdout, stderr io.Writer)
 	case <-ctx.Done():
 		// sshd passes a signal on to the whole process group. An agent ends the
 		// processes when the channel closes.
-		if session.Signal(ssh.SIGTERM) == nil && c.Platform == PlatformLinux {
+		if session.Signal(ssh.SIGTERM) == nil && !c.Agent {
 			select {
 			case <-done:
 			case <-time.After(killWait):
@@ -173,7 +173,7 @@ func (c *Conn) Exec(ctx context.Context, in ExecInput, stdout, stderr io.Writer)
 	return 0, err
 }
 
-func execCommand(platform string, in ExecInput) (string, error) {
+func execCommand(agent bool, in ExecInput) (string, error) {
 	for name, value := range in.Env {
 		if !envName.MatchString(name) || strings.ContainsRune(value, 0) {
 			return "", core.NewError(http.StatusBadRequest, "validation_error", "Nama variabel environment tidak valid")
@@ -182,7 +182,7 @@ func execCommand(platform string, in ExecInput) (string, error) {
 	if len(in.Argv) == 0 && in.Script == "" {
 		return "", core.NewError(http.StatusBadRequest, "validation_error", "Command kosong")
 	}
-	if platform == PlatformWindows {
+	if agent {
 		run := map[string]any{"cwd": in.Cwd, "env": in.Env}
 		if len(in.Argv) > 0 {
 			run["argv"] = in.Argv

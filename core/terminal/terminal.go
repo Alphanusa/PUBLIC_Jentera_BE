@@ -200,7 +200,7 @@ func (t *Terminal) wait() (code int, lost bool) {
 // already succeeded.
 func (t *Terminal) follow(ctx context.Context, attached bool) {
 	defer t.recorder.Flush()
-	id, m := t.row.ID.String(), machineOf(t.row.ServerPlatform)
+	id, m := t.row.ID.String(), machineOf(t.row.ServerAgent)
 	for {
 		if attached {
 			code, lost := t.wait()
