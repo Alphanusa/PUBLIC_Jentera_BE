@@ -42,6 +42,17 @@ type SudoHandler func(ctx context.Context, server core.Ref, username string, clo
 // OnSudo registers the handler of sudo requests. Call it before Start.
 func (s *Service) OnSudo(h SudoHandler) { s.sudo = h }
 
+// OnConnected registers what runs, in the background, each time a server has connected.
+// Call it before Start.
+func (s *Service) OnConnected(f func(ctx context.Context, id uuid.UUID)) { s.onConnected = f }
+
+func (s *Service) nowConnected(ctx context.Context, id uuid.UUID) {
+	s.publish(ctx, id)
+	if s.onConnected != nil {
+		core.Background.Go("Looking at a connected server failed", func() { s.onConnected(ctx, id) })
+	}
+}
+
 // link keeps one server connected. Its fields are guarded by Service.mu.
 type link struct {
 	ctx     context.Context // ends when the server is disabled, deleted, or changed
@@ -150,7 +161,7 @@ func (s *Service) run(ctx context.Context, l *link, id uuid.UUID) {
 		}
 		if err == nil {
 			delay = time.Second
-			s.publish(ctx, id)
+			s.nowConnected(ctx, id)
 			settle()
 			stop := context.AfterFunc(ctx, func() { _ = client.Close() })
 			_ = client.Wait()

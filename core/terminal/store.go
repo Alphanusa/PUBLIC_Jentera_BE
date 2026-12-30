@@ -43,7 +43,7 @@ type Record struct {
 	ConnectionID     *uuid.UUID // of the AI that opened it
 	ChatID           *uuid.UUID // that works in it now
 
-	Names Names `gorm:"embedded;->"`
+	Names Names `gorm:"embedded"`
 
 	// What runs instead of a shell. Only for start.
 	Command []string          `gorm:"-"`
@@ -53,13 +53,13 @@ type Record struct {
 // Names is what a session shows about its connection, chat, and project. They are of
 // other modules and can change while it runs.
 type Names struct {
-	ConnectionLabel *string
-	ChatLabel       *string
-	ProjectID       *uuid.UUID
-	ProjectName     *string
+	ConnectionLabel *string    `gorm:"->"`
+	ChatLabel       *string    `gorm:"->"`
+	ProjectID       *uuid.UUID `gorm:"->"`
+	ProjectName     *string    `gorm:"->"`
 	// ChatConnectionID is not ConnectionID after a handover to a chat of another one.
-	ChatConnectionID    *uuid.UUID
-	ChatConnectionLabel *string
+	ChatConnectionID    *uuid.UUID `gorm:"->"`
+	ChatConnectionLabel *string    `gorm:"->"`
 }
 
 // Controller returns the AI connection that works in the session now, or nil.

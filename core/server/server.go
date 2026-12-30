@@ -217,6 +217,9 @@ func (s *Service) Create(ctx context.Context, in Input) (*Created, error) {
 	if row.Environment == "" {
 		row.Environment = "development"
 	}
+	if by := core.Actor(ctx); by.ID != uuid.Nil {
+		row.CreatedByID, row.CreatedByName = &by.ID, &by.Name
+	}
 	if err := s.newKeys(row); err != nil {
 		return nil, err
 	}
@@ -532,6 +535,15 @@ func (s *Service) ID() uuid.UUID {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.id
+}
+
+// Owner returns who added the server, or nil when that is not known.
+func (s *Service) Owner(ctx context.Context, id uuid.UUID) (*core.Ref, error) {
+	row, err := s.repo.Find(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return core.RefOf(row.CreatedByID, row.CreatedByName), nil
 }
 
 // Name returns the server's name.

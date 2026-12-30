@@ -91,7 +91,7 @@ const instructions = `Jentera runs terminals, commands, and AI coding agents on 
 1. Call register_controller first, with a label for this chat, and pass the controller_id it returns to the other tools. Call it again with the same label to continue later.
 2. list_servers shows what each server is for. Ask the user when it is unclear which one to use. request_access asks them for more.
 3. Fill in purpose, in a few words of the user's language, whenever a tool has it: the user follows along in Jentera.
-4. A command that needs root is typed with sudo as usual. It waits there until a person allows it in Jentera; list_approvals shows the state. Nothing here can approve it.
+4. Write jentera-sudo instead of sudo for a command that needs root, and only where get_server says that sudo is active. It waits there until a person allows it in Jentera; list_approvals shows the state. Nothing here can approve it.
 5. A user can take control of a session at any time. Then wait, or use request_handover.
 6. When a tool says that AI is stopped, stop, and tell the user.`
 

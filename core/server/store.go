@@ -27,6 +27,8 @@ type Record struct {
 	SudoHeldReason  *string
 	Readiness       json.RawMessage
 	LastConnectedAt *time.Time
+	CreatedByID     *uuid.UUID // who added it, nil for a server from before this was kept
+	CreatedByName   *string
 	CreatedAt       time.Time
 	UpdatedAt       time.Time
 
