@@ -1,0 +1,71 @@
+# Format WebSocket
+
+Ada dua WebSocket. Keduanya memakai cookie sesi yang sama dengan API, dan header `Origin` wajib sama dengan origin `PUBLIC_URL`. Handshake yang ditolak dijawab HTTP biasa (`401`, `403`, `404`) dengan bentuk error yang sama seperti endpoint lain.
+
+Server mengirim ping setiap 30 detik. Browser menjawabnya sendiri.
+
+| Close code | Arti | Yang dilakukan client |
+|---|---|---|
+| `1001` | Jentera berhenti atau dimulai ulang | Sambung lagi dengan jeda |
+| `4401` | Sesi login berakhir | Buka halaman masuk |
+| `4403` | Permission sudah dicabut | Jangan sambung lagi |
+| `4404` | Sesi terminal atau servernya dihapus | Tutup tab |
+| lainnya | Jaringan putus | Sambung lagi dengan jeda |
+
+## `GET /v1/events`
+
+Pesan text JSON, hanya dari server. User butuh salah satu dari `server:read` atau `session:read`, dan hanya menerima event yang boleh ia lihat.
+
+```json
+{ "type": "ready" }
+{ "type": "server.updated", "data": { "...": "Server" } }
+{ "type": "server.deleted", "data": { "id": "..." } }
+{ "type": "session.updated", "data": { "...": "Session" } }
+{ "type": "approval.updated", "data": { "...": "Approval" } }
+```
+
+- `data` berisi objek utuh, sama dengan skema di `api/openapi.yaml`. Event yang sama dipakai saat objek baru dibuat.
+- Event tidak disimpan. Setiap menerima `ready`, termasuk setelah sambung ulang, ambil ulang daftar lewat HTTP.
+- `server.*` butuh `server:read`. `session.updated` dan `approval.updated` butuh `session:read`.
+
+## `GET /v1/sessions/{id}/terminal`
+
+Butuh `session:read`. Mengetik dan mengubah ukuran butuh `session:control` dan harus sedang memegang kendali.
+
+Query untuk sambung ulang, keduanya opsional:
+
+| Query | Isi |
+|---|---|
+| `stream` | `stream` dari pesan `hello` sebelumnya |
+| `after` | Offset byte berikutnya yang belum diterima |
+
+### Dari server
+
+Pesan **binary** adalah output terminal: 8 byte pertama adalah offset byte pertamanya (unsigned, big-endian), sisanya byte mentah untuk `terminal.write()`. Offset berikutnya adalah offset itu ditambah panjang data. Potongan bisa memotong karakter UTF-8, jadi tulis sebagai `Uint8Array`, bukan string.
+
+Pesan **text** adalah JSON:
+
+```json
+{ "type": "hello", "stream": "0190...", "offset": 18231, "reset": false, "session": { "...": "Session" } }
+{ "type": "session", "session": { "...": "Session" } }
+{ "type": "reset", "offset": 2097152 }
+{ "type": "error", "code": "not_in_control", "message": "..." }
+```
+
+- `hello` selalu menjadi pesan pertama. `offset` adalah offset output pertama yang akan dikirim. Kalau `reset` bernilai true, output tidak menyambung dari yang sudah tampil, jadi panggil `terminal.reset()` dulu.
+- `session` dikirim setiap kali status, pemegang kendali, atau ukuran terminal berubah. Pemegang kendali ada di `session.control.holder`.
+- `reset` berarti client terlalu lambat dan sebagian output sudah terbuang dari buffer. Panggil `terminal.reset()`, lalu lanjutkan dari output berikutnya.
+- Kode `error`: `not_in_control` (input dibuang karena bukan pemegang kendali), `not_running` (terminal sedang tidak tersambung), `bad_message`. Koneksi tetap terbuka.
+
+### Dari client
+
+Pesan **binary** adalah input mentah, paling besar 64 KiB per pesan. Kirim `new TextEncoder().encode(data)` dari `terminal.onData`.
+
+Pesan **text** hanya satu jenis:
+
+```json
+{ "type": "resize", "cols": 120, "rows": 32 }
+```
+
+- `cols` 2 sampai 500, `rows` 1 sampai 200. Hanya ukuran dari pemegang kendali yang dipakai. Pengamat memakai `session.cols` dan `session.rows`.
+- Menutup WebSocket hanya berhenti mengamati. Terminal tetap berjalan, dan kendali tidak lepas.

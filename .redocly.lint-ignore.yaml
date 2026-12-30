@@ -7,3 +7,9 @@ api/openapi.yaml:
     - '#/paths/~1health/get/responses'
     - '#/paths/~1livez/get/responses'
     - '#/paths/~1readyz/get/responses'
+  # Login redirects the browser; the WebSocket endpoints answer 101.
+  operation-2xx-response:
+    - '#/paths/~1v1~1auth~1login/get/responses'
+    - '#/paths/~1v1~1auth~1callback/get/responses'
+    - '#/paths/~1v1~1sessions~1{id}~1terminal/get/responses'
+    - '#/paths/~1v1~1events/get/responses'
