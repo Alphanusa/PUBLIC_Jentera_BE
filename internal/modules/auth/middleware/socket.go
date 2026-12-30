@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -94,10 +95,12 @@ func (a *Auth) Socket(ctx context.Context, permissions []string, handle func(s *
 		conn.SetReadLimit(MaxMessage)
 		_ = conn.SetReadDeadline(time.Now().Add(pongWait))
 		conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(pongWait)) })
-		go a.watch(s, wrapped.Cookies(Cookie), permissions)
+		token, _ := wrapped.Locals(tokenKey{}).(string)
+		go a.watch(s, token, permissions)
 		handle(s, wrapped.Locals(SocketValue{}))
 	}, websocket.Config{ReadBufferSize: 4 << 10, WriteBufferSize: 32 << 10})
 	return func(c fiber.Ctx) error {
+		c.Locals(tokenKey{}, strings.Clone(Token(c)))
 		c.Locals(requestKey{}, core.RequestInfoFrom(c.Context()))
 		return upgrade(c)
 	}
@@ -107,7 +110,10 @@ func (a *Auth) Socket(ctx context.Context, permissions []string, handle func(s *
 // before the upgrade.
 type SocketValue struct{}
 
-type requestKey struct{}
+type (
+	requestKey struct{}
+	tokenKey   struct{}
+)
 
 func (a *Auth) watch(s *Socket, token string, permissions []string) {
 	check, ping := time.NewTicker(recheck), time.NewTicker(pingEvery)

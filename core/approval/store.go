@@ -62,6 +62,7 @@ type Repository interface {
 	Find(ctx context.Context, id uuid.UUID) (*Record, error)
 	FindNonce(ctx context.Context, serverID uuid.UUID, nonce string) (*Record, error)
 	CountPending(ctx context.Context, serverID uuid.UUID) (int, error)
+	Pending(ctx context.Context) ([]uuid.UUID, error)
 	// Decide stores the status and decision of request, with rule unless it is nil. It
 	// reports false, and changes nothing, when the stored request is not pending or has
 	// expired: of two answers at the same time, one wins.

@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/alphanusa/public_jentera_be/core"
@@ -31,12 +32,28 @@ func New(svc *service.Service) *Auth { return &Auth{svc: svc} }
 
 type identityKey struct{}
 
+// Token returns the login token of a request: the one of an app in the Authorization
+// header or else the browser's cookie.
+func Token(c fiber.Ctx) string {
+	if token, ok := bearer(c); ok {
+		return token
+	}
+	return c.Cookies(Cookie)
+}
+
+func bearer(c fiber.Ctx) (string, bool) {
+	return strings.CutPrefix(c.Get(fiber.HeaderAuthorization), "Bearer ")
+}
+
 // CheckOrigin refuses requests that another site could make with the user's cookie:
 // anything but GET and HEAD, and every WebSocket, needs the Origin of Jentera itself.
-func CheckOrigin(publicURL string) fiber.Handler {
+// Requests with an Authorization header do not use the cookie, and those to the paths in
+// public use no login at all.
+func CheckOrigin(publicURL string, public ...string) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		safe := slices.Contains([]string{fiber.MethodGet, fiber.MethodHead}, c.Method()) && !websocket.IsWebSocketUpgrade(c)
-		if !safe && c.Get(fiber.HeaderOrigin) != publicURL {
+		_, app := bearer(c)
+		if !safe && !app && !slices.Contains(public, c.Path()) && c.Get(fiber.HeaderOrigin) != publicURL {
 			return core.NewError(fiber.StatusForbidden, "bad_origin", "Permintaan ini tidak datang dari web Jentera")
 		}
 		return c.Next()
@@ -52,7 +69,7 @@ func (a *Auth) Require(p string) fiber.Handler { return a.RequireAny(p) }
 // RequireAny requires a logged-in user with at least one of the permissions.
 func (a *Auth) RequireAny(permissions ...string) fiber.Handler {
 	return func(c fiber.Ctx) error {
-		id, err := a.svc.Identify(c.Context(), c.Cookies(Cookie))
+		id, err := a.svc.Identify(c.Context(), Token(c))
 		if err != nil {
 			return err
 		}

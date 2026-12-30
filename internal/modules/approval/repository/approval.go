@@ -72,6 +72,13 @@ func (r *Repository) CountPending(ctx context.Context, serverID uuid.UUID) (int,
 	return int(n), err
 }
 
+// Pending returns the ids of all pending requests.
+func (r *Repository) Pending(ctx context.Context) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := r.db.WithContext(ctx).Table("approval.requests").Where("status = ?", approval.StatusPending).Pluck("id", &ids).Error
+	return ids, err
+}
+
 func (r *Repository) Decide(ctx context.Context, request *approval.Record, rule *approval.Rule) (ok bool, err error) {
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		result := tx.Table("approval.requests").Where("id = ? AND status = ? AND expires_at > ?", request.ID, approval.StatusPending, time.Now()).

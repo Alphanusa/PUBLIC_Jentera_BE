@@ -4,6 +4,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/emergency"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 
@@ -39,6 +40,7 @@ type Modules struct {
 	Servers   *server.Service
 	Terminals *terminal.Service
 	Approvals *approval.Service
+	Emergency *emergency.Service
 }
 
 func Init(app *fiber.App, deps Deps) *Modules {

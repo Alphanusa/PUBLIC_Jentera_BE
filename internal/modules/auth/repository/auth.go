@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/alphanusa/public_jentera_be/core/permission"
+	"github.com/alphanusa/public_jentera_be/internal/common"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -29,11 +30,13 @@ type User struct {
 
 func (User) TableName() string { return "auth.users" }
 
-// Login is one logged-in browser.
+// Login is one logged-in browser or app.
 type Login struct {
 	ID           uuid.UUID `gorm:"type:uuid;primaryKey"`
 	UserID       uuid.UUID `gorm:"type:uuid"`
 	User         User
+	App          bool
+	Name         string // of the device
 	TokenHash    []byte
 	Permissions  permission.Set `gorm:"serializer:json"`
 	RefreshToken []byte         // encrypted; nil when the provider gave none
@@ -62,6 +65,20 @@ func (r *Repository) FindLogin(ctx context.Context, tokenHash []byte) (*Login, e
 	var login Login
 	err := r.db.WithContext(ctx).Joins("User").Where("token_hash = ? AND expires_at > ?", tokenHash, time.Now()).First(&login).Error
 	return &login, err
+}
+
+// FindLoginByID returns the login with its user, or core.ErrNotFound when it has ended.
+func (r *Repository) FindLoginByID(ctx context.Context, id uuid.UUID) (*Login, error) {
+	var login Login
+	err := r.db.WithContext(ctx).Joins("User").Where("logins.id = ? AND expires_at > ?", id, time.Now()).First(&login).Error
+	return &login, common.StoreError(err)
+}
+
+// Logins returns the logins of a user, newest first.
+func (r *Repository) Logins(ctx context.Context, userID uuid.UUID) ([]Login, error) {
+	var logins []Login
+	err := r.db.WithContext(ctx).Where("user_id = ? AND expires_at > ?", userID, time.Now()).Order("created_at DESC").Find(&logins).Error
+	return logins, err
 }
 
 // LoginsToCheck returns the logins whose permissions were last read before before.
