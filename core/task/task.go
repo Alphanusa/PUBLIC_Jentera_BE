@@ -721,6 +721,7 @@ func (s *Service) again(t *Record, runs []ai.RunRecord, note string) {
 	}
 	t.Note = strings.Join(parts, "\n\n")
 	t.Status, t.WaitingFor, t.Error, t.Checked, t.EndedAt = Queued, nil, nil, nil, nil
+	t.TriedAt = nil // the runs so far say nothing of the next attempt
 	delete(s.later, t.ID)
 }
 

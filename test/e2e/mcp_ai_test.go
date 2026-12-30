@@ -406,6 +406,30 @@ func TestMCPTasks(t *testing.T) {
 		t.Errorf("after the login: %v", again)
 	}
 
+	// So does a failed task that is tried again: its last agent is no news.
+	list = a.use("create_tasks", create("ulang", one("salin", codex, "/tmp/kerja/b", "biasa", "test -f siap")))["task_list_id"].(string)
+	id := admin.taskIs(list, "salin", "failed")["id"].(string)
+	eventually(t, "the end of the terminal", 10*time.Second, func() bool { return len(account(admin, codex)["active"].([]any)) == 0 })
+	admin.ok("POST", "/v1/ai/accounts/"+codex+"/logout", object{"server_id": server})
+	admin.ok("POST", "/v1/tasks/"+id+"/retry", object{})
+	admin.taskIs(list, "salin", "waiting_login")
+	for range 3 { // each is a reason to look at the tasks
+		admin.ok("POST", "/v1/ai/accounts/"+codex+"/check", nil)
+		time.Sleep(500 * time.Millisecond)
+	}
+	if still := admin.tasks(list)["salin"]; still["status"] != "waiting_login" {
+		t.Errorf("before the login: %v", still)
+	}
+	if out, err := world.Machine("touch /tmp/kerja/b/siap"); err != nil {
+		t.Fatal(out)
+	}
+	if end := loginOn(admin, codex, server, "", true); end["status"] != "succeeded" {
+		t.Fatalf("login = %v", end)
+	}
+	if again := admin.taskIs(list, "salin", "done"); again["attempt"] != 2.0 {
+		t.Errorf("tried again after the login: %v", again)
+	}
+
 	// The emergency stop and people pause a list, and only people go on with it.
 	in = create("empat", one("lama", claude, "/tmp/kerja/a", "LAMA", "true"), one("sesudah", claude, "/tmp/kerja/a", "biasa", "true"))
 	list = a.use("create_tasks", in)["task_list_id"].(string)
