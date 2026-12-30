@@ -32,7 +32,8 @@ func aiMachine(t *testing.T) string {
 	admin := open(t, "admin")
 	made := admin.ok("POST", "/v1/servers", object{"name": "ai-1", "host": "127.0.0.1", "port": 12222, "description": "mesin uji AI"}).object(t)
 	command := made["enrollment"].(object)["command"].(string)
-	if out, err := world.Machine("set -o pipefail; script -qec " + "'" + command + "'" + " /dev/null < <(sleep 1; echo y; sleep 1)"); err != nil {
+	// Another server was installed on this machine before, so there are two questions.
+	if out, err := world.Machine("set -o pipefail; script -qec " + "'" + command + "'" + " /dev/null < <(sleep 1; echo y; sleep 1; echo y; sleep 1)"); err != nil {
 		t.Fatal(out, err)
 	}
 	id := made["server"].(object)["id"].(string)

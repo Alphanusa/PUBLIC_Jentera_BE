@@ -48,6 +48,7 @@ Tool yang membuat sesuatu punya `idempotency_key`: panggilan ulang dengan kunci 
 - Jentera hanya menjalankan CLI resmi. Login disimpan CLI itu di server, dalam satu folder per akun. Jentera menyimpan nama, email, status, dan pemakaian, bukan token atau API key.
 - Login yang sudah ada di mesin muncul sebagai akun **"Bawaan"**. Jentera memakainya tanpa mengubah login atau pengaturannya, dan hanya pemilik server itu yang boleh memakainya.
 - AI yang memimpin memilih akun dan modelnya sendiri. Jentera memberi data (sesi yang berjalan, sisa limit, urutan prioritas server itu), dan menolak pilihan di luar izin. Jentera tidak pernah memilihkan atau mengganti akun.
+- Jentera memulai agent dengan aturan izin bawaan CLI atau pengaturan milik user di server itu, dan tidak pernah menjawab pertanyaannya otomatis. Pertanyaan yang muncul, termasuk "percaya folder ini?" saat akun itu pertama kali memakai sebuah folder, membuat statusnya `waiting_input`. AI yang memimpin atau user menjawabnya di terminal agent.
 - Akun yang loginnya habis diminta dengan `request_login`. AI hanya mendapat link ke halaman Jentera, dan user yang login di sana.
 
 ## Tugas
@@ -73,8 +74,11 @@ Tool yang membuat sesuatu punya `idempotency_key`: panggilan ulang dengan kunci 
 
 Jentera adalah server OAuth-nya sendiri: authorization code dengan PKCE S256, Client ID Metadata Document, dan dynamic client registration sebagai cadangan. Access token berlaku satu jam dan hanya untuk `/mcp`. Refresh token diganti setiap dipakai, dan pemakaian ulang token lama mencabut semua token koneksi itu. Database hanya menyimpan hash-nya.
 
-## Yang belum dicoba
+## Yang sudah dan belum dicoba
 
+Codex 0.180.0 dan Claude Code 2.1.358 yang asli sudah login ke `/mcp` dan membaca daftar tool-nya, dengan dynamic client registration. Yang belum:
+
+- Client ID Metadata Document sungguhan, yaitu cara utama Codex dan Claude Code. Server Jentera harus bisa membuka `https://chatgpt.com` dan `https://claude.ai` untuk membaca dokumen itu.
 - Koneksi dari ChatGPT dan Claude di web, karena butuh alamat yang terbuka di internet.
 - Akun langganan sungguhan. Login, limit, dan pekerjaan agent diuji dengan CLI tiruan, dan hook, pesan kesalahan, serta alur loginnya dicocokkan dengan Codex 0.180.0 dan Claude Code 2.1.358 yang asli tanpa akun.
 - Agent di PC Windows. Di sana Jentera tidak tahu apa yang sedang dikerjakan agent, jadi tugas baru dianggap selesai setelah programnya berakhir.
