@@ -63,3 +63,24 @@ func Actor(ctx context.Context) Ref {
 	actor, _ := ctx.Value(actorKey{}).(Ref)
 	return actor
 }
+
+// Via is the AI connection, and the chat in it, through which the actor acts. The
+// connection comes from its token. The chat is what the AI says it is, so it serves to
+// group and to tell apart, never to decide what is allowed.
+type Via struct {
+	Connection Ref
+	Chat       *Ref
+}
+
+type viaKey struct{}
+
+// WithVia returns a copy of ctx for what an AI does.
+func WithVia(ctx context.Context, via Via) context.Context {
+	return context.WithValue(ctx, viaKey{}, via)
+}
+
+// ViaFrom returns the Via stored in ctx, or a zero one when a person acts.
+func ViaFrom(ctx context.Context) Via {
+	via, _ := ctx.Value(viaKey{}).(Via)
+	return via
+}

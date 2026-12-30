@@ -167,6 +167,7 @@ func main() {
 		modules.Audit.StartCleanup(lifetime, time.Hour, days)
 	}
 	modules.Logins.StartChecks(lifetime)
+	modules.Apps.StartCleanup(lifetime)
 	if err := modules.Push.Start(lifetime); err != nil {
 		log.Fatal(err)
 	}

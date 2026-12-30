@@ -1,0 +1,84 @@
+# MCP untuk aplikasi AI
+
+Jentera punya satu alamat MCP, yaitu `PUBLIC_URL/mcp`. ChatGPT, Claude, Codex, dan Claude Code memakai alamat yang sama. Alamat itu bukan rahasia: aplikasi baru bisa berbuat sesuatu setelah user login ke Jentera dan menyetujui koneksinya.
+
+## Menyambungkan
+
+Tempel alamatnya di pengaturan konektor ChatGPT atau Claude. Untuk Claude Code dan Codex:
+
+```bash
+claude mcp add --transport http jentera https://jentera.contoh.id/mcp   # lalu /mcp di dalam Claude Code untuk login
+codex mcp add jentera --url https://jentera.contoh.id/mcp
+```
+
+Browser membuka Jentera. User memilih server, folder, akun AI, dan kemampuan (`terminal`, `files`, `agent`), lalu menekan Izinkan. User butuh `mcp:manage`.
+
+- Setiap persetujuan membuat satu koneksi dengan izinnya sendiri. Izin dibaca ulang pada setiap permintaan, jadi perubahan di "Atur akses" langsung berlaku.
+- Koneksi tidak pernah boleh lebih dari pemiliknya. Kalau pemiliknya kehilangan `mcp:manage`, koneksinya terblokir.
+- AI tidak bisa menyetujui sudo, mengubah izin, membaca secret, atau melihat terminal login akun AI, walaupun pemilik koneksinya admin.
+- **Batas folder** berlaku untuk tool file dan folder awal terminal, command, agent, dan tugas. Command di terminal tetap bisa membuka folder lain yang boleh dibaca user `jentera` di server itu. Kalau AI harus benar-benar dibatasi, jangan beri `terminal`.
+- **Putuskan** langsung mencabut token dan menjeda tugasnya. Terminal yang sedang berjalan tidak dimatikan.
+
+## Cara AI bekerja
+
+1. `register_controller` mendaftarkan chat dengan sebuah nama, dan nama project kalau ada. Semua tool lain memakai `controller_id` yang dikembalikan. Chat baru menemukan pekerjaan lama lewat `get_work_context`.
+2. `list_servers` memperlihatkan server beserta deskripsi tujuannya. Yang belum diizinkan diminta dengan `request_access`, dan user yang menjawab.
+3. Terminal yang dibuka AI dikendalikan chat itu. User bisa mengambil alih kapan saja, dan chat lain memintanya dengan `request_handover`.
+4. Command root ditulis `jentera-sudo ...`, dan menunggu persetujuan seperti biasa.
+5. Tool yang membuka, mengirim, atau menulis sesuatu punya `purpose` opsional, yaitu alasan singkat yang terlihat user.
+
+Tool yang membuat sesuatu punya `idempotency_key`: panggilan ulang dengan kunci yang sama mengembalikan hasil pertama.
+
+## Tool
+
+| Untuk | Tool |
+|---|---|
+| Chat dan project | `register_controller`, `get_controller`, `list_projects`, `get_work_context` |
+| Akses | `request_access`, `get_access_request` |
+| Server | `list_servers`, `get_server`, `test_connection` |
+| Terminal | `open_session`, `list_sessions`, `get_session`, `read_output`, `wait_for_session`, `send_input`, `send_keys`, `resize_terminal`, `interrupt_session`, `close_session`, `get_session_owner`, `request_handover` |
+| Command | `exec_command`, `get_command`, `cancel_command` |
+| File | `list_directory`, `stat_file`, `read_file`, `download_file`, `write_file`, `upload_file`, `mkdir`, `rename_file`, `delete_file` |
+| Agent | `list_ai_accounts`, `list_models`, `request_login`, `start_agent`, `get_agent_status`, `send_agent_prompt` |
+| Tugas | `create_tasks`, `list_tasks`, `get_task`, `wait_for_tasks`, `record_task_update`, `retry_task`, `pause_tasks`, `cancel_tasks` |
+| Catatan | `list_approvals`, `get_approval`, `get_audit_events` |
+
+## Akun Codex dan Claude Code
+
+- Jentera hanya menjalankan CLI resmi. Login disimpan CLI itu di server, dalam satu folder per akun. Jentera menyimpan nama, email, status, dan pemakaian, bukan token atau API key.
+- Login yang sudah ada di mesin muncul sebagai akun **"Bawaan"**. Jentera memakainya tanpa mengubah login atau pengaturannya, dan hanya pemilik server itu yang boleh memakainya.
+- AI yang memimpin memilih akun dan modelnya sendiri. Jentera memberi data (sesi yang berjalan, sisa limit, urutan prioritas server itu), dan menolak pilihan di luar izin. Jentera tidak pernah memilihkan atau mengganti akun.
+- Jentera memulai agent dengan aturan izin bawaan CLI atau pengaturan milik user di server itu, dan tidak pernah menjawab pertanyaannya otomatis. Pertanyaan yang muncul, termasuk "percaya folder ini?" saat akun itu pertama kali memakai sebuah folder, membuat statusnya `waiting_input`. AI yang memimpin atau user menjawabnya di terminal agent.
+- Akun yang loginnya habis diminta dengan `request_login`. AI hanya mendapat link ke halaman Jentera, dan user yang login di sana.
+
+## Tugas
+
+`create_tasks` membuat satu daftar. Setiap tugas dikerjakan agent baru, dan mulai setelah semua tugas di `depends_on` selesai.
+
+| Agent selesai, lalu | Status | Tugas yang menunggunya |
+|---|---|---|
+| `check_command` berhasil | `done` | Mulai sendiri |
+| `check_command` gagal | `failed` | Tetap menunggu |
+| tidak ada `check_command` | `review` | Menunggu `record_task_update` dari AI, atau jawaban user |
+
+- Antrean berjalan terus walaupun chat pembuatnya sudah ditutup.
+- Izin koneksi, server, folder, akun, dan model dicek lagi saat setiap tugas mulai.
+- Terminal tugas ditutup setelah agent selesai, supaya akunnya bebas. Selama user memegang kendali terminalnya, tugas menunggu.
+- AI boleh mengulangi tugas paling banyak dua kali. Dengan akun yang sama, agent melanjutkan percakapannya dan diberi tahu output pemeriksaan yang gagal.
+- Akun cadangan hanya dipakai kalau akun utamanya penuh saat tugas akan mulai, bukan karena limit.
+- Kalau login habis di tengah tugas, tugas itu menunggu dan dilanjutkan dengan percakapan yang sama setelah user login lagi.
+- Stop darurat dan pemutusan koneksi menjeda daftar. Hanya user yang bisa melanjutkannya.
+- Jentera tidak membuat git worktree. AI yang memimpin membuatnya dulu dengan `exec_command` untuk tugas yang mengubah kode bersamaan.
+
+## Login koneksi
+
+Jentera adalah server OAuth-nya sendiri: authorization code dengan PKCE S256, Client ID Metadata Document, dan dynamic client registration sebagai cadangan. Access token berlaku satu jam dan hanya untuk `/mcp`. Refresh token diganti setiap dipakai, dan pemakaian ulang token lama mencabut semua token koneksi itu. Database hanya menyimpan hash-nya.
+
+## Yang sudah dan belum dicoba
+
+Codex 0.180.0 dan Claude Code 2.1.358 yang asli sudah login ke `/mcp` dan membaca daftar tool-nya, dengan dynamic client registration. Keduanya juga sudah menjalankan daftar tugas lewat Jentera di server tiruan, dengan API key dan model tiruan: status, pertanyaan "percaya folder ini?", limit, login yang ditolak, dan pemakaian token terbaca. Yang belum:
+
+- Client ID Metadata Document sungguhan, yaitu cara utama Codex dan Claude Code. Server Jentera harus bisa membuka `https://chatgpt.com` dan `https://claude.ai` untuk membaca dokumen itu.
+- Koneksi dari ChatGPT dan Claude di web, karena butuh alamat yang terbuka di internet.
+- Akun langganan sungguhan. Alur login lewat link dan sisa limit langganan hanya diuji dengan CLI tiruan, yang dicocokkan dengan CLI asli tanpa akun.
+- Agent di PC Windows. Di sana Jentera tidak tahu apa yang sedang dikerjakan agent, jadi tugas baru dianggap selesai setelah programnya berakhir.

@@ -72,6 +72,12 @@ func (r *Repository) CountPending(ctx context.Context, serverID uuid.UUID) (int,
 	return int(n), err
 }
 
+func (r *Repository) OfConnection(ctx context.Context, connectionID uuid.UUID, limit int) ([]approval.Record, error) {
+	var rows []approval.Record
+	err := r.requests(ctx).Where("connection_id = ?", connectionID).Order("created_at DESC").Limit(limit).Find(&rows).Error
+	return rows, err
+}
+
 // Pending returns the ids of all pending requests.
 func (r *Repository) Pending(ctx context.Context) ([]uuid.UUID, error) {
 	var ids []uuid.UUID

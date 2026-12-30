@@ -2,22 +2,34 @@ package router
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/adaptor"
+	"github.com/google/uuid"
 
 	"github.com/alphanusa/public_jentera_be/api"
 	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/action"
+	"github.com/alphanusa/public_jentera_be/core/ai"
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
 	"github.com/alphanusa/public_jentera_be/core/files"
+	"github.com/alphanusa/public_jentera_be/core/mcp"
 	"github.com/alphanusa/public_jentera_be/core/permission"
 	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
+	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 	"github.com/alphanusa/public_jentera_be/internal/common"
 	"github.com/alphanusa/public_jentera_be/internal/common/types"
+	actioncontroller "github.com/alphanusa/public_jentera_be/internal/modules/action/controller"
+	actionrepo "github.com/alphanusa/public_jentera_be/internal/modules/action/repository"
+	aicontroller "github.com/alphanusa/public_jentera_be/internal/modules/ai/controller"
+	airepo "github.com/alphanusa/public_jentera_be/internal/modules/ai/repository"
 	approvalcontroller "github.com/alphanusa/public_jentera_be/internal/modules/approval/controller"
 	approvalrepo "github.com/alphanusa/public_jentera_be/internal/modules/approval/repository"
 	auditcontroller "github.com/alphanusa/public_jentera_be/internal/modules/audit/controller"
@@ -26,10 +38,13 @@ import (
 	authmw "github.com/alphanusa/public_jentera_be/internal/modules/auth/middleware"
 	authrepo "github.com/alphanusa/public_jentera_be/internal/modules/auth/repository"
 	authservice "github.com/alphanusa/public_jentera_be/internal/modules/auth/service"
+	connectioncontroller "github.com/alphanusa/public_jentera_be/internal/modules/connection/controller"
+	connectionrepo "github.com/alphanusa/public_jentera_be/internal/modules/connection/repository"
 	emergencycontroller "github.com/alphanusa/public_jentera_be/internal/modules/emergency/controller"
 	emergencyrepo "github.com/alphanusa/public_jentera_be/internal/modules/emergency/repository"
 	"github.com/alphanusa/public_jentera_be/internal/modules/events"
 	filescontroller "github.com/alphanusa/public_jentera_be/internal/modules/files/controller"
+	"github.com/alphanusa/public_jentera_be/internal/modules/oauth"
 	pushcontroller "github.com/alphanusa/public_jentera_be/internal/modules/push/controller"
 	pushrepo "github.com/alphanusa/public_jentera_be/internal/modules/push/repository"
 	pushservice "github.com/alphanusa/public_jentera_be/internal/modules/push/service"
@@ -38,6 +53,8 @@ import (
 	servercontroller "github.com/alphanusa/public_jentera_be/internal/modules/server/controller"
 	serverrepo "github.com/alphanusa/public_jentera_be/internal/modules/server/repository"
 	settingscontroller "github.com/alphanusa/public_jentera_be/internal/modules/settings/controller"
+	taskcontroller "github.com/alphanusa/public_jentera_be/internal/modules/task/controller"
+	taskrepo "github.com/alphanusa/public_jentera_be/internal/modules/task/repository"
 	terminalcontroller "github.com/alphanusa/public_jentera_be/internal/modules/terminal/controller"
 	terminalrepo "github.com/alphanusa/public_jentera_be/internal/modules/terminal/repository"
 )
@@ -45,7 +62,7 @@ import (
 // RouterV1 builds every module and registers its routes under /v1.
 func RouterV1(app *fiber.App, deps Deps) *Modules {
 	env := common.ENV
-	app.Use(authmw.CheckOrigin(env.PUBLIC_URL, "/v1/auth/app/token", "/v1/agent/connect"))
+	app.Use(authmw.CheckOrigin(env.PUBLIC_URL, slices.Concat([]string{"/v1/auth/app/token", "/v1/agent/connect", "/mcp"}, oauth.Paths)...))
 	router := app.Group("/v1")
 	router.Get("/info", func(c fiber.Ctx) error {
 		return c.JSON(types.Response{Message: "Jentera", Data: fiber.Map{"name": env.JENTERA_NAME, "api_version": api.Version(), "apps_url": env.APPS_URL}})
@@ -72,7 +89,48 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 			modules.Terminals.ReleaseAll(ctx, user)
 		}
 	})
+	registerConnections(app, router, deps, modules, auth)
 	return modules
+}
+
+// registerConnections builds what lets AI apps in over MCP. Those apps have to reach
+// Jentera and log in there, so the Local workspace does without.
+func registerConnections(app *fiber.App, router fiber.Router, deps Deps, m *Modules, auth *authmw.Auth) {
+	env := common.ENV
+	connectionRepo := connectionrepo.New(deps.DB)
+	connections := connection.New(connectionRepo, m.Logins, m.Servers.Name, m.Audit, m.hub)
+	m.Logins.OnEnd(connections.HasOwner)
+	connections.Accounts(m.AI.Name)
+	connections.OnRenamed(func(ctx context.Context) { m.Terminals.Refresh(ctx, nil) })
+	connections.OnHandover(m.Terminals.Handover)
+	m.Tasks = task.New(task.Deps{Repo: taskrepo.New(deps.DB), AI: m.AI, Terminals: m.Terminals, Servers: m.Servers, Actions: m.Actions, Connections: connections,
+		Emergency: m.Emergency, Audit: m.Audit, Events: m.hub, Notify: func(ctx context.Context, ownerID uuid.UUID, l *task.ListRecord, t *task.Record) {
+			m.Push.Send(ctx, taskNotification(ownerID, l, t))
+		}})
+	m.AI.Queued(taskrepo.New(deps.DB).Queued)
+	m.Emergency.OnStop(m.Tasks)
+	connections.OnRevoked(func(ctx context.Context, id uuid.UUID) {
+		m.Tasks.ConnectionEnded(ctx, id)
+		m.Actions.StopConnection(id)
+	})
+	m.AI.Chats(connectionRepo.ChatAccounts)
+	m.Apps = oauth.New(oauth.NewRepository(deps.DB), connections, oauth.NewDocumentClient(), env.PUBLIC_URL)
+
+	tools := mcp.New(mcp.Deps{Files: m.files, Tokens: m.Apps, Connections: connections, Servers: m.Servers, Terminals: m.Terminals, Sessions: terminalrepo.New(deps.DB).Recent,
+		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, Tasks: m.Tasks, AuditLog: auditrepo.New(deps.DB).OfConnection,
+		Name: env.JENTERA_NAME, Version: api.Version(), URL: env.PUBLIC_URL, MetadataURL: env.PUBLIC_URL + oauth.MetadataPath,
+		LoginWanted: func(ctx context.Context, userID, accountID uuid.UUID, what, page string) {
+			m.Push.Send(ctx, pushservice.Notification{UserID: userID, Kind: pushservice.KindAILogin, ID: accountID, Title: "AI meminta login akun", Body: what, Path: page})
+		}})
+	handler := adaptor.HTTPHandler(tools.Handler())
+	app.Post("/mcp", handler)
+	app.Get("/mcp", handler)
+	app.Delete("/mcp", handler)
+
+	connectioncontroller.Register(router, connections, auth)
+	oauth.Register(app, router, m.Apps, auth, deps.Cache)
+	actioncontroller.Register(router, actionrepo.New(deps.DB), auth)
+	taskcontroller.Register(router, m.Tasks, taskrepo.New(deps.DB), auth)
 }
 
 // setup is what differs between a Jentera server and the Local workspace of the desktop
@@ -93,8 +151,12 @@ func register(router fiber.Router, deps Deps, setup setup, auditLog *audit.Servi
 	terminals := terminal.New(terminalRepo, servers, auditLog, hub, recordings, setup.maxSessions)
 	approvalRepo := approvalrepo.New(deps.DB)
 	stop := emergency.New(emergencyrepo.New(deps.DB), auditLog, hub)
-	approvals := approval.New(approvalRepo, servers, terminals, stop, auditLog, hub)
+	actions := action.New(actionrepo.New(deps.DB), servers, auditLog)
+	approvals := approval.New(approvalRepo, servers, origins{terminals, actions}, stop, auditLog, hub)
 	stop.OnStop(approvals)
+	stop.OnStop(terminals)
+	stop.OnStop(actions)
+	terminals.OnHalted(stop.Changed)
 	approvals.OnPending(func(ctx context.Context, request *approval.Approval) {
 		body := "Ada command yang menunggu persetujuan di " + request.Server.Name
 		if request.Session != nil {
@@ -104,19 +166,87 @@ func register(router fiber.Router, deps Deps, setup setup, auditLog *audit.Servi
 			Title: "Izin sudo diminta", Body: body, Path: "/izin?id=" + request.ID.String(), ExpiresAt: &request.ExpiresAt})
 	})
 
+	agents := ai.New(airepo.New(deps.DB), servers, terminals, auditLog, hub)
+	terminals.OnAgents(agents.Agents)
+	terminals.OnEnded(agents.SessionEnded)
+	agents.OnRun(func(ctx context.Context, r *ai.RunRecord) { notifyRun(ctx, setup, r) })
+
 	servers.OnSudo(approvals.Serve)
 	servers.OnDeleted(terminals.ServerDeleted)
 	servers.OnLocalControl(terminals.LocalControl)
+	servers.OnConnected(agents.Connected)
 
+	serverFiles := files.New(servers, auditLog)
 	servercontroller.Register(router, servers, auth)
-	filescontroller.Register(router, files.New(servers, auditLog), auth)
+	filescontroller.Register(router, serverFiles, auth)
 	terminalcontroller.Register(deps.Lifetime, router, terminals, terminalRepo, auth)
 	approvalcontroller.Register(router, approvals, approvalRepo, auth, confirmer)
 	recordingcontroller.Register(router, recordings, terminals, auth)
 	settingscontroller.Register(router, approvals, recordings, auth, confirmer)
 	emergencycontroller.Register(router, stop, auth)
+	aicontroller.Register(router, agents, airepo.New(deps.DB), auth)
 	auditcontroller.Register(router, auditrepo.New(deps.DB), auth)
 	events.Register(deps.Lifetime, router, hub, auth)
 
-	return &Modules{Audit: auditLog, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop, Recordings: recordings}
+	return &Modules{Audit: auditLog, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop, Recordings: recordings, Actions: actions, AI: agents,
+		files: serverFiles, hub: hub}
+}
+
+// notifyRun tells who started an agent that it needs them.
+func notifyRun(ctx context.Context, setup setup, r *ai.RunRecord) {
+	n := pushservice.Notification{UserID: r.StartedByID, ID: r.ID, Body: r.SessionName + " di " + r.ServerName}
+	if r.SessionID != nil {
+		n.Path = "/sesi/" + r.SessionID.String()
+	}
+	switch {
+	case r.TaskID != nil: // the task tells
+		return
+	case r.State == ai.LoggedOut:
+		n.Kind, n.Title, n.Path = pushservice.KindAILogin, "Akun AI perlu login", "/akun-ai/login?account="+r.AccountID.String()+"&server="+r.ServerID.String()
+	case r.State == ai.WaitingInput:
+		n.Kind, n.Title = pushservice.KindAgentWaiting, "Agent menunggu jawaban"
+	case r.State == ai.Limited:
+		n.Kind, n.Title = pushservice.KindAgentWaiting, "Agent kena limit akun"
+	case r.State == ai.Idle && r.Turns > 0:
+		n.Kind, n.Title = pushservice.KindAgentDone, "Agent selesai"
+	case r.State == ai.Failed:
+		n.Kind, n.Title = pushservice.KindAgentFailed, "Agent berhenti karena gagal"
+	default:
+		return
+	}
+	setup.notify(ctx, n)
+}
+
+// taskNotification tells the owner of a list what a task waits for. Without a task the
+// whole list is done.
+func taskNotification(ownerID uuid.UUID, l *task.ListRecord, t *task.Record) pushservice.Notification {
+	n := pushservice.Notification{UserID: ownerID, ID: l.ID, Kind: pushservice.KindAgentDone, Title: "Semua tugas selesai", Body: l.Title, Path: "/tugas"}
+	if t == nil {
+		return n
+	}
+	n.ID, n.Body, n.Path = t.ID, t.Title+" di "+t.ServerName, "/tugas/"+t.ID.String()
+	switch t.Status {
+	case task.WaitingLogin:
+		n.Kind, n.Title, n.Path = pushservice.KindAILogin, "Tugas menunggu login akun AI", "/akun-ai/login?account="+t.AccountID.String()+"&server="+t.ServerID.String()
+	case task.WaitingInput:
+		n.Kind, n.Title = pushservice.KindAgentWaiting, "Tugas menunggu kamu"
+	case task.Failed:
+		n.Kind, n.Title = pushservice.KindAgentFailed, "Tugas gagal"
+	case task.Review:
+		n.Title = "Tugas menunggu pemeriksaan"
+	}
+	return n
+}
+
+// origins finds the session or command that asks for sudo.
+type origins struct {
+	terminals *terminal.Service
+	actions   *action.Service
+}
+
+func (o origins) Origin(ctx context.Context, serverID uuid.UUID, sessionID, loginID string) approval.Origin {
+	if via, ok := o.actions.Origin(serverID, sessionID); ok {
+		return approval.Origin{Check: "unknown", Via: via}
+	}
+	return o.terminals.Origin(ctx, serverID, sessionID, loginID)
 }

@@ -2,11 +2,15 @@ package router
 
 import (
 	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/action"
+	"github.com/alphanusa/public_jentera_be/core/ai"
 	"github.com/alphanusa/public_jentera_be/core/approval"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
+	"github.com/alphanusa/public_jentera_be/core/files"
 	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
+	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 
 	"context"
@@ -17,6 +21,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/internal/common"
 	"github.com/alphanusa/public_jentera_be/internal/common/types"
 	authservice "github.com/alphanusa/public_jentera_be/internal/modules/auth/service"
+	"github.com/alphanusa/public_jentera_be/internal/modules/oauth"
 	pushservice "github.com/alphanusa/public_jentera_be/internal/modules/push/service"
 
 	"github.com/gofiber/fiber/v3"
@@ -35,7 +40,8 @@ type Deps struct {
 	Agent    *server.AgentFiles
 }
 
-// Modules are the services whose background work cmd/api starts.
+// Modules are the services whose background work cmd/api starts. The Local workspace has
+// no Logins, Push, Apps, and Tasks.
 type Modules struct {
 	Audit      *audit.Service
 	Logins     *authservice.Service
@@ -44,7 +50,15 @@ type Modules struct {
 	Approvals  *approval.Service
 	Emergency  *emergency.Service
 	Recordings *recording.Service
+	Actions    *action.Service
+	AI         *ai.Service
 	Push       *pushservice.Service
+	Apps       *oauth.Service
+	Tasks      *task.Service
+
+	// Shared with the modules that only a server has.
+	files *files.Service
+	hub   *core.Events
 }
 
 // Start starts the work that goes on until lifetime ends, except that of the logins, the
@@ -61,6 +75,21 @@ func (m *Modules) Start(lifetime context.Context) error {
 	// The terminals first: they wait for their servers to connect.
 	if err := m.Terminals.Start(lifetime); err != nil {
 		return err
+	}
+	if err := m.Actions.Start(lifetime); err != nil {
+		return err
+	}
+	// Ctrl+C may not have reached every session before Jentera stopped.
+	if m.Emergency.Check() != nil {
+		_ = m.Terminals.Halt(lifetime)
+	}
+	if err := m.AI.Start(lifetime); err != nil {
+		return err
+	}
+	if m.Tasks != nil {
+		if err := m.Tasks.Start(lifetime); err != nil {
+			return err
+		}
 	}
 	return m.Servers.Start(lifetime)
 }

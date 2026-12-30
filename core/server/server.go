@@ -51,6 +51,8 @@ type Service struct {
 	install   InstallFunc // nil: servers fetch their script from publicURL
 	deleted   func(id uuid.UUID)
 
+	onConnected func(ctx context.Context, id uuid.UUID)
+
 	localControl func(serverID uuid.UUID, c LocalControl)
 
 	mu    sync.Mutex
@@ -234,6 +236,9 @@ func (s *Service) Create(ctx context.Context, in Input) (*Created, error) {
 	}
 	if row.Environment == "" {
 		row.Environment = "development"
+	}
+	if by := core.Actor(ctx); by.ID != uuid.Nil {
+		row.CreatedByID, row.CreatedByName = &by.ID, &by.Name
 	}
 	if err := s.newKeys(row); err != nil {
 		return nil, err
@@ -514,7 +519,7 @@ func (s *Service) Check(ctx context.Context, id uuid.UUID) (*Server, error) {
 		slog.Warn("Readiness check failed", "server_id", id, "error", err)
 		return nil, errNotConnected
 	}
-	s.publish(ctx, id)
+	s.nowConnected(l.ctx, id)
 	return s.Get(ctx, id)
 }
 
@@ -570,6 +575,15 @@ func (s *Service) ID() uuid.UUID {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.id
+}
+
+// Owner returns who added the server, or nil when that is not known.
+func (s *Service) Owner(ctx context.Context, id uuid.UUID) (*core.Ref, error) {
+	row, err := s.repo.Find(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return core.RefOf(row.CreatedByID, row.CreatedByName), nil
 }
 
 // Name returns the server's name.

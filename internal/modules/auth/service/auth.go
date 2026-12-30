@@ -54,6 +54,7 @@ type Service struct {
 	config   Config
 
 	confirmed map[string]ConfirmedFunc
+	keeps     func(ctx context.Context, userID uuid.UUID) (bool, error)
 	lost      []func(ctx context.Context, user core.Ref, remaining permission.Set)
 }
 
@@ -94,6 +95,16 @@ func (s *Service) OnConfirmed(kind string, f ConfirmedFunc) { s.confirmed[kind] 
 // left. Call it before serving requests.
 func (s *Service) OnPermissionsLost(f func(ctx context.Context, user core.Ref, remaining permission.Set)) {
 	s.lost = append(s.lost, f)
+}
+
+// OnEnd registers f, which says whether something acts for a user after their last login
+// ended. Their permissions are then still read from the provider. Call it before serving
+// requests.
+func (s *Service) OnEnd(f func(ctx context.Context, userID uuid.UUID) (bool, error)) { s.keeps = f }
+
+// Permissions returns what a user may do as last read from the provider.
+func (s *Service) Permissions(ctx context.Context, userID uuid.UUID) (permission.Set, error) {
+	return s.repo.Permissions(ctx, userID)
 }
 
 // flow is one trip to the provider and back, kept for flowTTL.
@@ -397,12 +408,45 @@ func (s *Service) Logout(ctx context.Context, token string) (string, error) {
 	return s.provider.logoutURL(ctx, s.config.PublicURL+"/masuk"), s.end(ctx, login)
 }
 
-// end deletes a login and gives up its access at the provider.
+// end ends a login that a person gave up.
 func (s *Service) end(ctx context.Context, login *repository.Login) error {
-	if err := s.repo.DeleteLogin(ctx, login.ID); err != nil {
+	if err := s.retire(ctx, login); err != nil {
 		return err
 	}
 	s.audit.Record(ctx, audit.Entry{Action: "auth.logout", Details: map[string]any{"device": login.Name}})
+	return nil
+}
+
+// needed reports whether login is the last one of a user for whom something still acts.
+func (s *Service) needed(ctx context.Context, login *repository.Login) (bool, error) {
+	if login.RefreshToken == nil || s.keeps == nil {
+		return false, nil
+	}
+	others, err := s.repo.OtherLogins(ctx, login)
+	if err != nil || others {
+		return false, err
+	}
+	return s.keeps(ctx, login.UserID)
+}
+
+// retire takes a login away from its device: it goes on in the background when it is
+// needed there, and else gives up its access at the provider.
+func (s *Service) retire(ctx context.Context, login *repository.Login) error {
+	needed, err := s.needed(ctx, login)
+	if err != nil {
+		return err
+	}
+	if needed {
+		return s.repo.ToBackground(ctx, login.ID, core.HashToken(core.RandomToken()))
+	}
+	return s.drop(ctx, login)
+}
+
+// drop deletes a login and gives up its access at the provider.
+func (s *Service) drop(ctx context.Context, login *repository.Login) error {
+	if err := s.repo.DeleteLogin(ctx, login.ID); err != nil {
+		return err
+	}
 	if login.RefreshToken != nil {
 		refresh, err := s.vault.Open("refresh "+login.ID.String(), login.RefreshToken)
 		if err == nil {
@@ -433,8 +477,12 @@ func (s *Service) StartChecks(ctx context.Context) {
 }
 
 func (s *Service) checkAll(ctx context.Context) {
-	if err := s.repo.DeleteExpiredLogins(ctx); err != nil && ctx.Err() == nil {
-		log.Errorw("Deleting expired logins failed", "error", err)
+	expired, err := s.repo.ExpiredLogins(ctx)
+	for i := range expired {
+		err = errors.Join(err, s.retire(ctx, &expired[i]))
+	}
+	if err != nil && ctx.Err() == nil {
+		log.Errorw("Ending expired logins failed", "error", err)
 	}
 	logins, err := s.repo.LoginsToCheck(ctx, time.Now().Add(-s.config.CheckEvery))
 	if err != nil {
@@ -448,7 +496,16 @@ func (s *Service) checkAll(ctx context.Context) {
 			return
 		}
 		// Once sent, a rotated refresh token must be stored, also during shutdown.
-		if err := s.check(context.WithoutCancel(ctx), &logins[i]); err != nil {
+		ctx := context.WithoutCancel(ctx)
+		if logins[i].Background {
+			if needed, err := s.needed(ctx, &logins[i]); err == nil && !needed {
+				if err := s.drop(ctx, &logins[i]); err != nil {
+					log.Warnw("Ending a background login failed", "error", err)
+				}
+				continue
+			}
+		}
+		if err := s.check(ctx, &logins[i]); err != nil {
 			log.Warnw("Permission check failed, keeping the last known permissions", "error", err)
 		}
 	}

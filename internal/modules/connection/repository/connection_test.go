@@ -1,0 +1,252 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/connection"
+	"github.com/alphanusa/public_jentera_be/core/permission"
+	"github.com/alphanusa/public_jentera_be/internal/common/pgtest"
+	auditrepo "github.com/alphanusa/public_jentera_be/internal/modules/audit/repository"
+)
+
+type owners map[uuid.UUID]permission.Set
+
+func (o owners) Permissions(_ context.Context, id uuid.UUID) (permission.Set, error) {
+	return o[id], nil
+}
+
+type fixture struct {
+	*testing.T
+	svc    *connection.Service
+	owners owners
+	server core.Ref
+	user   core.Ref
+	ctx    context.Context
+}
+
+func setup(t *testing.T) *fixture {
+	db := pgtest.DB(t)
+	f := &fixture{T: t, owners: owners{}, server: core.Ref{ID: core.NewID(), Name: "dev-1"}, user: core.Ref{ID: core.NewID(), Name: "Dana"}}
+	f.owners[f.user.ID] = permission.All
+	f.ctx = core.WithActor(context.Background(), f.user)
+	servers := func(_ context.Context, id uuid.UUID) (string, error) {
+		if id != f.server.ID {
+			return "", core.ErrNotFound
+		}
+		return f.server.Name, nil
+	}
+	f.svc = connection.New(New(db), f.owners, servers, audit.New(auditrepo.New(db)), core.NewEvents())
+	return f
+}
+
+func (f *fixture) connect(app connection.App, access connection.Access) *connection.Grant {
+	f.Helper()
+	row, err := f.svc.Approve(f.ctx, "client", app, nil, "", access)
+	f.must(err)
+	return f.grant(row.ID)
+}
+
+func (f *fixture) grant(id uuid.UUID) *connection.Grant {
+	f.Helper()
+	g, err := f.svc.Grant(f.ctx, id)
+	f.must(err)
+	return g
+}
+
+func (f *fixture) must(err error) {
+	f.Helper()
+	if err != nil {
+		f.Fatal(err)
+	}
+}
+
+func (f *fixture) chat(g *connection.Grant, project, label string) *connection.ChatRecord {
+	f.Helper()
+	chat, err := f.svc.Register(f.ctx, g, connection.Registration{Label: label, Project: project})
+	f.must(err)
+	return chat
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func TestChats(t *testing.T) {
+	f := setup(t)
+	app := connection.App{Name: "Claude", Host: core.NewID().String()} // the projects of another test are not ours
+	g, other := f.connect(app, connection.Access{}), f.connect(app, connection.Access{})
+
+	first := f.chat(g, "Jentera", "Buat login")
+	if first.ProjectName == nil || *first.ProjectName != "Jentera" || first.ConnectionLabel != "Claude" {
+		t.Fatalf("%+v", first)
+	}
+	if again := f.chat(g, "Jentera", "Buat login"); again.ID != first.ID {
+		t.Error("the same chat was registered twice")
+	}
+	second := f.chat(other, "Jentera", "Buat login")
+	if second.ID == first.ID || *second.ProjectID != *first.ProjectID {
+		t.Error("two accounts of an app share a project, and not a chat")
+	}
+	if _, err := f.svc.Chat(f.ctx, other, first.ID); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("a chat of another connection: %v", err)
+	}
+	if _, err := f.svc.Register(f.ctx, other, connection.Registration{ID: &first.ID}); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("taking a chat of another connection: %v", err)
+	}
+
+	// What a user corrected stays when the chat registers again.
+	_, err := f.svc.RenameProject(f.ctx, *first.ProjectID, "Jentera BE")
+	f.must(err)
+	_, err = f.svc.UpdateChat(f.ctx, first.ID, connection.ChatChange{Label: ptr("Login")})
+	f.must(err)
+	if again := f.chat(g, "Jentera", "Buat login"); again.ID != first.ID || again.Label != "Login" || *again.ProjectName != "Jentera BE" {
+		t.Errorf("the correction is gone: %+v", again)
+	}
+	var none *uuid.UUID
+	_, err = f.svc.UpdateChat(f.ctx, first.ID, connection.ChatChange{ProjectID: &none})
+	f.must(err)
+	if again := f.chat(g, "Jentera", "Buat login"); again.ProjectID != nil {
+		t.Error("the chat went back to its project")
+	}
+
+	p, err := f.svc.Project(f.ctx, *second.ProjectID)
+	f.must(err)
+	if p.Name != "Jentera BE" || p.OriginalName != "Jentera" || len(p.Chats) != 1 || p.Chats[0].ID != second.ID {
+		t.Errorf("%+v", p)
+	}
+	if _, err := f.svc.RenameProject(f.ctx, core.NewID(), "x"); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("an unknown project: %v", err)
+	}
+	c, err := f.svc.Get(f.ctx, connection.Viewer{ID: f.user.ID}, g.Connection.ID)
+	f.must(err)
+	if c.Chats != 1 || c.Status != "active" {
+		t.Errorf("%+v", c)
+	}
+}
+
+func TestAccessRequests(t *testing.T) {
+	f := setup(t)
+	app := connection.App{Name: "Codex"}
+	g := f.connect(app, connection.Access{Folders: []string{"/srv/app"}, Capabilities: []string{connection.Files}})
+	chat := f.chat(g, "", "Tugas")
+	ref := &core.Ref{ID: chat.ID, Name: chat.Label}
+	viewer := connection.Viewer{ID: f.user.ID}
+	ask := func(kind string, object *core.Ref, folder *string) *connection.AccessRequest {
+		t.Helper()
+		r, err := f.svc.RequestAccess(f.ctx, g, ref, kind, object, folder, "butuh")
+		f.must(err)
+		return r
+	}
+
+	server := ask(connection.KindServer, &f.server, nil)
+	if again := ask(connection.KindServer, &f.server, nil); again.ID != server.ID {
+		t.Error("the same request twice")
+	}
+	folder := ask(connection.KindFolder, nil, ptr("/srv/other"))
+	session := core.Ref{ID: core.NewID(), Name: "milik chat lain"}
+	opened := ask(connection.KindSession, &session, nil)
+	held := ask(connection.KindHandover, &session, nil)
+
+	eve := connection.Viewer{ID: core.NewID()}
+	if list, err := f.svc.AccessRequests(f.ctx, eve); err != nil || len(list) != 0 {
+		t.Errorf("another user sees %v %v", list, err)
+	}
+	if _, err := f.svc.Decide(f.ctx, eve, server.ID, true); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("another user decides: %v", err)
+	}
+	if g.Server(f.server.ID) {
+		t.Error("a request is not an answer")
+	}
+	for _, id := range []uuid.UUID{server.ID, folder.ID, opened.ID} {
+		if _, err := f.svc.Decide(f.ctx, viewer, id, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.svc.Decide(f.ctx, viewer, server.ID, false); core.ErrorCode(err) != "already_decided" {
+		t.Errorf("a second answer: %v", err)
+	}
+	g = f.grant(g.Connection.ID)
+	if !g.Server(f.server.ID) || len(g.Connection.Access.Folders) != 2 {
+		t.Errorf("the access did not grow: %+v", g.Connection.Access)
+	}
+	if ok, err := f.svc.Granted(f.ctx, g, connection.KindSession, session.ID); err != nil || !ok {
+		t.Errorf("granted %v %v", ok, err)
+	}
+	if ok, _ := f.svc.Granted(f.ctx, g, connection.KindTaskList, session.ID); ok {
+		t.Error("a session opens no task list")
+	}
+
+	// A handover that fails stays open.
+	failure := errors.New("session is over")
+	var got uuid.UUID
+	f.svc.OnHandover(func(_ context.Context, _, chatID uuid.UUID) error { got = chatID; return failure })
+	if _, err := f.svc.Decide(f.ctx, viewer, held.ID, true); !errors.Is(err, failure) || got != chat.ID {
+		t.Errorf("handover: %v to %v", err, got)
+	}
+	failure = nil
+	r, err := f.svc.Decide(f.ctx, viewer, held.ID, true)
+	f.must(err)
+	if r.Status != connection.StatusApproved || r.Session == nil || r.DecidedBy.Name != "Dana" {
+		t.Errorf("%+v", r)
+	}
+
+	// Denied is an answer, and does not open anything.
+	denied := ask(connection.KindTaskList, &session, nil)
+	_, err = f.svc.Decide(f.ctx, viewer, denied.ID, false)
+	f.must(err)
+	if r, err := f.svc.AccessStatus(f.ctx, g, denied.ID); err != nil || r.Status != connection.StatusDenied {
+		t.Errorf("%+v %v", r, err)
+	}
+	if ok, _ := f.svc.Granted(f.ctx, g, connection.KindTaskList, session.ID); ok {
+		t.Error("a denied request opened something")
+	}
+	other := f.connect(app, connection.Access{})
+	if _, err := f.svc.AccessStatus(f.ctx, other, denied.ID); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("a request of another connection: %v", err)
+	}
+	for range 30 {
+		_, err = f.svc.RequestAccess(f.ctx, other, nil, connection.KindFolder, nil, ptr("/"+core.NewID().String()), "x")
+	}
+	if core.ErrorCode(err) != "too_many_requests" {
+		t.Errorf("a loop of requests: %v", err)
+	}
+}
+
+func TestOwner(t *testing.T) {
+	f := setup(t)
+	var ended []uuid.UUID
+	f.svc.OnRevoked(func(_ context.Context, id uuid.UUID) { ended = append(ended, id) })
+	g := f.connect(connection.App{Name: "Codex"}, connection.Access{AllServers: true})
+	if _, err := f.svc.Approve(f.ctx, "c", connection.App{Name: "Codex"}, nil, "", connection.Access{ServerIDs: []uuid.UUID{core.NewID()}}); core.ErrorCode(err) != "unknown_choice" {
+		t.Errorf("an unknown server: %v", err)
+	}
+	if _, err := f.svc.Approve(f.ctx, "c", connection.App{Name: "Claude"}, &g.Connection.ID, "", connection.Access{}); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("another app takes the connection over: %v", err)
+	}
+
+	// The connection follows its owner.
+	f.owners[f.user.ID] = permission.Set{permission.ServerRead}
+	if f.grant(g.Connection.ID).Active() == nil {
+		t.Error("the owner may not use connections any more")
+	}
+	c, err := f.svc.Get(f.ctx, connection.Viewer{ID: f.user.ID}, g.Connection.ID)
+	f.must(err)
+	if c.Status != "blocked" {
+		t.Errorf("status %s", c.Status)
+	}
+
+	f.must(f.svc.Disconnect(f.ctx, g.Connection.ID))
+	if len(ended) != 1 || ended[0] != g.Connection.ID {
+		t.Errorf("ended %v", ended)
+	}
+	if _, err := f.svc.Grant(f.ctx, g.Connection.ID); !errors.Is(err, core.ErrNotFound) {
+		t.Errorf("a revoked connection: %v", err)
+	}
+	if has, err := f.svc.HasOwner(f.ctx, f.user.ID); err != nil || has {
+		t.Errorf("owner of nothing: %v %v", has, err)
+	}
+}

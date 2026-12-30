@@ -1664,6 +1664,10 @@ func TestLinuxPC(t *testing.T) {
 }
 
 func TestLostPermissions(t *testing.T) {
+	defer func() { // a later test logs in again
+		world.Provider.SetPermissions("operator", "server:read", "session:read", "session:control")
+		delete(loggedIn, "operator")
+	}()
 	operator := open(t, "operator")
 	id := newSession(operator, "dicabut", nil)
 	x := operator.terminal(id, "")

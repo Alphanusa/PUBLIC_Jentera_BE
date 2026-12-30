@@ -28,12 +28,26 @@ type tmuxMachine struct{}
 // variables: which Jentera to ask, and which session asks.
 func (tmuxMachine) start(jenteraID string, row *Record) (string, error) {
 	id := row.ID.String()
-	command := "export JENTERA_ID=" + jenteraID + " JENTERA_SESSION=" + id + "; "
+	command := "export JENTERA_ID=" + jenteraID + " JENTERA_SESSION=" + id
+	for name, value := range row.Env {
+		command += " " + name + "=" + server.Quote(value)
+	}
+	command += "; "
 	if row.WorkingDirectory != "" {
 		command += "cd -- " + server.Quote(row.WorkingDirectory) + " || exit 1; "
 	}
+	words := ""
+	for _, word := range row.Command {
+		words += " " + server.Quote(word)
+	}
+	if row.Persistent && len(row.Command) == 1 { // tmux gives a single word to a shell
+		words = " " + server.Quote("exec"+words)
+	}
 	if row.Persistent {
-		return command + "exec " + tmux(id) + "start-server \\; " + tmuxOptions + "new-session -s main", nil
+		return command + "exec " + tmux(id) + "start-server \\; " + tmuxOptions + "new-session -s main" + words, nil
+	}
+	if words != "" {
+		return command + "exec" + words, nil
 	}
 	return command + `exec "${SHELL:-/bin/sh}" -l`, nil
 }

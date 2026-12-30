@@ -23,8 +23,12 @@ import (
 
 type listQuery struct {
 	types.PaginationQuery
-	ServerID uuid.UUID `query:"server_id"`
-	Active   *bool     `query:"active"`
+	ServerID     uuid.UUID `query:"server_id"`
+	Active       *bool     `query:"active"`
+	ProjectID    uuid.UUID `query:"project_id"`
+	ChatID       uuid.UUID `query:"chat_id"`
+	ConnectionID uuid.UUID `query:"connection_id"`
+	Origin       string    `query:"origin" validate:"omitempty,oneof=manual ai pc"`
 }
 
 type postSession struct {
@@ -51,15 +55,12 @@ func Register(ctx context.Context, api fiber.Router, svc *terminal.Service, repo
 		if err := c.Bind().Query(&query); err != nil {
 			return err
 		}
-		page, err := repo.Page(c.Context(), terminal.Filter{ServerID: query.ServerID, Active: query.Active}, &query.PaginationQuery)
+		page, err := repo.Page(c.Context(), terminal.Filter{ServerID: query.ServerID, Active: query.Active,
+			ProjectID: query.ProjectID, ChatID: query.ChatID, ConnectionID: query.ConnectionID, Origin: query.Origin}, &query.PaginationQuery)
 		if err != nil {
 			return err
 		}
-		sessions := make([]*terminal.Session, len(page.Items))
-		for i := range page.Items {
-			sessions[i] = terminal.View(&page.Items[i])
-		}
-		return c.JSON(types.Response{Message: "Daftar sesi", Data: sessions, Meta: page.Meta})
+		return c.JSON(types.Response{Message: "Daftar sesi", Data: svc.Views(c.Context(), page.Items), Meta: page.Meta})
 	})
 
 	router.Post("/", control, func(c fiber.Ctx) error {
@@ -67,7 +68,7 @@ func Register(ctx context.Context, api fiber.Router, svc *terminal.Service, repo
 		if err := c.Bind().Body(&body); err != nil {
 			return err
 		}
-		session, err := svc.Create(c.Context(), terminal.Input(body))
+		session, err := svc.Create(c.Context(), terminal.Input{ServerID: body.ServerID, Name: body.Name, Purpose: body.Purpose, WorkingDirectory: body.WorkingDirectory, Cols: body.Cols, Rows: body.Rows})
 		if err != nil {
 			return err
 		}

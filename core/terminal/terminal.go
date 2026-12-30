@@ -45,7 +45,8 @@ type Terminal struct {
 	received   uint64 // output of the terminal so far, as its PC counts it
 	input      chan []byte
 	terminated bool
-	gone       bool // the server was deleted
+	gone       bool   // the server was deleted
+	halted     string // how the last emergency stop went here, "" when it was not running
 }
 
 func newTerminal(svc *Service, row Record) *Terminal {
@@ -60,8 +61,9 @@ func (t *Terminal) signal() {
 // Session returns the session as it is now.
 func (t *Terminal) Session() *Session {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	return View(&t.row)
+	row := t.row
+	t.mu.Unlock()
+	return t.svc.view(row)
 }
 
 // update changes the row, stores it, and tells the browsers. change returns an error
@@ -265,6 +267,17 @@ func (t *Terminal) follow(ctx context.Context, attached bool) {
 		}
 		attached = true
 		t.must(ctx, func(row *Record) { row.Status = StatusRunning })
+		t.halt(ctx)
+		t.haltedChanged(ctx)
+	}
+}
+
+func (t *Terminal) haltedChanged(ctx context.Context) {
+	t.mu.Lock()
+	halted := t.halted != ""
+	t.mu.Unlock()
+	if halted {
+		t.svc.halting(ctx)
 	}
 }
 
@@ -277,9 +290,9 @@ func (t *Terminal) local(ctx context.Context, c server.LocalControl) {
 			return unchanged
 		}
 		taken = c.Local && !row.ControlLocal
-		row.ControlLocal = c.Local
-		if c.Local {
-			row.ControlID, row.ControlName, row.ControlSince = nil, nil, nil
+		row.release()
+		if row.ControlLocal = c.Local; c.Local {
+			row.ControlID, row.ControlName, row.ControlKind, row.ControlSince = nil, nil, nil, nil
 			if c.Cols >= 2 && c.Rows >= 1 {
 				row.Cols, row.Rows = min(c.Cols, 500), min(c.Rows, 200)
 			}
@@ -311,7 +324,7 @@ func (t *Terminal) end(ctx context.Context, reason string) {
 	now := time.Now()
 	t.must(ctx, func(row *Record) {
 		row.Status, row.EndedReason, row.EndedAt = StatusEnded, &reason, &now
-		row.ControlID, row.ControlName, row.ControlSince, row.ControlLocal = nil, nil, nil, false
+		row.ControlID, row.ControlName, row.ControlKind, row.ControlSince, row.ControlLocal = nil, nil, nil, nil, false
 	})
 	t.mu.Lock()
 	terminated := t.terminated
@@ -320,6 +333,8 @@ func (t *Terminal) end(ctx context.Context, reason string) {
 		t.svc.audit.Record(ctx, audit.Entry{Action: "session.end", Server: t.server(), Session: t.ref(), Details: map[string]any{"reason": reason}})
 	}
 	t.svc.servers.Changed(ctx, t.row.ServerID)
+	t.haltedChanged(ctx)
+	t.svc.ended(ctx, t.row.ID)
 	t.svc.forget(t)
 }
 
@@ -337,10 +352,10 @@ var (
 	errNotRunning   = core.Conflict("not_running", "Terminal sedang tidak tersambung")
 )
 
-// Input types p into the terminal for user, who must hold control.
-func (t *Terminal) Input(user core.Ref, p []byte) error {
+// Input types p into the terminal for holder, a user or a chat, who must hold control.
+func (t *Terminal) Input(holder core.Ref, p []byte) error {
 	return t.send(p, func() error {
-		if t.row.ControlID == nil || *t.row.ControlID != user.ID {
+		if t.row.ControlID == nil || *t.row.ControlID != holder.ID {
 			return errNotInControl
 		}
 		return nil
@@ -375,12 +390,12 @@ func (t *Terminal) send(p []byte, allowed func() error) error {
 	}
 }
 
-// Resize changes the size for user, who must hold control.
-func (t *Terminal) Resize(ctx context.Context, user core.Ref, cols, rows int) error {
+// Resize changes the size for holder, who must hold control.
+func (t *Terminal) Resize(ctx context.Context, holder core.Ref, cols, rows int) error {
 	var shell *ssh.Session
 	unchanged := errors.New("same size")
 	err := t.update(ctx, func(row *Record) error {
-		if row.ControlID == nil || *row.ControlID != user.ID {
+		if row.ControlID == nil || *row.ControlID != holder.ID {
 			return errNotInControl
 		}
 		if row.Cols == cols && row.Rows == rows {
@@ -436,9 +451,9 @@ func (t *Terminal) Next(ctx context.Context, offset uint64, revision int) (Updat
 			return Update{}, revision, ErrGone
 		}
 		if t.revision != revision {
-			u, now := Update{Session: View(&t.row)}, t.revision
+			row, now := t.row, t.revision
 			t.mu.Unlock()
-			return u, now, nil
+			return Update{Session: t.svc.view(row)}, now, nil
 		}
 		output, ok := t.out.read(offset, chunk)
 		start, end := t.out.start, t.out.end()
@@ -460,6 +475,7 @@ func (t *Terminal) Next(ctx context.Context, offset uint64, revision int) (Updat
 // Snapshot returns the session and its revision for Next.
 func (t *Terminal) Snapshot() (*Session, int) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	return View(&t.row), t.revision
+	row, revision := t.row, t.revision
+	t.mu.Unlock()
+	return t.svc.view(row), revision
 }

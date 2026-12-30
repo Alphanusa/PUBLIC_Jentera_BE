@@ -11,9 +11,10 @@ API Jentera, ditulis dengan Go, [Fiber](https://gofiber.io/) v3, dan PostgreSQL.
 - **Notifikasi** ke HP dan browser saat ada izin sudo yang menunggu.
 - **Stop darurat** untuk semua AI dan semua izin sudo.
 - **Izin sudo**: setiap command root menunggu persetujuan, dan persetujuan ditandatangani untuk command itu saja.
+- **MCP** untuk ChatGPT, Claude, Codex, dan Claude Code: server, terminal, command, file, dan tugas. Jentera mengurus sendiri login koneksinya, dan setiap koneksi punya izin sendiri. Panduannya di [`docs/mcp.md`](docs/mcp.md).
+- **Codex dan Claude Code** resmi di server, dengan beberapa akun, login lewat link, dan pemakaian per akun.
+- **Tugas**: AI yang memimpin membagi pekerjaan, memilih akun dan model, dan Jentera menjalankannya berurutan, juga setelah chat-nya ditutup.
 - **Audit** untuk semua tindakan di atas.
-
-MCP, leader dan worker, task, dan pemakaian AI menyusul.
 
 ## Mencoba tanpa Logto dan tanpa server
 
@@ -52,7 +53,7 @@ Di Logto Console, dengan `https://jentera.contoh.id` diganti alamat Jentera mili
    | `session:control` | Membuka terminal, mengetik, mengambil kendali, mengakhiri |
    | `sudo:approve` | Mengizinkan atau menolak command root |
    | `settings:manage` | Mengubah pengaturan bersama |
-   | `mcp:manage` | Belum dipakai, untuk tahap MCP |
+   | `mcp:manage` | Menyambungkan aplikasi AI lewat MCP, dan mengatur koneksinya sendiri |
    | `admin` | Semuanya, termasuk yang ditambahkan nanti |
 
 2. **Roles**: buat role untuk user, misalnya "Jentera Admin" dengan permission `admin`, lalu berikan ke dirimu sendiri. Akun tanpa satu pun permission di atas tidak bisa masuk.
@@ -91,10 +92,10 @@ docker compose up -d --build
 
 ### 3. Reverse proxy
 
-Web dan API memakai satu alamat, yaitu `PUBLIC_URL`. Proxy mengirim `/v1`, `/s`, dan `/agent` ke API, dan sisanya ke frontend. `/v1/events`, `/v1/sessions/{id}/terminal`, dan `/v1/agent/connect` memakai WebSocket. Contoh nginx:
+Web dan API memakai satu alamat, yaitu `PUBLIC_URL`. Proxy mengirim `/v1`, `/s`, `/agent`, `/mcp`, `/oauth`, dan `/.well-known/oauth-*` ke API, dan sisanya ke frontend. `/v1/events`, `/v1/sessions/{id}/terminal`, dan `/v1/agent/connect` memakai WebSocket. Contoh nginx:
 
 ```nginx
-location ~ ^/(v1|s|agent)/ {
+location ~ ^/((v1|s|agent|oauth)/|mcp$|\.well-known/oauth-) {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
@@ -112,6 +113,8 @@ TRUSTED_PROXIES=172.16.0.0/12   # IP atau CIDR proxy, dipisah koma
 
 Tanpa `TRUSTED_PROXIES`, siapa pun yang bisa membuka port API langsung bisa memalsukan IP-nya. Jangan membuka port API dan `METRICS_PORT` ke internet. Pasang HSTS di proxy.
 
+ChatGPT dan Claude di web harus bisa membuka `/mcp`, `/oauth/token`, `/oauth/register`, `/oauth/revoke`, dan `/.well-known/oauth-*` dari internet. Halaman lain, termasuk login dan persetujuan koneksi, dibuka dari browser user, jadi boleh tetap di VPN.
+
 ### 4. Tambah server
 
 Tambah server di web, jalankan perintah instalasinya sebagai root di server itu, lalu cocokkan fingerprint yang ditampilkan script dengan yang ditampilkan web. Link instalasi berlaku 15 menit dan hanya sekali.
@@ -128,6 +131,7 @@ Pasang `tmux` di server supaya terminal tetap hidup saat koneksi putus atau Jent
 - WebSocket: [`docs/websocket.md`](docs/websocket.md).
 - Aplikasi Android dan desktop: [`docs/aplikasi.md`](docs/aplikasi.md).
 - Agent Windows: [`docs/agent-windows.md`](docs/agent-windows.md).
+- MCP untuk aplikasi AI: [`docs/mcp.md`](docs/mcp.md).
 
 Tes di `internal/router` gagal kalau ada route yang tidak tertulis di `openapi.yaml`, atau sebaliknya. Operasi yang sudah disepakati tetapi belum dibuat ditandai `x-planned`.
 
@@ -140,10 +144,16 @@ core/                 Inti: semua yang tidak butuh HTTP, login, atau database te
 ├── approval/         Permintaan izin sudo dan tanda tangannya
 ├── emergency/        Stop darurat
 ├── files/            File di server lewat SFTP
+├── connection/       Koneksi MCP, izinnya, chat, dan project
+├── mcp/              Tool MCP
+├── action/           Command tanpa terminal dan catatan langkah AI
+├── ai/               Akun Codex dan Claude Code, login, limit, dan agent yang berjalan
+├── task/             Tugas dari AI yang memimpin, dan antreannya
 ├── audit/            Catatan audit
 └── permission/       Nama permission
 local/                Workspace Lokal: Jentera di dalam aplikasi desktop, satu user tanpa login
 internal/             HTTP, login, dan database
+├── modules/oauth/    Server OAuth untuk koneksi MCP
 ├── modules/auth/     Login OpenID Connect, sesi web, pengecekan permission
 ├── modules/*/        controller (HTTP, WebSocket) dan repository (PostgreSQL) untuk setiap bagian inti
 ├── sqlite/           Database workspace Lokal: menerjemahkan SQL PostgreSQL ke SQLite

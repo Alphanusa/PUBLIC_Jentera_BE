@@ -1,0 +1,91 @@
+#!/bin/sh
+# A pretend Codex. It answers as Codex 0.180.0 does, as far as Jentera asks. The login is
+# the file "masuk" with an email; /tmp/ai-email changes who logs in next.
+home=${CODEX_HOME:-$HOME/.codex}
+login=$home/masuk
+
+say() { printf '%s\n' "$1"; }
+event() { [ -z "$JENTERA_EVENTS" ] || printf '%s\n' "$1" >>"$JENTERA_EVENTS"; }
+
+server() {
+	while IFS= read -r line; do
+		id=$(printf %s "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+		case $line in
+		*'"account/read"'*)
+			if [ -f "$home/key" ]; then
+				say "{\"id\":$id,\"result\":{\"account\":{\"type\":\"apiKey\"}}}"
+			elif [ -f "$login" ]; then
+				say "{\"id\":$id,\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"$(cat "$login")\",\"planType\":\"plus\"}}}"
+			else
+				say "{\"id\":$id,\"result\":{\"account\":null}}"
+			fi ;;
+		*'"account/rateLimits/read"'*)
+			if [ -f "$login" ]; then
+				say "{\"id\":$id,\"result\":{\"rateLimits\":{\"primary\":{\"usedPercent\":42,\"windowDurationMins\":300,\"resetsAt\":$(($(date +%s) + 3600))},\"secondary\":{\"usedPercent\":7,\"windowDurationMins\":10080,\"resetsAt\":null}}}}"
+			else
+				say "{\"id\":$id,\"error\":{\"code\":-32600,\"message\":\"codex account authentication required to read rate limits\"}}"
+			fi ;;
+		*'"account/login/start"'*'"apiKey"'*)
+			printf %s "$line" | sed 's/.*"apiKey":"\([^"]*\)".*/\1/' >"$home/key"
+			say "{\"id\":$id,\"result\":{\"type\":\"apiKey\"}}" ;;
+		*'"account/login/start"'*)
+			say "{\"id\":$id,\"result\":{\"type\":\"chatgptDeviceCode\",\"loginId\":\"1\",\"verificationUrl\":\"https://auth.openai.com/codex/device\",\"userCode\":\"ABCD-12345\"}}"
+			sleep 4
+			cat /tmp/ai-email 2>/dev/null >"$login" || printf uji@contoh.id >"$login"
+			rm -f "$home/key"
+			say '{"method":"account/login/completed","params":{"loginId":"1","success":true,"error":null}}' ;;
+		*'"account/logout"'*)
+			rm -f "$login" "$home/key"
+			say "{\"id\":$id,\"result\":{}}" ;;
+		*'"model/list"'*)
+			say "{\"id\":$id,\"result\":{\"data\":[{\"model\":\"gpt-uji\",\"displayName\":\"GPT Uji\",\"description\":\"Model tiruan\",\"hidden\":false,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":\"high\"}]}]}}" ;;
+		*'"hooks/list"'*)
+			say "{\"id\":$id,\"result\":{\"data\":[{\"hooks\":[]}]}}" ;;
+		*'"id"'*) say "{\"id\":$id,\"result\":{}}" ;;
+		esac
+	done
+}
+
+turn() {
+	event '{"hook_event_name":"UserPromptSubmit"}'
+	printf '\n> %s\n' "$1"
+	sleep 1
+	case $1 in
+	*LIMIT*)
+		event '{"hook_event_name":"PostModelRequest","status":"failed","error":"You’ve hit your usage limit.","token_usage":null}'
+		echo "You've hit your usage limit."
+		return ;;
+	*LOGOUT*)
+		event '{"hook_event_name":"PostModelRequest","status":"failed","error":"unexpected status 401 Unauthorized: invalid token","token_usage":null}'
+		return ;;
+	*TANYA*)
+		event '{"hook_event_name":"PermissionRequest","tool_name":"Bash"}'
+		printf 'Jalankan perintah ini? [y] '
+		read -r _
+		event '{"hook_event_name":"PostToolUse","tool_name":"Bash"}' ;;
+	*LAMA*) sleep 20 ;;
+	*TULIS*) echo hasil >hasil.txt ;;
+	esac
+	event '{"hook_event_name":"PostModelRequest","status":"completed","error":null,"model":"gpt-uji","token_usage":{"input_tokens":120,"cached_input_tokens":20,"output_tokens":30}}'
+	event "{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"Selesai: $(printf %s "$1" | tr -d '"\\\n')\"}"
+	echo "Selesai: $1"
+}
+
+case $1 in
+--version) echo "codex-cli 0.180.0" ;;
+app-server) server ;;
+*)
+	prompt=
+	for arg; do
+		[ "$last" = -- ] && prompt=$arg
+		last=$arg
+	done
+	echo "Codex tiruan di $(pwd)"
+	event '{"hook_event_name":"SessionStart","session_id":"percakapan-uji","model":"gpt-uji"}'
+	[ -z "$prompt" ] || turn "$prompt"
+	while printf 'codex> ' && IFS= read -r line; do
+		line=$(printf %s "$line" | sed 's/\x1b\[20[01]~//g')
+		[ "$line" = /quit ] && break
+		[ -z "$line" ] || turn "$line"
+	done ;;
+esac

@@ -1,0 +1,141 @@
+// Package task runs the work that an AI divided into tasks, each by a new Codex or Claude
+// Code. The AI decides everything: the tasks, their order, account, and model. Jentera
+// starts a task when those before it have passed, also when the AI is no longer there.
+package task
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// What a list can be.
+const (
+	Active    = "active"
+	Paused    = "paused"
+	Done      = "done"      // also of a task
+	Cancelled = "cancelled" // also of a task
+)
+
+// What else a task can be.
+const (
+	Queued       = "queued"
+	Running      = "running"
+	WaitingInput = "waiting_input"
+	WaitingLogin = "waiting_login"
+	Checking     = "checking"
+	Review       = "review" // the agent is ready, and somebody has to look
+	Failed       = "failed"
+)
+
+// Why a task is queued.
+const (
+	ForTasks    = "tasks"
+	ForAccount  = "account"
+	ForParallel = "parallel"
+	ForServer   = "server"
+	ForResume   = "paused"
+	ForAI       = "stopped"
+	ForAccess   = "access"
+)
+
+// ListRecord is a list of tasks.
+type ListRecord struct {
+	ID             uuid.UUID
+	ConnectionID   uuid.UUID
+	ChatID         uuid.UUID
+	IdempotencyKey *string
+	Title          string
+	Status         string
+	Held           bool // paused by somebody else than the AI
+	MaxParallel    int
+	Revision       int64
+	CreatedAt      time.Time
+	EndedAt        *time.Time
+
+	ConnectionLabel string     `gorm:"->"`
+	ChatLabel       string     `gorm:"->"`
+	ProjectID       *uuid.UUID `gorm:"->"`
+	ProjectName     *string    `gorm:"->"`
+}
+
+// Check is the result of the command that checks a task.
+type Check struct {
+	ExitCode *int      `json:"exit_code"` // nil when it is not certain
+	Output   string    `json:"output"`    // the last part
+	At       time.Time `json:"at"`
+}
+
+// Record is a task.
+type Record struct {
+	ID                uuid.UUID
+	ListID            uuid.UUID
+	Position          int
+	Title             string
+	Instructions      string
+	InstructionsFile  *string
+	Criteria          string
+	CheckCommand      *string
+	ServerID          uuid.UUID
+	ServerName        string
+	WorkingDirectory  string
+	Branch            *string
+	Provider          string
+	AccountID         uuid.UUID
+	AccountName       string
+	AccountReason     string
+	BackupAccountID   *uuid.UUID
+	BackupAccountName *string
+	Model             string
+	ModelReason       string
+	Effort            *string
+	MaxMinutes        int         // that an agent may work without a pause
+	DependsOn         []uuid.UUID `gorm:"serializer:json"`
+	Status            string
+	WaitingFor        *string
+	Attempt           int
+	AIRetries         int    `gorm:"column:ai_retries"`
+	Conversation      string // that the next attempt goes on with
+	Note              string // what the next attempt is told
+	Summary           string
+	Links             []string `gorm:"serializer:json"`
+	Error             *string
+	Checked           *Check     `gorm:"serializer:json"`
+	TriedAt           *time.Time // when the last attempt began
+	StartedAt         *time.Time
+	EndedAt           *time.Time
+	CreatedAt         time.Time
+}
+
+// Over reports whether nothing more happens to the task by itself.
+func (t *Record) Over() bool { return t.Status == Done || t.Status == Cancelled || t.Status == Failed }
+
+// Filter narrows a list of lists; a zero field matches every list.
+type Filter struct {
+	ConnectionID uuid.UUID
+	IDs          []uuid.UUID // with ConnectionID: or one of these
+	ChatID       uuid.UUID
+	ProjectID    uuid.UUID
+	Active       *bool // not done or cancelled
+}
+
+// Repository keeps the lists and tasks.
+type Repository interface {
+	// Create returns core.ErrDuplicate when the connection used the key before.
+	Create(ctx context.Context, l *ListRecord, tasks []Record) error
+	ByKey(ctx context.Context, connectionID uuid.UUID, key string) (*ListRecord, error)
+	List(ctx context.Context, id uuid.UUID) (*ListRecord, error)
+	// Lists returns the newest first.
+	Lists(ctx context.Context, filter Filter, limit int) ([]ListRecord, error)
+	// Open returns the lists with a task that still happens by itself, the oldest first.
+	Open(ctx context.Context) ([]ListRecord, error)
+	SaveList(ctx context.Context, l *ListRecord) error
+
+	Task(ctx context.Context, id uuid.UUID) (*Record, error)
+	// Tasks returns the tasks of lists by position.
+	Tasks(ctx context.Context, listIDs []uuid.UUID) ([]Record, error)
+	SaveTask(ctx context.Context, t *Record) error
+	// Queued counts the queued tasks of every account.
+	Queued(ctx context.Context) (map[uuid.UUID]int, error)
+}

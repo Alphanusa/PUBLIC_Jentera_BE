@@ -33,6 +33,21 @@ var approvalMigrationsFS embed.FS
 //go:embed migrations/emergency/*.sql
 var emergencyMigrationsFS embed.FS
 
+//go:embed migrations/connection/*.sql
+var connectionMigrationsFS embed.FS
+
+//go:embed migrations/oauth/*.sql
+var oauthMigrationsFS embed.FS
+
+//go:embed migrations/action/*.sql
+var actionMigrationsFS embed.FS
+
+//go:embed migrations/ai/*.sql
+var aiMigrationsFS embed.FS
+
+//go:embed migrations/task/*.sql
+var taskMigrationsFS embed.FS
+
 //go:embed migrations/push/*.sql
 var pushMigrationsFS embed.FS
 
@@ -49,6 +64,11 @@ var migrationSources = []fs.ReadDirFS{
 	subFS(terminalMigrationsFS, "migrations/terminal"),
 	subFS(approvalMigrationsFS, "migrations/approval"),
 	subFS(emergencyMigrationsFS, "migrations/emergency"),
+	subFS(connectionMigrationsFS, "migrations/connection"),
+	subFS(oauthMigrationsFS, "migrations/oauth"),
+	subFS(actionMigrationsFS, "migrations/action"),
+	subFS(aiMigrationsFS, "migrations/ai"),
+	subFS(taskMigrationsFS, "migrations/task"),
 	subFS(pushMigrationsFS, "migrations/push"),
 	subFS(recordingMigrationsFS, "migrations/recording"),
 	subFS(auditMigrationsFS, "migrations/audit"),

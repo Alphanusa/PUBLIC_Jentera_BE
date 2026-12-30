@@ -148,7 +148,7 @@ func (s *Service) ServeAgent(ctx context.Context, id uuid.UUID, conn net.Conn) e
 
 	err = s.agentConnected(linkCtx, l, id, *row.HostKey)
 	if err == nil {
-		s.publish(ctx, id)
+		s.nowConnected(linkCtx, id)
 		_ = client.Wait()
 	}
 	if cause := context.Cause(linkCtx); cause != nil {
