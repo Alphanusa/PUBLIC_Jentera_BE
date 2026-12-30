@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +50,7 @@ func TestAIAccounts(t *testing.T) {
 	var clis object
 	eventually(t, "the programs", 20*time.Second, func() bool {
 		clis = admin.ok("GET", "/v1/servers/"+server+"/ai", nil).object(t)
-		return clis["clis"].([]any)[0].(object)["installed"] != nil
+		return !slices.ContainsFunc(clis["clis"].([]any), func(c any) bool { return c.(object)["installed"] == nil })
 	})
 	for _, c := range clis["clis"].([]any) {
 		if c := c.(object); c["installed"] != true || c["outdated"] != false || c["version"] != c["min_version"] || !strings.HasPrefix(c["install_command"].(string), "curl -fsSL https://") {
