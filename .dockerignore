@@ -6,6 +6,7 @@
 .env.*
 !.env.example
 bin/
+agent/
 .claude/
 graphify-out/
 test/

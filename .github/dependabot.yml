@@ -31,8 +31,8 @@ updates:
       time: "08:00"
       timezone: Asia/Jakarta
 
-  # The images in docker-compose.example.yml (Postgres, Redis, Centrifugo,
-  # RustFS). Dependabot finds compose files named like (docker-)compose[.*].yml.
+  # The images in docker-compose.example.yml (Postgres).
+  # Dependabot finds compose files named like (docker-)compose[.*].yml.
   - package-ecosystem: docker-compose
     directory: /
     schedule:

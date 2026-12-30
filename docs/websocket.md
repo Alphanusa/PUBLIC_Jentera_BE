@@ -25,6 +25,7 @@ Pesan text JSON, hanya dari server. User butuh salah satu dari `server:read` ata
 ```
 
 - `data` berisi objek utuh, sama dengan skema di `api/openapi.yaml`. Event yang sama dipakai saat objek baru dibuat.
+- `server.updated` juga dikirim saat link instalasi dipakai, yaitu saat `enrollment.used_at` terisi.
 - Event tidak disimpan. Setiap menerima `ready`, termasuk setelah sambung ulang, ambil ulang daftar lewat HTTP.
 - `server.*` butuh `server:read`. `session.updated` dan `approval.updated` butuh `session:read`.
 
@@ -46,14 +47,15 @@ Pesan **binary** adalah output terminal: 8 byte pertama adalah offset byte perta
 Pesan **text** adalah JSON:
 
 ```json
-{ "type": "hello", "stream": "0190...", "offset": 18231, "reset": false, "session": { "...": "Session" } }
+{ "type": "hello", "stream": "0190...", "offset": 18231, "end": 20480, "reset": false, "session": { "...": "Session" } }
 { "type": "session", "session": { "...": "Session" } }
-{ "type": "reset", "offset": 2097152 }
+{ "type": "reset", "offset": 2097152, "end": 4194304 }
 { "type": "error", "code": "not_in_control", "message": "..." }
 ```
 
 - `hello` selalu menjadi pesan pertama. `offset` adalah offset output pertama yang akan dikirim. Kalau `reset` bernilai true, output tidak menyambung dari yang sudah tampil, jadi panggil `terminal.reset()` dulu.
-- `session` dikirim setiap kali status, pemegang kendali, atau ukuran terminal berubah. Pemegang kendali ada di `session.control.holder`.
+- `end`, di `hello` dan `reset`, adalah offset akhir buffer saat pesan itu dibuat. Output sebelum `end` adalah putaran ulang, sesudahnya live. Jangan kirim jawaban otomatis xterm.js (DA, DSR, warna) selama putaran ulang, karena akan masuk sebagai ketikan.
+- `session` dikirim setiap kali status, pemegang kendali, atau ukuran terminal berubah, dan paling sering 10 detik sekali selama ada output (untuk `last_activity_at`). Pemegang kendali ada di `session.control.holder`.
 - `reset` berarti client terlalu lambat dan sebagian output sudah terbuang dari buffer. Panggil `terminal.reset()`, lalu lanjutkan dari output berikutnya.
 - Kode `error`: `not_in_control` (input dibuang karena bukan pemegang kendali), `not_running` (terminal sedang tidak tersambung), `bad_message`. Koneksi tetap terbuka.
 

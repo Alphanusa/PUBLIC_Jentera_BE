@@ -22,6 +22,9 @@ COPY . .
 RUN go build -o bin/api ./cmd/api \
     && go build -o bin/migration ./cmd/migration
 
+# The files that servers download, from the agent version in go.mod.
+RUN apk add --no-cache bash && bash scripts/build-agent bin/agent
+
 # Stage 2: Create a minimal image for the binary.
 # Pin the Alpine release so rebuilding the same commit gives the same base.
 FROM alpine:3.24.4
