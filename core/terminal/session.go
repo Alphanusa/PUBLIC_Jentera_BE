@@ -9,11 +9,11 @@ import (
 	"log/slog"
 
 	"github.com/google/uuid"
-	"golang.org/x/crypto/ssh"
 
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/permission"
+	"github.com/alphanusa/public_jentera_be/core/server"
 )
 
 // keepEnded is how long the output of an ended session stays in memory.
@@ -33,7 +33,7 @@ type Servers interface {
 	ID() uuid.UUID
 	// Name returns the server's name, or core.ErrNotFound.
 	Name(ctx context.Context, id uuid.UUID) (string, error)
-	Dial(ctx context.Context, id uuid.UUID) (*ssh.Client, error)
+	Dial(ctx context.Context, id uuid.UUID) (*server.Conn, error)
 	Changed(ctx context.Context, id uuid.UUID)
 }
 
@@ -59,6 +59,7 @@ func New(repo Repository, servers Servers, audit *audit.Service, events *core.Ev
 type control struct {
 	Holder *core.Ref  `json:"holder"`
 	Since  *time.Time `json:"since"`
+	Local  bool       `json:"local"`
 }
 
 // Session is a terminal as the API shows it.
@@ -85,7 +86,7 @@ type Session struct {
 func View(row *Record) *Session {
 	return &Session{ID: row.ID, Server: core.Ref{ID: row.ServerID, Name: row.ServerName}, Name: row.Name, Purpose: row.Purpose,
 		WorkingDirectory: row.WorkingDirectory, Origin: "manual", Status: row.Status, EndedReason: row.EndedReason, Persistent: row.Persistent,
-		Cols: row.Cols, Rows: row.Rows, Control: control{core.RefOf(row.ControlID, row.ControlName), row.ControlSince},
+		Cols: row.Cols, Rows: row.Rows, Control: control{core.RefOf(row.ControlID, row.ControlName), row.ControlSince, row.ControlLocal},
 		CreatedBy: core.Ref{ID: row.CreatedByID, Name: row.CreatedByName}, CreatedAt: row.CreatedAt, LastActivityAt: row.LastActivityAt, EndedAt: row.EndedAt}
 }
 
@@ -218,7 +219,8 @@ func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 		slog.Error("Opening a terminal failed", "server_id", in.ServerID, "error", err)
 		return core.NewError(http.StatusBadGateway, "terminal_failed", "Terminal tidak bisa dibuka di server")
 	}
-	place, err := survey(ctx, client, in.WorkingDirectory)
+	m := machineOf(client.Platform)
+	place, err := m.survey(ctx, client, in.WorkingDirectory)
 	if err != nil {
 		return nil, failed(err)
 	}
@@ -229,7 +231,7 @@ func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 
 	actor, now := core.Actor(ctx), time.Now()
 	row := Record{ID: core.NewID(), ServerID: in.ServerID, Name: in.Name, Purpose: in.Purpose, WorkingDirectory: in.WorkingDirectory,
-		Persistent: place.tmux, Status: StatusRunning, Cols: in.Cols, Rows: in.Rows, LoginID: place.login, BootID: place.boot,
+		Persistent: place.persistent, Status: StatusRunning, Cols: in.Cols, Rows: in.Rows, LoginID: place.login, BootID: place.boot,
 		ControlID: &actor.ID, ControlName: &actor.Name, ControlSince: &now, CreatedByID: actor.ID, CreatedByName: actor.Name, CreatedAt: now, LastActivityAt: now}
 	if row.Cols == 0 {
 		row.Cols = 80
@@ -242,9 +244,13 @@ func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
 		_ = client.Close()
 		return nil, err
 	}
-	row.ServerName = serverName
+	row.ServerName, row.ServerPlatform = serverName, client.Platform
 	t := newTerminal(s, row)
-	if err := t.start(client, startCommand(s.servers.ID().String(), row.ID.String(), row.WorkingDirectory, row.Persistent)); err != nil {
+	command, err := m.start(s.servers.ID().String(), &row)
+	if err == nil {
+		err = t.start(client, command)
+	}
+	if err != nil {
 		t.end(ctx, "exited")
 		return nil, failed(err)
 	}
@@ -290,6 +296,7 @@ func (s *Service) control(ctx context.Context, id uuid.UUID, action, note string
 		}
 		if take != nil {
 			take(row, user)
+			row.ControlLocal = false
 			return nil
 		}
 		if row.ControlID == nil || *row.ControlID != user.ID {
@@ -302,7 +309,37 @@ func (s *Service) control(ctx context.Context, id uuid.UUID, action, note string
 		return nil, err
 	}
 	s.audit.Record(ctx, audit.Entry{Action: action, Server: t.server(), Session: t.ref(), Details: details})
+	s.controlled(ctx, t)
 	return t.Session(), nil
+}
+
+// controlled tells a PC who holds control now. One that cannot be told says itself, when
+// it is connected again, whether somebody there still holds it.
+func (s *Service) controlled(ctx context.Context, t *Terminal) {
+	if t.row.ServerPlatform != server.PlatformWindows {
+		return
+	}
+	conn, err := s.servers.Dial(ctx, t.row.ServerID)
+	if err != nil {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+	t.mu.Lock()
+	row := t.row
+	t.mu.Unlock()
+	if err := controlled(ctx, conn, &row); err != nil {
+		slog.Warn("Telling a PC who holds control failed", "session_id", row.ID, "error", err)
+	}
+}
+
+// LocalControl is for people at a PC who take, release, or resize a terminal there.
+func (s *Service) LocalControl(serverID uuid.UUID, c server.LocalControl) {
+	s.mu.Lock()
+	t := s.terminals[c.ID]
+	s.mu.Unlock()
+	if t != nil && t.row.ServerID == serverID {
+		t.local(s.ctx, c)
+	}
 }
 
 // ReleaseAll takes control away from a user who may no longer control sessions.
@@ -358,7 +395,7 @@ func (s *Service) Terminate(ctx context.Context, id uuid.UUID) (*Session, error)
 		}
 		defer func() { _ = client.Close() }()
 		t.setTerminated(true)
-		if err := kill(ctx, client, id.String()); err != nil {
+		if err := machineOf(client.Platform).kill(ctx, client, id.String()); err != nil {
 			t.setTerminated(false)
 			return nil, core.NewError(http.StatusBadGateway, "terminal_failed", "Terminal tidak bisa diakhiri")
 		}

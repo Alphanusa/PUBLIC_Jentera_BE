@@ -287,7 +287,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     put:
-      x-planned: true
       tags: [servers]
       operationId: replaceAgentKey
       summary: Ganti key PC Windows
@@ -1394,7 +1393,6 @@ paths:
         "502": { $ref: "#/components/responses/Error" }
   /v1/agent/connect:
     get:
-      x-planned: true
       tags: [system]
       operationId: connectAgent
       summary: WebSocket koneksi keluar dari Agent Windows
@@ -1735,12 +1733,13 @@ components:
         rows: { type: integer }
         control:
           type: object
-          required: [holder, since]
+          required: [holder, since, local]
           properties:
             holder:
               description: null berarti tidak ada yang memegang
               oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
             since: { type: [string, "null"], format: date-time }
+            local: { type: boolean, description: "Orang di depan PC Windows sedang memegang kendali, jadi `holder` null. `take` mengambilnya kembali" }
         created_by: { $ref: "#/components/schemas/Ref" }
         created_at: { type: string, format: date-time }
         last_activity_at: { type: string, format: date-time }

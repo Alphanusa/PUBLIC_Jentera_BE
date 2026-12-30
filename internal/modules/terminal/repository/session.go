@@ -25,7 +25,7 @@ func (r *Repository) Page(ctx context.Context, filter terminal.Filter, params ty
 func (r *Repository) query(filter terminal.Filter) *gorm.DB {
 	// A subquery, so that "id" and "created_at" of Paginate are not ambiguous.
 	query := r.db.Table("(?) AS sessions", r.db.Table("terminal.sessions AS t").
-		Select("t.*, v.name AS server_name").Joins("JOIN server.servers AS v ON v.id = t.server_id"))
+		Select("t.*, v.name AS server_name, v.platform AS server_platform").Joins("JOIN server.servers AS v ON v.id = t.server_id"))
 	if filter.ServerID != uuid.Nil {
 		query = query.Where("server_id = ?", filter.ServerID)
 	}
@@ -54,11 +54,11 @@ func (r *Repository) Unfinished(ctx context.Context) ([]terminal.Record, error) 
 }
 
 func (r *Repository) Create(ctx context.Context, session *terminal.Record) error {
-	return r.db.WithContext(ctx).Table("terminal.sessions").Omit("server_name").Create(session).Error
+	return r.db.WithContext(ctx).Table("terminal.sessions").Omit("server_name", "server_platform").Create(session).Error
 }
 
 // Save writes everything that changes during a session's life.
 func (r *Repository) Save(ctx context.Context, session *terminal.Record) error {
 	return r.db.WithContext(ctx).Table("terminal.sessions").Where("id = ?", session.ID).Select("status", "ended_reason", "cols", "rows",
-		"control_id", "control_name", "control_since", "last_activity_at", "ended_at").Updates(session).Error
+		"control_id", "control_name", "control_since", "control_local", "last_activity_at", "ended_at").Updates(session).Error
 }

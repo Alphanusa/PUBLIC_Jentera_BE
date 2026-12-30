@@ -11,9 +11,10 @@ import (
 type Record struct {
 	ID              uuid.UUID
 	Name            string
+	Platform        string
 	Host            string
 	Port            int
-	Username        string
+	Username        string // the Windows account for a PC, which logs in with its key only
 	Environment     string
 	Tags            []string `gorm:"serializer:json"`
 	Description     string
