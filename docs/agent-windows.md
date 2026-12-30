@@ -1,0 +1,110 @@
+# Koneksi Agent Windows
+
+Agent berjalan sebagai aplikasi biasa di akun Windows yang sedang dipakai, dan menghubungi Jentera. Tidak ada port yang dibuka di PC dan OpenSSH tidak dipakai.
+
+Di dalam koneksi itu, Jentera dan Agent memakai protokol SSH sebagai format pesan: Agent memegang sisi server, dan Jentera sisi client. Dengan begitu, terminal, file, dan command memakai kode yang sama dengan server Linux, dan keduanya saling membuktikan identitas dengan key.
+
+| Key | Dibuat di | Private key | Dipakai untuk |
+|---|---|---|---|
+| Key PC (Ed25519) | PC, saat pairing | Hanya di PC | Host key SSH. Jentera menolak key lain |
+| Key login (Ed25519) | Jentera, satu per server | Hanya di Jentera, terenkripsi | Agent hanya menerima key ini, dan menolak semua cara login lain |
+
+## Pairing
+
+1. User menambah server dengan `platform: windows`. Jentera memberi kode sekali pakai yang berlaku 15 menit.
+2. User mengisi alamat Jentera dan kode itu di Agent. Alamat wajib `https`, kecuali `localhost` untuk pengujian.
+3. Agent membuat key PC, lalu memanggil `POST /v1/agent/pair`. Jawabannya berisi ID dan nama Jentera, `server_id`, dan `login_key`. Simpan semuanya. `login_key` tidak berubah tanpa pairing baru.
+4. Agent menampilkan fingerprint key PC (`SHA256:...`, seperti `ssh-keygen -l`) dan membuka koneksi di bawah.
+5. User mencocokkan fingerprint itu di Jentera dan menyetujuinya. Setelah itu, koneksi tersambung sendiri setiap kali Agent berjalan.
+
+Pairing baru untuk server yang sama mengganti key PC, dan harus disetujui lagi. Menghapus atau menonaktifkan server di Jentera memutus koneksinya.
+
+## Koneksi
+
+`GET /v1/agent/connect?server_id=ID`, WebSocket tanpa cookie dan tanpa `Origin`. Semua pesan **binary** disambung menjadi satu aliran byte; batas antar pesan tidak berarti apa-apa. Satu pesan paling besar 64 KiB. Di atas aliran itu langsung berjalan SSH, dan Jentera yang memulai sebagai client.
+
+- Sebelum user menyetujui, koneksi ditahan tanpa isi. Agent menunggu tanpa batas waktu.
+- User SSH selalu `jentera`. Agent mengabaikannya.
+- Jentera mengirim ping WebSocket setiap 30 detik, dan `keepalive@openssh.com` setiap 15 detik yang harus dijawab, juga dengan penolakan.
+- Koneksi kedua untuk server yang sama menggantikan yang pertama, setelah key-nya terbukti benar.
+- Kalau putus, sambung lagi dengan jeda 1 detik yang berlipat sampai 1 menit, ditambah angka acak.
+
+| Jawaban atau close code | Arti | Yang dilakukan Agent |
+|---|---|---|
+| HTTP `404` atau `4404` | Server dihapus di Jentera | Berhenti, minta pairing baru |
+| `4403` | Server dinonaktifkan | Coba lagi setiap 5 menit |
+| `4401` | Key PC bukan yang terdaftar | Berhenti, minta pairing baru |
+| `4409` | Digantikan koneksi lain | Berhenti sampai user menyambungkan lagi |
+| lainnya | Jaringan atau Jentera dimulai ulang | Sambung lagi |
+
+## Yang dilayani Agent
+
+Channel `session` dengan request berikut. Channel dan request lain ditolak.
+
+| Request | Isi |
+|---|---|
+| `subsystem` `sftp` | SFTP versi 3. Path ditulis `/C:/Users/nama`. `realpath` dari `.` adalah folder home |
+| `pty-req` dan `window-change` | Ukuran terminal, sebelum dan sesudah `exec` |
+| `exec` | Salah satu command di bawah |
+
+Command `exec` berbentuk `NAMA` atau `NAMA JSON`. Nama yang tidak dikenal keluar dengan kode 127. Error ditulis ke stderr. Field JSON yang tidak dikenal diabaikan.
+
+### `jentera-info`
+
+```json
+{ "agent_version": "0.1.0", "hostname": "PC-RUMAH", "username": "PC-RUMAH\\nama", "home": "/C:/Users/nama",
+  "clock": 1798655734, "boot_id": "...", "tools": { "codex": "C:\\...\\codex.cmd", "claude": null, "git": "C:\\..." } }
+```
+
+`boot_id` berubah setiap Agent mulai dari awal, karena sejak saat itu semua terminal lama sudah tidak ada.
+
+### `jentera-terminal-open JSON`
+
+Butuh `pty-req`. Membuka terminal baru yang dipegang Agent, lalu langsung menyambung seperti `attach` dengan `after` 0.
+
+```json
+{ "id": "UUID sesi", "cwd": "/C:/proyek", "command": ["codex"], "env": { "JENTERA_SESSION": "UUID sesi" } }
+```
+
+`cwd` kosong berarti home. `command` kosong berarti shell bawaan. Exit code 66 kalau `cwd` tidak ada.
+
+### `jentera-terminal-attach JSON`
+
+Butuh `pty-req`. `{ "id": "...", "after": 18231 }`. Mengirim output mulai dari offset `after`, atau dari awal buffer kalau bagian itu sudah terbuang, lalu output live. Input dan `window-change` diteruskan ke terminal. Agent menyimpan sedikitnya 1 MiB output terakhir setiap terminal, dan offset dihitung dari byte pertama sejak terminal dibuka.
+
+- Selesai dengan kode 0 kalau terminalnya berakhir, dan 69 kalau tidak ada.
+- Menutup channel atau putusnya koneksi hanya melepas. Terminal tetap berjalan.
+
+### `jentera-terminal-list`
+
+```json
+[ { "id": "...", "title": "PowerShell", "cwd": "/C:/proyek", "cols": 120, "rows": 30, "start": 0, "end": 18231, "origin": "jentera" } ]
+```
+
+Terminal yang masih hidup. `start` dan `end` adalah offset buffer. `origin` bernilai `jentera`, atau `pc` untuk terminal yang dibuka di PC lewat Agent.
+
+### `jentera-terminal-kill JSON`
+
+`{ "id": "..." }`. Mengakhiri terminal beserta semua proses di dalamnya, lalu keluar dengan 0 setelah terbukti berhenti. Kode 69 kalau tidak ada.
+
+### `jentera-run JSON`
+
+Command non-interaktif, misalnya dari MCP. stdout, stderr, stdin, dan exit code diteruskan apa adanya. Menutup channel menghentikan prosesnya beserta turunannya.
+
+```json
+{ "argv": ["git", "status"], "cwd": "/C:/proyek", "env": {} }
+```
+
+`script` menggantikan `argv` untuk menjalankan teks PowerShell.
+
+## Terminal yang dibuka di PC
+
+Terminal yang dibuka user lewat Agent di PC-nya juga tampil di Jentera. Agent membuka channel `jentera-terminal@jentera` dengan data tambahan JSON yang bentuknya sama dengan satu isi `jentera-terminal-list`. Jentera menerima lalu langsung menutup channel itu, membuat sesi dengan `origin: pc`, dan menyambung dengan `attach`. Setelah tersambung ulang, Jentera memakai `jentera-terminal-list`, jadi Agent tidak perlu mengumumkan lagi.
+
+- `id` dibuat Agent sebagai UUID acak.
+- Input dari PC dan dari Jentera masuk ke terminal yang sama. Ukurannya mengikuti `window-change` terakhir, dari sisi mana pun.
+- Terminal lain di PC, dan riwayat Codex atau Claude Code, tidak dibaca.
+
+## Administrator
+
+Agent menolak dijalankan sebagai Administrator. Command yang membutuhkannya memunculkan UAC di PC. Karena itu `sudo` untuk server Windows selalu `off`.
