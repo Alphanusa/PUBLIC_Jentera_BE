@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"time"
@@ -25,10 +26,15 @@ const (
 // recheck is how often an open WebSocket checks that its login still holds.
 const recheck = 10 * time.Second
 
-// Auth checks the login cookie and its permissions.
-type Auth struct{ svc *service.Service }
+// Identifier finds the user of a login token; *service.Service satisfies it.
+type Identifier interface {
+	Identify(ctx context.Context, token string) (service.Identity, error)
+}
 
-func New(svc *service.Service) *Auth { return &Auth{svc: svc} }
+// Auth checks the login cookie and its permissions.
+type Auth struct{ svc Identifier }
+
+func New(svc Identifier) *Auth { return &Auth{svc: svc} }
 
 type identityKey struct{}
 

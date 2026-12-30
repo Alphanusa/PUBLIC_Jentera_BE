@@ -45,6 +45,24 @@ type Modules struct {
 	Recordings *recording.Service
 }
 
+// Start starts the work that goes on until lifetime ends, except that of the logins and
+// the cleanup of the audit log.
+func (m *Modules) Start(lifetime context.Context) error {
+	// Before anything that could hand out a permit.
+	if err := m.Emergency.Start(lifetime); err != nil {
+		return err
+	}
+	m.Approvals.Start(lifetime)
+	if err := m.Recordings.Start(lifetime); err != nil {
+		return err
+	}
+	// The terminals first: they wait for their servers to connect.
+	if err := m.Terminals.Start(lifetime); err != nil {
+		return err
+	}
+	return m.Servers.Start(lifetime)
+}
+
 func Init(app *fiber.App, deps Deps) *Modules {
 	// Probes for orchestrators such as Kubernetes: /livez answers 200 while the
 	// process serves HTTP, /readyz only when the database and the cache answer.

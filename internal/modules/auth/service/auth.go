@@ -81,6 +81,12 @@ type Action struct {
 // ConfirmedFunc carries out an action after the verification.
 type ConfirmedFunc func(ctx context.Context, id Identity, action Action, confirmation approval.Confirmation) error
 
+// Confirmer asks a user to verify again before an action; *Service satisfies it.
+type Confirmer interface {
+	OnConfirmed(kind string, f ConfirmedFunc)
+	RequireConfirmation(ctx context.Context, id Identity, level string, action Action, returnTo string) error
+}
+
 // OnConfirmed registers what kind of action does. Call it before serving requests.
 func (s *Service) OnConfirmed(kind string, f ConfirmedFunc) { s.confirmed[kind] = f }
 

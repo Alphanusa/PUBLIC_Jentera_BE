@@ -117,10 +117,7 @@ func Register(api fiber.Router, svc *service.Service, auth *authmw.Auth, cache c
 	})
 
 	router.Get("/me", auth.Login(), func(c fiber.Ctx) error {
-		id := authmw.Identity(c)
-		return c.JSON(types.Response{Message: "User yang sedang masuk", Data: fiber.Map{
-			"id": id.User.ID, "name": id.User.Name, "email": id.Email, "permissions": id.Permissions,
-		}})
+		return Me(c, false)
 	})
 
 	router.Post("/logout", auth.Login(), func(c fiber.Ctx) error {
@@ -135,4 +132,13 @@ func Register(api fiber.Router, svc *service.Service, auth *authmw.Auth, cache c
 		}
 		return c.JSON(types.Response{Message: "Sudah keluar", Data: data})
 	})
+}
+
+// Me answers GET /v1/auth/me. Local says that this is the Local workspace of the desktop
+// app, which has one user and no login.
+func Me(c fiber.Ctx, local bool) error {
+	id := authmw.Identity(c)
+	return c.JSON(types.Response{Message: "User yang sedang masuk", Data: fiber.Map{
+		"id": id.User.ID, "name": id.User.Name, "email": id.Email, "permissions": id.Permissions, "local": local,
+	}})
 }

@@ -47,10 +47,7 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	router.Get("/info", func(c fiber.Ctx) error {
 		return c.JSON(types.Response{Message: "Jentera", Data: fiber.Map{"name": env.JENTERA_NAME, "api_version": api.Version(), "apps_url": env.APPS_URL}})
 	})
-	hub := core.NewEvents()
-
-	auditRepo := auditrepo.New(deps.DB)
-	auditLog := audit.New(auditRepo)
+	auditLog := audit.New(auditrepo.New(deps.DB))
 
 	loginMaxTime := time.Duration(env.LOGIN_MAX_DAYS) * 24 * time.Hour
 	logins := authservice.New(authrepo.New(deps.DB), deps.Provider, deps.Cache, deps.Vault, auditLog, authservice.Config{
@@ -58,11 +55,35 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 		CheckEvery: time.Duration(env.PERMISSION_CHECK_MINUTES) * time.Minute, LoginMaxTime: loginMaxTime,
 	})
 	auth := authmw.New(logins)
+	authcontroller.Register(router, logins, auth, deps.Cache, env.PUBLIC_URL, loginMaxTime)
 
-	servers := server.New(serverrepo.New(deps.DB), deps.Vault, auditLog, hub, deps.Agent, env.JENTERA_NAME, env.PUBLIC_URL)
+	modules := register(router, deps, setup{name: env.JENTERA_NAME, publicURL: env.PUBLIC_URL, maxSessions: env.SESSION_MAX_PER_SERVER}, auditLog, auth, logins)
+	modules.Logins = logins
+	servercontroller.RegisterInstall(app, modules.Servers)
+	servercontroller.RegisterAgent(deps.Lifetime, router, modules.Servers, deps.Cache)
+	logins.OnPermissionsLost(func(ctx context.Context, user core.Ref, remaining permission.Set) {
+		if !remaining.Has(permission.SessionControl) {
+			modules.Terminals.ReleaseAll(ctx, user)
+		}
+	})
+	return modules
+}
+
+// setup is what differs between a Jentera server and the Local workspace of the desktop
+// app, next to the logins.
+type setup struct {
+	name        string
+	publicURL   string // empty: servers cannot reach this Jentera
+	maxSessions int
+}
+
+// register builds the modules that work the same with and without logins.
+func register(router fiber.Router, deps Deps, setup setup, auditLog *audit.Service, auth *authmw.Auth, confirmer authservice.Confirmer) *Modules {
+	hub := core.NewEvents()
+	servers := server.New(serverrepo.New(deps.DB), deps.Vault, auditLog, hub, deps.Agent, setup.name, setup.publicURL)
 	terminalRepo := terminalrepo.New(deps.DB)
 	recordings := recording.New(recordingrepo.New(deps.DB), deps.Vault, auditLog)
-	terminals := terminal.New(terminalRepo, servers, auditLog, hub, recordings, env.SESSION_MAX_PER_SERVER)
+	terminals := terminal.New(terminalRepo, servers, auditLog, hub, recordings, setup.maxSessions)
 	approvalRepo := approvalrepo.New(deps.DB)
 	stop := emergency.New(emergencyrepo.New(deps.DB), auditLog, hub)
 	approvals := approval.New(approvalRepo, servers, terminals, stop, auditLog, hub)
@@ -71,24 +92,16 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	servers.OnSudo(approvals.Serve)
 	servers.OnDeleted(terminals.ServerDeleted)
 	servers.OnLocalControl(terminals.LocalControl)
-	logins.OnPermissionsLost(func(ctx context.Context, user core.Ref, remaining permission.Set) {
-		if !remaining.Has(permission.SessionControl) {
-			terminals.ReleaseAll(ctx, user)
-		}
-	})
 
-	authcontroller.Register(router, logins, auth, deps.Cache, env.PUBLIC_URL, loginMaxTime)
-	servercontroller.RegisterInstall(app, servers)
 	servercontroller.Register(router, servers, auth)
-	servercontroller.RegisterAgent(deps.Lifetime, router, servers, deps.Cache)
 	filescontroller.Register(router, files.New(servers, auditLog), auth)
 	terminalcontroller.Register(deps.Lifetime, router, terminals, terminalRepo, auth)
-	approvalcontroller.Register(router, approvals, approvalRepo, auth, logins)
+	approvalcontroller.Register(router, approvals, approvalRepo, auth, confirmer)
 	recordingcontroller.Register(router, recordings, terminals, auth)
-	settingscontroller.Register(router, approvals, recordings, auth, logins)
+	settingscontroller.Register(router, approvals, recordings, auth, confirmer)
 	emergencycontroller.Register(router, stop, auth)
-	auditcontroller.Register(router, auditRepo, auth)
+	auditcontroller.Register(router, auditrepo.New(deps.DB), auth)
 	events.Register(deps.Lifetime, router, hub, auth)
 
-	return &Modules{Audit: auditLog, Logins: logins, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop, Recordings: recordings}
+	return &Modules{Audit: auditLog, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop, Recordings: recordings}
 }

@@ -4,13 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"os"
-	"path/filepath"
+	"io/fs"
 	"strings"
 )
 
 // AgentFiles is the Jentera Agent release that this Jentera installs, read from
-// AGENT_DIR (see scripts/build-agent).
+// AGENT_DIR (see scripts/build-agent) or built into the desktop app.
 type AgentFiles struct {
 	Version  string
 	script   string
@@ -19,12 +18,12 @@ type AgentFiles struct {
 }
 
 // LoadAgentFiles reads the release from dir.
-func LoadAgentFiles(dir string) (*AgentFiles, error) {
+func LoadAgentFiles(dir fs.FS) (*AgentFiles, error) {
 	a := &AgentFiles{programs: map[string][]byte{}, sums: map[string]string{}}
 	read := func(name string) ([]byte, error) {
-		data, err := os.ReadFile(filepath.Join(dir, name))
+		data, err := fs.ReadFile(dir, name)
 		if err != nil {
-			return nil, fmt.Errorf("AGENT_DIR: %w; make it with: make agent", err)
+			return nil, fmt.Errorf("the Jentera Agent release: %w; make it with: make agent", err)
 		}
 		return data, nil
 	}
@@ -47,6 +46,9 @@ func LoadAgentFiles(dir string) (*AgentFiles, error) {
 	}
 	return a, nil
 }
+
+// Programs returns the files that the install script downloads, by name.
+func (a *AgentFiles) Programs() map[string][]byte { return a.programs }
 
 // Program returns one of the files that the install script downloads.
 func (a *AgentFiles) Program(name string) ([]byte, bool) {
