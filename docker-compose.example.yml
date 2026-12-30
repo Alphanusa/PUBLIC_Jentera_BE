@@ -56,7 +56,7 @@ services:
     restart: unless-stopped
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     # Requires REDIS_PASSWORD from .env when it is set, the password the app sends;
     # without one Redis takes none. The image's entrypoint still starts the server
     # as the redis user.
