@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -87,8 +88,32 @@ func (s *Server) account(c *call, id string) (uuid.UUID, error) {
 	return parsed, err
 }
 
-// serverAgents is what list_servers and get_server say about the agents of a server.
-func (s *Server) serverAgents(ctx context.Context, c *call, serverID uuid.UUID, full bool) any {
+// choice is account for work that needs a model too. Without one of them the model gets
+// what it can choose from: Jentera chooses nothing.
+func (s *Server) choice(ctx context.Context, c *call, account, model string) (uuid.UUID, error) {
+	missing := core.NewError(http.StatusBadRequest, "choice_missing", "Choose account_id and model yourself. These are the accounts you may use; list_models has the models of each")
+	if account == "" {
+		accounts, err := s.accounts(ctx, c)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		missing.Data = accounts
+		return uuid.Nil, missing
+	}
+	id, err := s.account(c, account)
+	if err != nil || model != "" {
+		return id, err
+	}
+	models, _, err := s.AI.Models(ctx, id, false)
+	if err != nil {
+		return id, err
+	}
+	missing.Message, missing.Data = "Choose a model yourself. These are the models of the account", models
+	return id, missing
+}
+
+// agents is what list_servers and get_server say about the agents of a server.
+func (s *Server) agents(ctx context.Context, c *call, serverID uuid.UUID, full bool) any {
 	if !c.Can(connection.Agent) {
 		return nil
 	}
@@ -166,17 +191,18 @@ func paste(text string) []byte {
 	return []byte("\x1b[200~" + text + "\x1b[201~")
 }
 
-func (s *Server) addAgents() {
-	s.agents = s.serverAgents
-	s.waitAgent = func(ctx context.Context, sessionID uuid.UUID, now bool) bool {
-		r, err := s.AI.OfSession(ctx, sessionID)
-		if err != nil || !r.Busy() {
-			return err == nil && now
-		}
-		_, err = s.AI.Wait(ctx, sessionID)
-		return err == nil
+// waitAgent waits while the agent of a session works. It reports whether that says enough:
+// with now also when an agent is there that waits already.
+func (s *Server) waitAgent(ctx context.Context, sessionID uuid.UUID, now bool) bool {
+	r, err := s.AI.OfSession(ctx, sessionID)
+	if err != nil || !r.Busy() {
+		return err == nil && now
 	}
+	_, err = s.AI.Wait(ctx, sessionID)
+	return err == nil
+}
 
+func (s *Server) addAgents() {
 	add(s, tool{name: "list_ai_accounts", title: "AI accounts", about: "The Codex and Claude Code accounts that this connection may use: where each is logged in, how many sessions it runs and may run, its limits as the provider last said, and its allowed models (empty means all). You decide which to use; the user's priority per server is in list_servers.", reads: true},
 		func(ctx context.Context, c *call, _ struct{}) (any, error) {
 			accounts, err := s.accounts(ctx, c)
@@ -233,8 +259,8 @@ func (s *Server) addAgents() {
 		controller
 		keyed
 		ServerID         string `json:"server_id"`
-		AccountID        string `json:"account_id" jsonschema:"from list_ai_accounts; also decides between Codex and Claude Code"`
-		Model            string `json:"model,omitempty" jsonschema:"from list_models; empty is the default of the account"`
+		AccountID        string `json:"account_id,omitempty" jsonschema:"needed; from list_ai_accounts; also decides between Codex and Claude Code"`
+		Model            string `json:"model,omitempty" jsonschema:"needed; from list_models"`
 		Effort           string `json:"effort,omitempty" jsonschema:"from list_models"`
 		WorkingDirectory string `json:"working_directory" jsonschema:"full path of an existing folder"`
 		Prompt           string `json:"prompt,omitempty" jsonschema:"the first task, complete: the agent knows nothing of this chat"`
@@ -250,7 +276,7 @@ func (s *Server) addAgents() {
 			if err != nil {
 				return nil, err
 			}
-			account, err := s.account(c, in.AccountID)
+			account, err := s.choice(ctx, c, in.AccountID, in.Model)
 			if err != nil {
 				return nil, err
 			}

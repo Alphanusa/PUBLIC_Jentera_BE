@@ -178,6 +178,7 @@ type RunFilter struct {
 	ServerID   uuid.UUID
 	Active     *bool
 	SessionIDs []uuid.UUID
+	TaskIDs    []uuid.UUID
 }
 
 // Repository keeps the accounts, programs, and runs.

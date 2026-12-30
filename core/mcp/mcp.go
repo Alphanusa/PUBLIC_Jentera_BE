@@ -26,6 +26,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/emergency"
 	"github.com/alphanusa/public_jentera_be/core/files"
 	"github.com/alphanusa/public_jentera_be/core/server"
+	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 )
 
@@ -52,6 +53,7 @@ type Deps struct {
 	Approvals   *approval.Service
 	Emergency   *emergency.Service
 	AI          *ai.Service
+	Tasks       *task.Service
 	AuditLog    AuditLog
 	Name        string // of this Jentera
 	Version     string
@@ -67,14 +69,6 @@ type Server struct {
 	Deps
 	sdk *sdk.Server
 
-	// Set by the parts that need more of Jentera.
-	agents func(ctx context.Context, c *call, serverID uuid.UUID, full bool) any
-	tasks  func(ctx context.Context, c *call, filter terminal.Filter) (any, error)
-	// waitAgent waits while the agent of a session works. It reports whether that says
-	// enough: with now also when an agent is there that waits already.
-	waitAgent func(ctx context.Context, sessionID uuid.UUID, now bool) bool
-	taskList  func(ctx context.Context, id uuid.UUID) (*core.Ref, error)
-
 	mu   sync.Mutex
 	once map[string]*answer // by connection, tool, and idempotency key
 }
@@ -88,6 +82,7 @@ func New(deps Deps) *Server {
 	s.addCommands()
 	s.addFiles()
 	s.addAgents()
+	s.addTasks()
 	s.addReviews()
 	return s
 }
@@ -99,7 +94,8 @@ const instructions = `Jentera runs terminals, commands, and AI coding agents on 
 3. Fill in purpose, in a few words of the user's language, whenever a tool has it: the user follows along in Jentera.
 4. Write jentera-sudo instead of sudo for a command that needs root, and only where get_server says that sudo is active. It waits there until a person allows it in Jentera; list_approvals shows the state. Nothing here can approve it.
 5. A user can take control of a session at any time. Then wait, or use request_handover.
-6. When a tool says that AI is stopped, stop, and tell the user.`
+6. Divide larger work into small tasks with create_tasks. You choose the account and model of each from list_ai_accounts and list_models; nothing is chosen or replaced for you. When an account hits a limit, decide yourself what to do.
+7. When a tool says that AI is stopped, stop, and tell the user.`
 
 // Handler returns the HTTP handler of the MCP address. Every request brings its token, and
 // no state is kept between requests, so a restart of Jentera breaks no app.

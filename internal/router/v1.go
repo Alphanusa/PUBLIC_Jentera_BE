@@ -22,6 +22,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/permission"
 	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
+	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 	"github.com/alphanusa/public_jentera_be/internal/common"
 	"github.com/alphanusa/public_jentera_be/internal/common/types"
@@ -52,6 +53,8 @@ import (
 	servercontroller "github.com/alphanusa/public_jentera_be/internal/modules/server/controller"
 	serverrepo "github.com/alphanusa/public_jentera_be/internal/modules/server/repository"
 	settingscontroller "github.com/alphanusa/public_jentera_be/internal/modules/settings/controller"
+	taskcontroller "github.com/alphanusa/public_jentera_be/internal/modules/task/controller"
+	taskrepo "github.com/alphanusa/public_jentera_be/internal/modules/task/repository"
 	terminalcontroller "github.com/alphanusa/public_jentera_be/internal/modules/terminal/controller"
 	terminalrepo "github.com/alphanusa/public_jentera_be/internal/modules/terminal/repository"
 )
@@ -100,12 +103,21 @@ func registerConnections(app *fiber.App, router fiber.Router, deps Deps, m *Modu
 	connections.Accounts(m.AI.Name)
 	connections.OnRenamed(func(ctx context.Context) { m.Terminals.Refresh(ctx, nil) })
 	connections.OnHandover(m.Terminals.Handover)
-	connections.OnRevoked(func(_ context.Context, id uuid.UUID) { m.Actions.StopConnection(id) })
+	m.Tasks = task.New(task.Deps{Repo: taskrepo.New(deps.DB), AI: m.AI, Terminals: m.Terminals, Servers: m.Servers, Actions: m.Actions, Connections: connections,
+		Emergency: m.Emergency, Audit: m.Audit, Events: m.hub, Notify: func(ctx context.Context, ownerID uuid.UUID, l *task.ListRecord, t *task.Record) {
+			m.Push.Send(ctx, taskNotification(ownerID, l, t))
+		}})
+	m.AI.Queued(taskrepo.New(deps.DB).Queued)
+	m.Emergency.OnStop(m.Tasks)
+	connections.OnRevoked(func(ctx context.Context, id uuid.UUID) {
+		m.Tasks.ConnectionEnded(ctx, id)
+		m.Actions.StopConnection(id)
+	})
 	m.AI.Chats(connectionRepo.ChatAccounts)
 	m.Apps = oauth.New(oauth.NewRepository(deps.DB), connections, oauth.NewDocumentClient(), env.PUBLIC_URL)
 
 	tools := mcp.New(mcp.Deps{Files: m.files, Tokens: m.Apps, Connections: connections, Servers: m.Servers, Terminals: m.Terminals, Sessions: terminalrepo.New(deps.DB).Recent,
-		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, AuditLog: auditrepo.New(deps.DB).OfConnection,
+		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, Tasks: m.Tasks, AuditLog: auditrepo.New(deps.DB).OfConnection,
 		Name: env.JENTERA_NAME, Version: api.Version(), URL: env.PUBLIC_URL, MetadataURL: env.PUBLIC_URL + oauth.MetadataPath,
 		LoginWanted: func(ctx context.Context, userID, accountID uuid.UUID, what, page string) {
 			m.Push.Send(ctx, pushservice.Notification{UserID: userID, Kind: pushservice.KindAILogin, ID: accountID, Title: "AI meminta login akun", Body: what, Path: page})
@@ -118,6 +130,7 @@ func registerConnections(app *fiber.App, router fiber.Router, deps Deps, m *Modu
 	connectioncontroller.Register(router, connections, auth)
 	oauth.Register(app, router, m.Apps, auth, deps.Cache)
 	actioncontroller.Register(router, actionrepo.New(deps.DB), auth)
+	taskcontroller.Register(router, m.Tasks, taskrepo.New(deps.DB), auth)
 }
 
 // setup is what differs between a Jentera server and the Local workspace of the desktop
@@ -202,6 +215,27 @@ func notifyRun(ctx context.Context, setup setup, r *ai.RunRecord) {
 		return
 	}
 	setup.notify(ctx, n)
+}
+
+// taskNotification tells the owner of a list what a task waits for. Without a task the
+// whole list is done.
+func taskNotification(ownerID uuid.UUID, l *task.ListRecord, t *task.Record) pushservice.Notification {
+	n := pushservice.Notification{UserID: ownerID, ID: l.ID, Kind: pushservice.KindAgentDone, Title: "Semua tugas selesai", Body: l.Title, Path: "/tugas"}
+	if t == nil {
+		return n
+	}
+	n.ID, n.Body, n.Path = t.ID, t.Title+" di "+t.ServerName, "/tugas/"+t.ID.String()
+	switch t.Status {
+	case task.WaitingLogin:
+		n.Kind, n.Title, n.Path = pushservice.KindAILogin, "Tugas menunggu login akun AI", "/akun-ai/login?account="+t.AccountID.String()+"&server="+t.ServerID.String()
+	case task.WaitingInput:
+		n.Kind, n.Title = pushservice.KindAgentWaiting, "Tugas menunggu kamu"
+	case task.Failed:
+		n.Kind, n.Title = pushservice.KindAgentFailed, "Tugas gagal"
+	case task.Review:
+		n.Title = "Tugas menunggu pemeriksaan"
+	}
+	return n
 }
 
 // origins finds the session or command that asks for sudo.

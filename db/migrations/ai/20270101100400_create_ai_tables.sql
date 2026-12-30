@@ -96,6 +96,7 @@ CREATE TABLE ai.runs (
 CREATE INDEX idx_runs_started_at ON ai.runs (started_at);
 CREATE INDEX idx_runs_session_id ON ai.runs (session_id);
 CREATE INDEX idx_runs_account_id ON ai.runs (account_id, started_at);
+CREATE INDEX idx_runs_task_id ON ai.runs (task_id) WHERE task_id IS NOT NULL;
 CREATE INDEX idx_runs_active ON ai.runs (server_id) WHERE ended_at IS NULL;
 
 -- +goose Down

@@ -375,6 +375,22 @@ const usedEvery = time.Minute
 // Grant returns what a connection may do now. Every request asks again, so a change of
 // the access or of the owner's permissions counts at once.
 func (s *Service) Grant(ctx context.Context, id uuid.UUID) (*Grant, error) {
+	grant, err := s.Look(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if now, used := time.Now(), grant.Connection.LastUsedAt; used == nil || now.Sub(*used) > usedEvery {
+		if err := s.repo.Used(ctx, id, now); err != nil {
+			return nil, err
+		}
+		s.changed("connection.updated", id)
+	}
+	return grant, nil
+}
+
+// Look is Grant for Jentera itself, which goes on with the tasks of a connection whose
+// app is not there.
+func (s *Service) Look(ctx context.Context, id uuid.UUID) (*Grant, error) {
 	row, err := s.repo.Find(ctx, id)
 	if err != nil {
 		return nil, err
@@ -382,12 +398,6 @@ func (s *Service) Grant(ctx context.Context, id uuid.UUID) (*Grant, error) {
 	perms, err := s.owners.Permissions(ctx, row.OwnerID)
 	if err != nil {
 		return nil, err
-	}
-	if now := time.Now(); row.LastUsedAt == nil || now.Sub(*row.LastUsedAt) > usedEvery {
-		if err := s.repo.Used(ctx, id, now); err != nil {
-			return nil, err
-		}
-		s.changed("connection.updated", id)
 	}
 	return &Grant{Connection: *row, Owner: perms}, nil
 }

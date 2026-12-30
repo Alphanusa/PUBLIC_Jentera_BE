@@ -125,10 +125,8 @@ func (s *Server) addContext() {
 				return nil, err
 			}
 			result := map[string]any{"chats": related, "sessions": sessions}
-			if s.tasks != nil {
-				if result["task_lists"], err = s.tasks(ctx, c, filter); err != nil {
-					return nil, err
-				}
+			if result["task_lists"], err = s.recentTasks(ctx, c, filter); err != nil {
+				return nil, err
 			}
 			return result, nil
 		})
@@ -205,8 +203,9 @@ func (s *Server) object(ctx context.Context, kind string, id uuid.UUID) (*core.R
 		row := t.Record()
 		return &core.Ref{ID: row.ID, Name: row.Name}, nil
 	}
-	if s.taskList != nil {
-		return s.taskList(ctx, id)
+	l, err := s.Tasks.Repo.List(ctx, id)
+	if err != nil {
+		return nil, err
 	}
-	return nil, core.ErrNotFound
+	return &core.Ref{ID: l.ID, Name: l.Title}, nil
 }

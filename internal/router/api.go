@@ -10,6 +10,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/files"
 	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
+	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 
 	"context"
@@ -40,7 +41,7 @@ type Deps struct {
 }
 
 // Modules are the services whose background work cmd/api starts. The Local workspace has
-// no Logins, Push, and Apps.
+// no Logins, Push, Apps, and Tasks.
 type Modules struct {
 	Audit      *audit.Service
 	Logins     *authservice.Service
@@ -53,6 +54,7 @@ type Modules struct {
 	AI         *ai.Service
 	Push       *pushservice.Service
 	Apps       *oauth.Service
+	Tasks      *task.Service
 
 	// Shared with the modules that only a server has.
 	files *files.Service
@@ -83,6 +85,11 @@ func (m *Modules) Start(lifetime context.Context) error {
 	}
 	if err := m.AI.Start(lifetime); err != nil {
 		return err
+	}
+	if m.Tasks != nil {
+		if err := m.Tasks.Start(lifetime); err != nil {
+			return err
+		}
 	}
 	return m.Servers.Start(lifetime)
 }

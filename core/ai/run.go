@@ -186,22 +186,71 @@ func (s *Service) Run(ctx context.Context, v Viewer, in StartInput) (*terminal.S
 	return session, err
 }
 
-func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (*terminal.Session, error) {
-	account, err := s.repo.Account(ctx, in.AccountID)
+// Usable returns an account if the viewer may start it on a server with this model and
+// effort, whether it is logged in there or not.
+func (s *Service) Usable(ctx context.Context, v Viewer, serverID, accountID uuid.UUID, model, effort string) (*AccountRecord, error) {
+	account, _, _, err := s.usable(ctx, v, serverID, accountID, model, effort)
+	return account, err
+}
+
+func (s *Service) usable(ctx context.Context, v Viewer, serverID, accountID uuid.UUID, model, effort string) (*AccountRecord, *InstallRecord, string, error) {
+	account, err := s.repo.Account(ctx, accountID)
 	if errors.Is(err, core.ErrNotFound) || err == nil && !v.CanUse(account) {
-		return nil, errNotAllowed
+		return nil, nil, "", errNotAllowed
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
-	install, err := s.repo.Install(ctx, account.ID, in.ServerID)
+	install, err := s.repo.Install(ctx, account.ID, serverID)
 	if errors.Is(err, core.ErrNotFound) || err == nil && !install.Enabled {
-		return nil, errNotAllowed
+		return nil, nil, "", errNotAllowed
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, "", err
 	}
-	model, err := account.choose(in.Model, in.Effort)
+	model, err = account.choose(model, effort)
+	return account, install, model, err
+}
+
+// Full reports whether an account runs as many sessions as it may.
+func (s *Service) Full(ctx context.Context, accountID uuid.UUID) (bool, error) {
+	account, err := s.repo.Account(ctx, accountID)
+	if err != nil {
+		return false, err
+	}
+	active := true
+	runs, err := s.repo.Runs(ctx, RunFilter{AccountID: accountID, Active: &active}, account.MaxSessions)
+	return len(runs) >= account.MaxSessions, err
+}
+
+// Ready reports whether an account is logged in on a server, by what is known. After the
+// provider refused the login it takes a new one, because the program itself goes on
+// saying that it is logged in.
+func (s *Service) Ready(ctx context.Context, accountID, serverID uuid.UUID, refused *time.Time) (bool, error) {
+	install, err := s.repo.Install(ctx, accountID, serverID)
+	if err != nil || install.Status != LoggedIn {
+		return false, err
+	}
+	switch {
+	case refused == nil:
+		return true, nil
+	case install.InstalledAt != nil:
+		return install.InstalledAt.After(*refused), nil
+	}
+	// The person logs in without Jentera, so only a later look can tell.
+	return install.CheckedAt != nil && install.CheckedAt.After(refused.Add(time.Minute)), nil
+}
+
+// OfTasks returns the runs of tasks, the newest first.
+func (s *Service) OfTasks(ctx context.Context, taskIDs []uuid.UUID) ([]RunRecord, error) {
+	if len(taskIDs) == 0 {
+		return nil, nil
+	}
+	return s.repo.Runs(ctx, RunFilter{TaskIDs: taskIDs}, 10_000)
+}
+
+func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (*terminal.Session, error) {
+	account, install, model, err := s.usable(ctx, v, in.ServerID, in.AccountID, in.Model, in.Effort)
 	if err != nil {
 		return nil, err
 	}
@@ -466,6 +515,9 @@ type follower struct {
 	limits   *Limits
 }
 
+// Interrupted is the problem of a run whose turn somebody stopped.
+const Interrupted = "Dihentikan"
+
 // apply changes the run by one event.
 func (r *RunRecord) apply(e *event, f *follower, now time.Time) {
 	state := func(state string) {
@@ -517,7 +569,7 @@ func (r *RunRecord) apply(e *event, f *follower, now time.Time) {
 	case "Interrupt":
 		state(Idle)
 		r.Turns++
-		problem("Dihentikan")
+		problem(Interrupted)
 	case "StopFailure": // of Claude Code, after its own retries
 		r.Turns++
 		problem(e.LastMessage)

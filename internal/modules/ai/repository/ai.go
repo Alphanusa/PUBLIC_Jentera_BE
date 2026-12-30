@@ -201,6 +201,9 @@ func (r *Repository) runs(ctx context.Context, filter ai.RunFilter) *gorm.DB {
 	if filter.SessionIDs != nil {
 		query = query.Where("session_id IN ?", filter.SessionIDs)
 	}
+	if filter.TaskIDs != nil {
+		query = query.Where("task_id IN ?", filter.TaskIDs)
+	}
 	return query
 }
 
