@@ -3176,10 +3176,11 @@ components:
         logout, API key, dan hapus dijawab `409 builtin_account`. Mematikannya lewat `PUT /v1/servers/{id}/ai`.
     AILoginStatus:
       type: string
-      enum: [logged_in, other_account, logged_out, cli_missing, disconnected, unknown]
+      enum: [logged_in, other_account, logged_out, expired, cli_missing, disconnected, unknown]
       description: |
-        Menurut CLI di server itu. `disconnected` berarti server terputus, dan status terakhirnya tidak bisa dipastikan. `unknown` belum
-        pernah dicek. `other_account` berarti CLI-nya login dengan email lain dari `email` akun ini. Sesi baru ditolak dengan
+        Menurut CLI di server itu. `logged_in` siap dipakai, `logged_out` belum pernah login di sana, `expired` pernah login tetapi
+        loginnya sudah habis atau dicabut, `cli_missing` CLI-nya belum terpasang. `disconnected` berarti server terputus, dan status
+        terakhirnya tidak bisa dipastikan. `unknown` belum pernah dicek. `other_account` berarti CLI-nya login dengan email lain dari `email` akun ini. Sesi baru ditolak dengan
         `409 other_account`, juga untuk AI, sampai user memilih "Login ulang" (`/login` dengan `restart`) atau "Pakai akun ini"
         (`PATCH` akun dengan `email` dari server itu). Sesi yang berjalan tidak dihentikan.
     AIAccountServer:
@@ -3250,7 +3251,10 @@ components:
           description: Model yang boleh dipakai
           items: { type: object, required: [id, efforts], properties: { id: { type: string }, efforts: { type: array, items: { type: string } } } }
         default_model: { type: [string, "null"] }
-        servers: { type: array, items: { $ref: "#/components/schemas/AIAccountServer" } }
+        servers:
+          type: array
+          description: Server tempat akun ini dipasang, urut nama, dengan statusnya masing-masing. Hanya server yang boleh dilihat user ini.
+          items: { $ref: "#/components/schemas/AIAccountServer" }
         active: { type: array, description: Sesi yang sedang memakai akun ini, items: { $ref: "#/components/schemas/AIRun" } }
         queued: { type: integer, description: Tugas yang menunggu akun ini }
         chat_connections: { type: array, description: Koneksi yang chat-nya memakai akun ini menurut user, items: { $ref: "#/components/schemas/Ref" } }
