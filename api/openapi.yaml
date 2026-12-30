@@ -1825,7 +1825,6 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
   /v1/task-lists:
     get:
-      x-planned: true
       tags: [tasks]
       operationId: listTaskLists
       summary: Daftar tugas dari chat
@@ -1855,7 +1854,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [tasks]
       operationId: getTaskList
       summary: Satu daftar tugas
@@ -1864,13 +1862,12 @@ paths:
         "200": { $ref: "#/components/responses/TaskList" }
         "404": { $ref: "#/components/responses/Error" }
     patch:
-      x-planned: true
       tags: [tasks]
       operationId: updateTaskList
       summary: Ubah urutan atau jumlah yang boleh paralel
       description: |
         Butuh `session:control`. `order` berisi semua ID tugas di daftar itu, dan menentukan mana yang mulai lebih dulu
-        di antara yang sudah boleh mulai. Tugas yang harus ditunggu tetap ditunggu.
+        di antara yang sudah boleh mulai. Tugas yang harus ditunggu tetap ditunggu. `400 bad_order` kalau isinya tidak lengkap.
       requestBody:
         required: true
         content:
@@ -1889,7 +1886,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [tasks]
       operationId: pauseTaskList
       summary: Jeda
@@ -1902,11 +1898,12 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [tasks]
       operationId: resumeTaskList
       summary: Lanjutkan
-      description: Butuh `session:control`. Dipakai juga setelah stop darurat dilepas, karena antrean tidak jalan lagi sendiri.
+      description: |
+        Butuh `session:control`. Dipakai juga setelah stop darurat dilepas, karena antrean tidak jalan lagi sendiri.
+        Daftar yang dijeda user, stop darurat, atau karena koneksinya diputus tidak bisa dilanjutkan AI.
       responses:
         "200": { $ref: "#/components/responses/TaskList" }
         "404": { $ref: "#/components/responses/Error" }
@@ -1915,7 +1912,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [tasks]
       operationId: cancelTaskList
       summary: Batalkan semua yang belum selesai
@@ -1928,7 +1924,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     get:
-      x-planned: true
       tags: [tasks]
       operationId: getTask
       summary: Detail tugas
@@ -1940,7 +1935,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [tasks]
       operationId: reviewTask
       summary: Nyatakan hasil pemeriksaan
@@ -1960,7 +1954,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [tasks]
       operationId: retryTask
       summary: Ulangi
@@ -1968,7 +1961,8 @@ paths:
         Butuh `session:control`. Untuk tugas `failed`, `cancelled`, atau `review`. Akun, model, dan effort boleh diganti;
         yang tidak dikirim sama seperti sebelumnya. Dari user tidak dibatasi; AI paling banyak dua kali per tugas.
         Kalau akunnya sama, agent melanjutkan percakapan sebelumnya. `409 not_retryable` untuk status lain,
-        dan kode yang sama seperti `POST /v1/ai/runs` kalau pilihannya tidak boleh dipakai.
+        `409 connection_ended` kalau koneksi AI-nya sudah diputus, dan kode yang sama seperti `POST /v1/ai/runs` kalau
+        akun atau modelnya tidak boleh dipakai oleh user ini atau oleh koneksi itu.
       requestBody:
         required: true
         content:
@@ -1982,7 +1976,6 @@ paths:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
-      x-planned: true
       tags: [tasks]
       operationId: cancelTask
       summary: Batalkan satu tugas
@@ -2345,7 +2338,8 @@ paths:
 
         Gagal, semuanya 409 kecuali disebut lain: `account_not_allowed` (akun tidak diizinkan di server ini atau milik orang lain),
         `account_full` (batas sesi tercapai), `account_logged_out`, `model_not_allowed` (daftar yang boleh ada di `data.models`),
-        `cli_missing`, `server_not_connected`, `400 working_directory_missing`, `502 terminal_failed`.
+        `other_account` (CLI-nya login dengan email lain), `cli_missing`, `server_not_connected`,
+        `400 working_directory_missing`, `502 terminal_failed`.
       requestBody:
         required: true
         content:
@@ -2844,6 +2838,7 @@ components:
         - session.create
         - session.control_take
         - session.control_release
+        - session.handover
         - session.interrupt
         - session.terminate
         - session.end
@@ -2863,23 +2858,20 @@ components:
         - access.approve
         - access.deny
         - chat.register
-        - session.input
         - command.run
         - task_list.create
         - task_list.update
         - task_list.pause
         - task_list.resume
         - task_list.cancel
-        - task.start
-        - task.end
         - task.review
         - task.retry
+        - task.cancel
         - agent.start
-        - agent.end
-        - agent.prompt
         - ai_account.create
         - ai_account.update
         - ai_account.delete
+        - ai_account.login_start
         - ai_account.login
         - ai_account.logout
         - ai_account.key_install
@@ -2896,6 +2888,8 @@ components:
         - recording.read
         - recording.delete
         - server.agent_key
+        - server.ai_accounts
+        - server.ai_install
     AuditOutcome:
       type: string
       enum: [success, denied, failed]
@@ -3069,7 +3063,7 @@ components:
         |---|---|---|
         | `queued` | Antre | Belum mulai. Alasannya di `waiting_for` |
         | `running` | Dikerjakan | Agent sedang bekerja |
-        | `waiting_input` | Menunggu kamu | Agent bertanya atau meminta izin. Buka terminalnya untuk menjawab |
+        | `waiting_input` | Menunggu kamu | Agent bertanya, meminta izin, dihentikan, atau akunnya kena limit. Kalau `error` terisi, tampilkan itu. Buka terminalnya untuk menjawab |
         | `waiting_login` | Menunggu login | Akun AI ter-logout. Buka login untuk `account` di `server`; tugas lanjut sendiri setelah berhasil |
         | `checking` | Diperiksa | Agent selesai, dan command pemeriksaan sedang berjalan |
         | `review` | Menunggu pemeriksaan | Agent selesai, dan tidak ada command pemeriksaan. AI atau user yang menyatakan hasilnya |
@@ -3079,7 +3073,7 @@ components:
       enum: [queued, running, waiting_input, waiting_login, checking, review, done, failed, cancelled]
     Task:
       type: object
-      required: [id, list_id, title, instructions, criteria, check_command, server, working_directory, branch, provider, account, account_reason, backup_account, model, model_used, model_reason, effort, depends_on, status, waiting_for, attempt, session, summary, links, error, check, usage, position, started_at, ended_at, created_at]
+      required: [id, list_id, title, instructions, criteria, check_command, server, working_directory, branch, provider, account, account_reason, backup_account, model, model_used, model_reason, effort, max_minutes, depends_on, status, waiting_for, attempt, session, summary, links, error, check, usage, position, started_at, ended_at, created_at]
       properties:
         id: { type: string, format: uuid }
         list_id: { type: string, format: uuid }
@@ -3101,6 +3095,7 @@ components:
         model_used: { type: [string, "null"], description: Yang benar-benar dipakai menurut CLI }
         model_reason: { type: string }
         effort: { type: [string, "null"] }
+        max_minutes: { type: integer, description: Batas waktu agent bekerja tanpa jeda }
         depends_on: { type: array, items: { type: string, format: uuid }, description: Tugas di daftar yang sama yang harus `done` dulu }
         status: { $ref: "#/components/schemas/TaskStatus" }
         waiting_for:
@@ -3111,7 +3106,7 @@ components:
           enum: [tasks, account, parallel, server, paused, stopped, access, null]
         attempt: { type: integer, description: "0 sebelum mulai, 1 untuk percobaan pertama" }
         session:
-          description: Terminal percobaan terakhir
+          description: Terminal percobaan terakhir. Ditutup sendiri setelah agent selesai.
           oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
         summary: { type: string, description: "Hasil. Pesan terakhir agent, atau ringkasan dari AI yang memeriksanya." }
         links: { type: array, items: { type: string }, description: Misalnya link pull request }
@@ -3238,7 +3233,7 @@ components:
         max_sessions: { type: integer }
         models:
           type: array
-          description: Model yang boleh dipakai
+          description: Model yang boleh dipakai. Kosong berarti semua model yang ditawarkan CLI.
           items: { type: object, required: [id, efforts], properties: { id: { type: string }, efforts: { type: array, items: { type: string } } } }
         default_model: { type: [string, "null"] }
         servers:
@@ -3271,7 +3266,7 @@ components:
         server: { $ref: "#/components/schemas/Ref" }
         provider: { $ref: "#/components/schemas/AIProvider" }
         account: { $ref: "#/components/schemas/Ref" }
-        model: { type: string, description: Yang diminta }
+        model: { type: string, description: Yang diminta. Kosong berarti pilihan bawaan CLI. }
         model_used: { type: [string, "null"], description: "Yang benar-benar dipakai menurut CLI. null berarti belum diketahui." }
         effort: { type: [string, "null"] }
         state:
@@ -3279,7 +3274,7 @@ components:
           description: |
             `starting` baru dimulai, `working` sedang bekerja, `waiting_input` bertanya atau meminta izin, `idle` gilirannya
             selesai, `logged_out` akun ter-logout, `limited` kena limit, `finished` program berakhir, `failed` program gagal,
-            `unknown` tidak bisa dipastikan.
+            `unknown` tidak bisa dipastikan. Di PC Windows statusnya selalu `unknown` sampai program berakhir.
           enum: [starting, working, waiting_input, idle, logged_out, limited, finished, failed, unknown]
         chat: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         task: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
@@ -3324,7 +3319,7 @@ components:
             Tidak ada urutan prioritas global.
           items:
             type: object
-            required: [id, provider, label, kind, enabled, can_manage, status]
+            required: [id, provider, label, kind, enabled, can_manage, can_use, status]
             properties:
               id: { type: string, format: uuid }
               provider: { $ref: "#/components/schemas/AIProvider" }
@@ -3332,6 +3327,7 @@ components:
               kind: { $ref: "#/components/schemas/AIAccountKind" }
               enabled: { type: boolean }
               can_manage: { type: boolean }
+              can_use: { type: boolean }
               status: { $ref: "#/components/schemas/AILoginStatus" }
         default_codex_id: { type: [string, "null"], format: uuid, description: Akun Codex pertama dalam urutan prioritas }
         default_claude_id: { type: [string, "null"], format: uuid, description: Akun Claude Code pertama dalam urutan prioritas }

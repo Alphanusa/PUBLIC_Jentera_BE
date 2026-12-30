@@ -172,7 +172,7 @@ func ready(i *InstallRecord) error {
 func (s *Service) Run(ctx context.Context, v Viewer, in StartInput) (*terminal.Session, error) {
 	session, err := s.run(ctx, v, in)
 	details := map[string]any{"account_id": in.AccountID, "model": in.Model, "working_directory": in.Folder}
-	entry := audit.Entry{Action: "ai.run", Server: core.Ref{ID: in.ServerID}, Details: details}
+	entry := audit.Entry{Action: "agent.start", Server: core.Ref{ID: in.ServerID}, Details: details}
 	if err != nil {
 		var known *core.APIError
 		if !errors.As(err, &known) {

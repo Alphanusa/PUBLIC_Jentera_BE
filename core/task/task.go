@@ -491,6 +491,7 @@ func (s *Service) Change(ctx context.Context, id uuid.UUID, order []uuid.UUID, p
 		if parallel != nil {
 			l.MaxParallel = *parallel
 		}
+		s.record(ctx, "task_list.update", l, nil, map[string]any{"max_parallel": l.MaxParallel, "order": order != nil})
 		if order == nil {
 			return nil
 		}
