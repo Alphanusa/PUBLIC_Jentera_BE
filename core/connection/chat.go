@@ -1,0 +1,265 @@
+package connection
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/permission"
+)
+
+// Chat is a chat as the API shows it.
+type Chat struct {
+	ID             uuid.UUID `json:"id"`
+	Label          string    `json:"label"`
+	Connection     core.Ref  `json:"connection"`
+	App            App       `json:"app"`
+	Project        *core.Ref `json:"project"`
+	ActiveSessions int       `json:"active_sessions"`
+	LastActiveAt   time.Time `json:"last_active_at"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+func viewChat(row *ChatRecord) *Chat {
+	return &Chat{ID: row.ID, Label: row.Label, Connection: core.Ref{ID: row.ConnectionID, Name: row.ConnectionLabel}, App: row.App,
+		Project: core.RefOf(row.ProjectID, row.ProjectName), ActiveSessions: row.ActiveSessions, LastActiveAt: row.LastActiveAt, CreatedAt: row.CreatedAt}
+}
+
+// Folder is a folder that a project works in.
+type Folder struct {
+	Server     core.Ref  `json:"server"`
+	Path       string    `json:"path"`
+	Branch     *string   `json:"branch"`
+	Chat       core.Ref  `json:"chat"`
+	LastUsedAt time.Time `json:"last_used_at"`
+}
+
+// Project is a project with its chats. The one without an id holds the chats that are
+// in no project.
+type Project struct {
+	ID             *uuid.UUID `json:"id"`
+	Name           string     `json:"name"`
+	OriginalName   string     `json:"original_name"`
+	App            *App       `json:"app"`
+	Chats          []*Chat    `json:"chats"`
+	Servers        []core.Ref `json:"servers"`
+	Folders        []Folder   `json:"folders"`
+	ActiveSessions int        `json:"active_sessions"`
+	LastActiveAt   *time.Time `json:"last_active_at"`
+}
+
+func (s *Service) projectChanged(id *uuid.UUID) {
+	s.events.Publish(core.Event{Type: "project.updated", Data: map[string]*uuid.UUID{"id": id}, Permission: permission.SessionRead})
+}
+
+// Registration is what a chat says about itself.
+type Registration struct {
+	ID      *uuid.UUID // of an earlier registration
+	Label   string
+	Project string
+	Summary *string // nil leaves the stored one
+}
+
+// Register creates or finds the chat in the connection. What a user corrected stays.
+func (s *Service) Register(ctx context.Context, g *Grant, in Registration) (*ChatRecord, error) {
+	in.Label, in.Project = strings.TrimSpace(in.Label), strings.TrimSpace(in.Project)
+	now := time.Now()
+	var chat *ChatRecord
+	if in.ID != nil {
+		found, err := s.Chat(ctx, g, *in.ID)
+		if err != nil {
+			return nil, err
+		}
+		found.LastActiveAt = now
+		if err := s.repo.UpdateChat(ctx, found, "last_active_at"); err != nil {
+			return nil, err
+		}
+		chat = found
+	} else {
+		if in.Label == "" {
+			return nil, core.NewError(http.StatusBadRequest, "label_required", "Isi label chat, misalnya judulnya")
+		}
+		var project *uuid.UUID
+		if in.Project != "" {
+			p := &ProjectRecord{ID: core.NewID(), App: g.Connection.App, OriginalName: in.Project, Name: in.Project, CreatedAt: now}
+			if err := s.repo.SaveProject(ctx, p); err != nil {
+				return nil, err
+			}
+			project = &p.ID
+		}
+		chat = &ChatRecord{ID: core.NewID(), ConnectionID: g.Connection.ID, ProjectID: project, OriginalLabel: in.Label, OriginalProject: in.Project,
+			Label: in.Label, CreatedAt: now, LastActiveAt: now}
+		id := chat.ID
+		if err := s.repo.SaveChat(ctx, chat); err != nil {
+			return nil, err
+		}
+		if chat.ID == id {
+			ref := core.Ref{ID: chat.ID, Name: chat.Label}
+			s.audit.Record(core.WithVia(ctx, core.Via{Connection: g.Ref(), Chat: &ref}), audit.Entry{Action: "chat.register", Details: map[string]any{"project": in.Project}})
+		}
+	}
+	if in.Summary != nil && *in.Summary != chat.Summary {
+		chat.Summary = *in.Summary
+		if err := s.repo.UpdateChat(ctx, chat, "summary"); err != nil {
+			return nil, err
+		}
+	}
+	s.projectChanged(chat.ProjectID)
+	return s.repo.FindChat(ctx, chat.ID)
+}
+
+// Ref names the connection.
+func (g *Grant) Ref() core.Ref { return core.Ref{ID: g.Connection.ID, Name: g.Connection.Label} }
+
+// Chat returns a chat of the connection.
+func (s *Service) Chat(ctx context.Context, g *Grant, id uuid.UUID) (*ChatRecord, error) {
+	chat, err := s.repo.FindChat(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if chat.ConnectionID != g.Connection.ID {
+		return nil, core.ErrNotFound
+	}
+	return chat, nil
+}
+
+// Chats returns the chats of one connection, the last active first.
+func (s *Service) Chats(ctx context.Context, g *Grant) ([]ChatRecord, error) {
+	return s.repo.Chats(ctx, ChatFilter{ConnectionID: g.Connection.ID})
+}
+
+// ChatChange holds the fields to change; nil leaves one as it is.
+type ChatChange struct {
+	Label *string
+	// ProjectID points to a nil id for no project.
+	ProjectID **uuid.UUID
+}
+
+// UpdateChat corrects what a chat said about itself.
+func (s *Service) UpdateChat(ctx context.Context, id uuid.UUID, change ChatChange) (*Chat, error) {
+	chat, err := s.repo.FindChat(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var columns []string
+	before := chat.ProjectID
+	if change.Label != nil && *change.Label != chat.Label {
+		chat.Label, columns = *change.Label, append(columns, "label")
+	}
+	if change.ProjectID != nil {
+		if *change.ProjectID != nil {
+			project, err := s.repo.FindProject(ctx, **change.ProjectID)
+			if err != nil {
+				return nil, err
+			}
+			if project.App != chat.App {
+				return nil, core.NewError(http.StatusBadRequest, "other_app", "Project itu milik aplikasi lain")
+			}
+		}
+		chat.ProjectID, columns = *change.ProjectID, append(columns, "project_id")
+	}
+	if len(columns) > 0 {
+		if err := s.repo.UpdateChat(ctx, chat, columns...); err != nil {
+			return nil, err
+		}
+		if chat, err = s.repo.FindChat(ctx, id); err != nil {
+			return nil, err
+		}
+		s.projectChanged(before)
+		s.projectChanged(chat.ProjectID)
+		s.renames(ctx)
+	}
+	return viewChat(chat), nil
+}
+
+// Projects returns every project, the last active first, and at the end the chats that
+// are in none.
+func (s *Service) Projects(ctx context.Context) ([]*Project, error) {
+	rows, err := s.repo.Projects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	chats, err := s.repo.Chats(ctx, ChatFilter{})
+	if err != nil {
+		return nil, err
+	}
+	folders, err := s.repo.Folders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	none := &Project{Chats: []*Chat{}, Servers: []core.Ref{}, Folders: []Folder{}}
+	byID := map[uuid.UUID]*Project{}
+	list := make([]*Project, 0, len(rows)+1)
+	for _, row := range rows {
+		p := &Project{ID: &row.ID, Name: row.Name, OriginalName: row.OriginalName, App: &row.App, Chats: []*Chat{}, Servers: []core.Ref{}, Folders: []Folder{}}
+		byID[row.ID] = p
+		list = append(list, p)
+	}
+	of := func(id *uuid.UUID) *Project {
+		if id != nil && byID[*id] != nil {
+			return byID[*id]
+		}
+		return none
+	}
+	for i := range chats {
+		p, chat := of(chats[i].ProjectID), viewChat(&chats[i])
+		p.Chats = append(p.Chats, chat)
+		p.ActiveSessions += chat.ActiveSessions
+		if p.LastActiveAt == nil || chat.LastActiveAt.After(*p.LastActiveAt) {
+			p.LastActiveAt = &chat.LastActiveAt
+		}
+	}
+	for _, f := range folders {
+		p, server := of(f.ProjectID), core.Ref{ID: f.ServerID, Name: f.ServerName}
+		if !slices.Contains(p.Servers, server) {
+			p.Servers = append(p.Servers, server)
+		}
+		if f.Path != "" {
+			p.Folders = append(p.Folders, Folder{Server: server, Path: f.Path, Chat: core.Ref{ID: f.ChatID, Name: f.ChatLabel}, LastUsedAt: f.LastUsedAt})
+		}
+	}
+	slices.SortStableFunc(list, func(a, b *Project) int {
+		switch {
+		case a.LastActiveAt == nil && b.LastActiveAt == nil:
+			return 0
+		case a.LastActiveAt == nil:
+			return 1
+		case b.LastActiveAt == nil:
+			return -1
+		}
+		return b.LastActiveAt.Compare(*a.LastActiveAt)
+	})
+	if len(none.Chats) > 0 {
+		list = append(list, none)
+	}
+	return list, nil
+}
+
+func (s *Service) Project(ctx context.Context, id uuid.UUID) (*Project, error) {
+	list, err := s.Projects(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range list {
+		if p.ID != nil && *p.ID == id {
+			return p, nil
+		}
+	}
+	return nil, core.ErrNotFound
+}
+
+// RenameProject corrects the name; later registrations do not change it back.
+func (s *Service) RenameProject(ctx context.Context, id uuid.UUID, name string) (*Project, error) {
+	if err := s.repo.RenameProject(ctx, id, name); err != nil {
+		return nil, err
+	}
+	s.projectChanged(&id)
+	s.renames(ctx)
+	return s.Project(ctx, id)
+}

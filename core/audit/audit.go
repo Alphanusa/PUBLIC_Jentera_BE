@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"time"
 
 	"log/slog"
@@ -52,7 +53,8 @@ type Entry struct {
 	Details map[string]any
 }
 
-// Record writes one entry of the audit log. The client IP, user agent, and request ID
+// Record writes one entry of the audit log. What an AI does carries its connection and
+// chat in the details (core.WithVia). The client IP, user agent, and request ID
 // come from ctx (core.RequestInfoFrom).
 //
 // The entry is written before Record returns, with a context detached from the
@@ -77,6 +79,17 @@ func (s *Service) Record(ctx context.Context, e Entry) {
 		UserAgent: info.UserAgent,
 		RequestID: info.RequestID,
 		Details:   json.RawMessage(`{}`),
+	}
+	if via := core.ViaFrom(ctx); via.Connection.ID != uuid.Nil {
+		// A copy: the caller may still use its map.
+		e.Details = maps.Clone(e.Details)
+		if e.Details == nil {
+			e.Details = map[string]any{}
+		}
+		e.Details["connection"] = via.Connection
+		if via.Chat != nil {
+			e.Details["chat"] = via.Chat
+		}
 	}
 	entry.ActorID, entry.ActorName = columns(e.Actor)
 	entry.ServerID, entry.ServerName = columns(e.Server)
