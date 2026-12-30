@@ -2,22 +2,20 @@ package common
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
 	"time"
 
-	"template/internal/common/types"
+	"github.com/alphanusa/public_jentera_be/internal/common/types"
 
-	"github.com/gofiber/fiber/v3"
 	"gorm.io/gorm"
 )
 
 // ValidationError reports request values that failed validation after binding,
 // such as a filter date that does not parse. The
-// controller answers it with 400 (see PageError).
+// error handler answers it with 400.
 type ValidationError struct {
 	Errors []types.FieldError
 }
@@ -28,19 +26,6 @@ func (e *ValidationError) Error() string {
 		fields[i] = fe.Field
 	}
 	return "invalid " + strings.Join(fields, ", ")
-}
-
-// PageError answers a Paginate error: 400 with the field list for a
-// ValidationError, 500 for anything else.
-func PageError(c fiber.Ctx, err error) error {
-	var verr *ValidationError
-	if errors.As(err, &verr) {
-		return c.Status(fiber.StatusBadRequest).JSON(types.Response{
-			Message: "Validation error",
-			Errors:  verr.Errors,
-		})
-	}
-	return InternalError(c, "Fetch failed", err)
 }
 
 // Page is one page of a list plus the metadata for the response's "meta".

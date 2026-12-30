@@ -1,6 +1,10 @@
 package main
 
 import (
+	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/server"
+	authservice "github.com/alphanusa/public_jentera_be/internal/modules/auth/service"
+
 	"context"
 	"database/sql"
 	"errors"
@@ -13,16 +17,15 @@ import (
 	"runtime/debug"
 	"strings"
 	"syscall"
-	"template/db"
-	"template/internal/common"
-	commonmw "template/internal/common/middleware"
-	"template/internal/common/types"
-	"template/internal/router"
 	"time"
+
+	"github.com/alphanusa/public_jentera_be/db"
+	"github.com/alphanusa/public_jentera_be/internal/common"
+	commonmw "github.com/alphanusa/public_jentera_be/internal/common/middleware"
+	"github.com/alphanusa/public_jentera_be/internal/router"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/log"
-	"github.com/gofiber/fiber/v3/middleware/cors"
 	"github.com/gofiber/fiber/v3/middleware/helmet"
 	"github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/gofiber/fiber/v3/middleware/requestid"
@@ -41,15 +44,14 @@ func main() {
 	if err := common.SetLogLevel(common.ENV.LOG_LEVEL); err != nil {
 		log.Fatal(err)
 	}
-	// Checked here, not in EnvInit, so the migration CLI still runs without a JWT secret.
+	// Checked here, not in EnvInit, so the migration CLI still runs without them.
 	if err := common.ValidateSecretKey("SECRET_KEY", common.ENV.SECRET_KEY); err != nil {
 		log.Fatal(err)
 	}
-	checkCentrifugoKeys()
-	if err := common.ValidateAuditRetentionDays(common.ENV.AUDIT_RETENTION_DAYS); err != nil {
+	if err := common.ValidateLogin(common.ENV); err != nil {
 		log.Fatal(err)
 	}
-	if err := common.ValidateDurations(common.ENV); err != nil {
+	if err := common.ValidateAuditRetentionDays(common.ENV.AUDIT_RETENTION_DAYS); err != nil {
 		log.Fatal(err)
 	}
 	if err := common.ValidateCacheProvider(common.ENV.CACHE_PROVIDER); err != nil {
@@ -58,9 +60,11 @@ func main() {
 	if err := common.ValidateTrustedProxies(common.ENV.TRUSTED_PROXIES); err != nil {
 		log.Fatal(err)
 	}
-	// Refuses mail and link settings that cannot work, such as the log sender in
-	// production or a FRONTEND_URL without https.
-	mailer, err := common.NewMailer()
+	agent, err := server.LoadAgentFiles(common.ENV.AGENT_DIR)
+	if err != nil {
+		log.Fatal(err)
+	}
+	vault, err := core.NewVault(common.ENV.SECRET_KEY)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -73,7 +77,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	storage := common.NewS3()
 	db.RunMigrations()
 
 	metricsServer := startMetricsServer(sqlDB)
@@ -147,47 +150,37 @@ func main() {
 		},
 	}))
 
-	app.Use(cors.New(cors.Config{
-		AllowOrigins: common.ENV.CORS_ALLOW_ORIGINS,
-		AllowMethods: common.ENV.CORS_ALLOW_METHODS,
-		AllowHeaders: common.ENV.CORS_ALLOW_HEADERS,
-		// A browser on another origin can only read the login and sudo lock's
-		// Retry-After when it is exposed.
-		ExposeHeaders: []string{fiber.HeaderRetryAfter},
-	}))
-
+	lifetime, stop := context.WithCancel(context.Background())
+	defer stop()
 	modules := router.Init(app, router.Deps{
-		DB:         gormDB,
-		Cache:      cache,
-		S3:         storage,
-		Centrifugo: common.NewCentrifugo(),
-		Mailer:     mailer,
+		Lifetime: lifetime,
+		DB:       gormDB,
+		Cache:    cache,
+		Vault:    vault,
+		Agent:    agent,
+		Provider: authservice.NewProvider(common.ENV.OIDC_ISSUER, common.ENV.OIDC_CLIENT_ID, common.ENV.OIDC_CLIENT_SECRET, common.ENV.OIDC_RESOURCE, common.ENV.PUBLIC_URL+"/v1/auth/callback"),
 	})
 
-	// Every hour, remove uploads still pending after MaxPresignExpiryMinutes (24
-	// hours), the longest a presigned URL is valid, so no URL outlives its upload,
-	// and the uploads of deleted users.
-	cleanupCtx, stopCleanup := context.WithCancel(context.Background())
-	defer stopCleanup()
-	if modules.Uploads.Enabled() {
-		modules.Uploads.StartCleanup(cleanupCtx, time.Hour, common.MaxPresignExpiryMinutes*time.Minute)
-	}
-	// Hapus grup dan node user yang sudah kadaluarsa serta token email yang kadaluarsa
-	// atau terpakai, saat start lalu setiap jam.
-	modules.Auth.StartCleanup(cleanupCtx, time.Hour)
 	// Delete audit log entries older than AUDIT_RETENTION_DAYS, at start and every
 	// hour; 0 keeps them all.
 	if days := common.ENV.AUDIT_RETENTION_DAYS; days > 0 {
-		modules.Audit.StartCleanup(cleanupCtx, time.Hour, days)
+		modules.Audit.StartCleanup(lifetime, time.Hour, days)
+	}
+	modules.Logins.StartChecks(lifetime)
+	modules.Approvals.Start(lifetime)
+	// The terminals first: they wait for their servers to connect.
+	if err := modules.Terminals.Start(lifetime); err != nil {
+		log.Fatal(err)
+	}
+	if err := modules.Servers.Start(lifetime); err != nil {
+		log.Fatal(err)
 	}
 
 	// A route, not app.Use: when Fiber refuses a request before routing (body too
 	// large, malformed request), it replays only the Use middleware to answer it,
 	// so the access log then records that status instead of this 404.
 	app.All("/*", func(c fiber.Ctx) error {
-		return c.Status(fiber.StatusNotFound).JSON(types.Response{
-			Message: "404 Not Found",
-		})
+		return fiber.ErrNotFound
 	})
 
 	// Graceful shutdown
@@ -206,19 +199,19 @@ func main() {
 	log.Info("Shutting down server...")
 	// On a timeout keep going: the remaining resources are still closed, then the
 	// process exits with status 1.
+	stop() // also closes the WebSockets, which would otherwise hold up the shutdown
 	requestWait := shutdownTimeout(time.Duration(common.ENV.REQUEST_TIMEOUT_SECONDS) * time.Second)
 	shutdownErr := app.ShutdownWithTimeout(requestWait)
 	if shutdownErr != nil {
 		log.Errorw("Requests still running at the shutdown timeout, closing anyway", "timeout", requestWait, "error", shutdownErr)
 	}
-	stopCleanup()
-	// Emails go out after the response was sent, and a cleanup round may be in the
-	// middle of a query; both still need the database. Wait for them before closing
+	// Terminals and cleanup rounds may be in the middle of a query and still need the
+	// database. Wait for them before closing
 	// it, but not forever. From here on no new background work starts, also from
 	// requests still running after the timeout above.
-	backgroundDone := common.Background.Wait(10 * time.Second)
+	backgroundDone := core.Background.Wait(10 * time.Second)
 	if !backgroundDone {
-		log.Error("Emails or cleanup jobs still running after 10s, closing anyway")
+		log.Error("Background work still running after 10s, closing anyway")
 	}
 	if metricsServer != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -267,30 +260,6 @@ func listenConfig(host string) fiber.ListenConfig {
 		network = fiber.NetworkTCP
 	}
 	return fiber.ListenConfig{DisableStartupMessage: true, ListenerNetwork: network}
-}
-
-// checkCentrifugoKeys stops the API when a Centrifugo key is set but weak: with the
-// HMAC secret anyone can connect as any user, with the API key anyone who reaches
-// Centrifugo can publish. It warns when only one key is set, because realtime then
-// stays off without any other sign.
-func checkCentrifugoKeys() {
-	keys := map[string]string{
-		"CENTRIFUGO_API_KEY":               common.ENV.CENTRIFUGO_API_KEY,
-		"CENTRIFUGO_TOKEN_HMAC_SECRET_KEY": common.ENV.CENTRIFUGO_TOKEN_HMAC_SECRET_KEY,
-	}
-	set := 0
-	for name, key := range keys {
-		if key == "" {
-			continue
-		}
-		set++
-		if err := common.ValidateSecretKey(name, key); err != nil {
-			log.Fatal(err)
-		}
-	}
-	if set == 1 {
-		log.Warn("Realtime is off: set both CENTRIFUGO_API_KEY and CENTRIFUGO_TOKEN_HMAC_SECRET_KEY to enable it")
-	}
 }
 
 // startMetricsServer serves Prometheus metrics at /metrics on METRICS_PORT, a port

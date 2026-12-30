@@ -8,15 +8,13 @@ import (
 	"strings"
 	"testing"
 
-	"template/api"
-	"template/internal/common"
+	"github.com/alphanusa/public_jentera_be/api"
+	"github.com/alphanusa/public_jentera_be/internal/common"
 
 	"github.com/gofiber/fiber/v3"
 )
 
-// pathParam matches ":id" in a Fiber route and "{id}" in the spec; both become "{}",
-// so /v1/master/:category and /v1/master/:id compare equal to the spec's single
-// /v1/master/{category_or_id}.
+// pathParam matches ":id" in a Fiber route and "{id}" in the spec; both become "{}".
 var pathParam = regexp.MustCompile(`:[A-Za-z_]+|\{[A-Za-z_]+\}`)
 
 func shape(method, path string) string {
@@ -57,11 +55,10 @@ func specOperations(t *testing.T) map[string]bool {
 func TestOpenAPICoversEveryRoute(t *testing.T) {
 	saved := common.ENV
 	t.Cleanup(func() { common.ENV = saved })
-	common.ENV.AUTH_ALLOW_REGISTER = true // register only exists when enabled
-	common.ENV.APP_ENV = "production"     // /docs itself is not part of the API
+	common.ENV.APP_ENV = "production" // /docs itself is not part of the API
 
 	app := fiber.New()
-	Init(app, Deps{Centrifugo: common.NewCentrifugo()})
+	Init(app, testDeps())
 
 	routes := map[string]bool{}
 	for _, r := range app.GetRoutes(true) {

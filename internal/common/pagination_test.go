@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"template/internal/common/types"
+	"github.com/alphanusa/public_jentera_be/internal/common/types"
 )
 
 func TestNormalizePage(t *testing.T) {

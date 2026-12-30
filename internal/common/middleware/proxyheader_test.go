@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"template/internal/common"
+	"github.com/alphanusa/public_jentera_be/internal/common"
 
 	"github.com/gofiber/fiber/v3"
 )

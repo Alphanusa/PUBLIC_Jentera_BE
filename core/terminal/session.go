@@ -1,0 +1,412 @@
+package terminal
+
+import (
+	"context"
+	"net/http"
+	"sync"
+	"time"
+
+	"log/slog"
+
+	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/permission"
+)
+
+// keepEnded is how long the output of an ended session stays in memory.
+const keepEnded = time.Hour
+
+// Repository is the storage this service uses; *Repository satisfies it.
+type Repository interface {
+	Find(ctx context.Context, id uuid.UUID) (*Record, error)
+	Unfinished(ctx context.Context) ([]Record, error)
+	Create(ctx context.Context, session *Record) error
+	Save(ctx context.Context, session *Record) error
+}
+
+// Servers opens SSH connections; the server module's Service satisfies it.
+type Servers interface {
+	// Name returns the server's name, or core.ErrNotFound.
+	Name(ctx context.Context, id uuid.UUID) (string, error)
+	Dial(ctx context.Context, id uuid.UUID) (*ssh.Client, error)
+	Changed(ctx context.Context, id uuid.UUID)
+}
+
+// Service runs the terminals. They belong to this process, not to a browser.
+type Service struct {
+	repo         Repository
+	servers      Servers
+	audit        *audit.Service
+	events       *core.Events
+	maxPerServer int
+	ctx          context.Context
+
+	mu        sync.Mutex
+	terminals map[uuid.UUID]*Terminal
+	opening   map[uuid.UUID]int // sessions being created, per server
+}
+
+func New(repo Repository, servers Servers, audit *audit.Service, events *core.Events, maxPerServer int) *Service {
+	return &Service{repo: repo, servers: servers, audit: audit, events: events, maxPerServer: maxPerServer, ctx: context.Background(),
+		terminals: map[uuid.UUID]*Terminal{}, opening: map[uuid.UUID]int{}}
+}
+
+type control struct {
+	Holder *core.Ref  `json:"holder"`
+	Since  *time.Time `json:"since"`
+}
+
+// Session is a terminal as the API shows it.
+type Session struct {
+	ID               uuid.UUID  `json:"id"`
+	Server           core.Ref   `json:"server"`
+	Name             string     `json:"name"`
+	Purpose          string     `json:"purpose"`
+	WorkingDirectory string     `json:"working_directory"`
+	Origin           string     `json:"origin"`
+	Status           string     `json:"status"`
+	EndedReason      *string    `json:"ended_reason"`
+	Persistent       bool       `json:"persistent"`
+	Cols             int        `json:"cols"`
+	Rows             int        `json:"rows"`
+	Control          control    `json:"control"`
+	CreatedBy        core.Ref   `json:"created_by"`
+	CreatedAt        time.Time  `json:"created_at"`
+	LastActivityAt   time.Time  `json:"last_activity_at"`
+	EndedAt          *time.Time `json:"ended_at"`
+}
+
+// View returns a stored session as the API shows it.
+func View(row *Record) *Session {
+	return &Session{ID: row.ID, Server: core.Ref{ID: row.ServerID, Name: row.ServerName}, Name: row.Name, Purpose: row.Purpose,
+		WorkingDirectory: row.WorkingDirectory, Origin: "manual", Status: row.Status, EndedReason: row.EndedReason, Persistent: row.Persistent,
+		Cols: row.Cols, Rows: row.Rows, Control: control{core.RefOf(row.ControlID, row.ControlName), row.ControlSince},
+		CreatedBy: core.Ref{ID: row.CreatedByID, Name: row.CreatedByName}, CreatedAt: row.CreatedAt, LastActivityAt: row.LastActivityAt, EndedAt: row.EndedAt}
+}
+
+func (s *Service) publish(row *Record) {
+	s.events.Publish(core.Event{Type: "session.updated", Data: View(row), Permission: permission.SessionRead})
+}
+
+// Start takes up the sessions of the previous run: those in tmux are attached again
+// once their server is connected, the others are over. Call it once, before serving.
+func (s *Service) Start(ctx context.Context) error {
+	s.ctx = ctx
+	rows, err := s.repo.Unfinished(ctx)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		t := newTerminal(s, row)
+		s.mu.Lock()
+		s.terminals[row.ID] = t
+		s.mu.Unlock()
+		if !row.Persistent {
+			t.end(ctx, "backend_restarted")
+			continue
+		}
+		t.disconnected(ctx)
+		core.Background.Go("Session failed", func() { t.follow(ctx, false) })
+	}
+	return nil
+}
+
+func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Session, error) {
+	t, err := s.Terminal(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return t.Session(), nil
+}
+
+// Terminal returns the session's terminal. A session that ended before this process
+// started has one without output.
+func (s *Service) Terminal(ctx context.Context, id uuid.UUID) (*Terminal, error) {
+	s.mu.Lock()
+	t := s.terminals[id]
+	s.mu.Unlock()
+	if t != nil {
+		return t, nil
+	}
+	row, err := s.repo.Find(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return newTerminal(s, *row), nil
+}
+
+func (s *Service) forget(t *Terminal) {
+	time.AfterFunc(keepEnded, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.terminals, t.row.ID)
+	})
+}
+
+// ServerDeleted drops the terminals of a deleted server; all of them had ended.
+func (s *Service) ServerDeleted(serverID uuid.UUID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, t := range s.terminals {
+		if t.row.ServerID == serverID {
+			delete(s.terminals, id)
+			t.mu.Lock()
+			t.gone = true
+			t.signal()
+			t.mu.Unlock()
+		}
+	}
+}
+
+// Input is a new session.
+type Input struct {
+	ServerID         uuid.UUID
+	Name             string
+	Purpose          string
+	WorkingDirectory string
+	Cols, Rows       int
+}
+
+// reserve counts the sessions of a server, including those being created.
+func (s *Service) reserve(serverID uuid.UUID) (release func(), err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.opening[serverID]
+	for _, t := range s.terminals {
+		t.mu.Lock()
+		if t.row.ServerID == serverID && t.row.Status != StatusEnded {
+			n++
+		}
+		t.mu.Unlock()
+	}
+	if n >= s.maxPerServer {
+		return nil, core.Conflict("too_many_sessions", "Sesi di server ini sudah terlalu banyak")
+	}
+	s.opening[serverID]++
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.opening[serverID]--; s.opening[serverID] == 0 {
+			delete(s.opening, serverID)
+		}
+	}, nil
+}
+
+// Create opens a terminal: a login shell of the server's user, in tmux when the
+// server has it.
+func (s *Service) Create(ctx context.Context, in Input) (*Session, error) {
+	serverName, err := s.servers.Name(ctx, in.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	release, err := s.reserve(in.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	client, err := s.servers.Dial(ctx, in.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	failed := func(err error) error {
+		_ = client.Close()
+		slog.Error("Opening a terminal failed", "server_id", in.ServerID, "error", err)
+		return core.NewError(http.StatusBadGateway, "terminal_failed", "Terminal tidak bisa dibuka di server")
+	}
+	place, err := survey(ctx, client, in.WorkingDirectory)
+	if err != nil {
+		return nil, failed(err)
+	}
+	if !place.directory {
+		_ = client.Close()
+		return nil, core.NewError(http.StatusBadRequest, "working_directory_missing", "Folder itu tidak ada atau tidak bisa dibuka")
+	}
+
+	actor, now := core.Actor(ctx), time.Now()
+	row := Record{ID: core.NewID(), ServerID: in.ServerID, Name: in.Name, Purpose: in.Purpose, WorkingDirectory: in.WorkingDirectory,
+		Persistent: place.tmux, Status: StatusRunning, Cols: in.Cols, Rows: in.Rows, LoginID: place.login, BootID: place.boot,
+		ControlID: &actor.ID, ControlName: &actor.Name, ControlSince: &now, CreatedByID: actor.ID, CreatedByName: actor.Name, CreatedAt: now, LastActivityAt: now}
+	if row.Cols == 0 {
+		row.Cols = 80
+	}
+	if row.Rows == 0 {
+		row.Rows = 24
+	}
+	// Stored first: a terminal that no row knows of would run on unseen.
+	if err := s.repo.Create(ctx, &row); err != nil {
+		_ = client.Close()
+		return nil, err
+	}
+	row.ServerName = serverName
+	t := newTerminal(s, row)
+	if err := t.start(client, startCommand(row.ID.String(), row.WorkingDirectory, row.Persistent)); err != nil {
+		t.end(ctx, "exited")
+		return nil, failed(err)
+	}
+	s.mu.Lock()
+	s.terminals[row.ID] = t
+	s.mu.Unlock()
+	core.Background.Go("Session failed", func() { t.follow(s.ctx, true) })
+	s.audit.Record(ctx, audit.Entry{Action: "session.create", Server: t.server(), Session: t.ref(), Details: map[string]any{"purpose": row.Purpose, "working_directory": row.WorkingDirectory}})
+	s.publish(&row)
+	s.servers.Changed(ctx, row.ServerID)
+	return t.Session(), nil
+}
+
+// Take gives control to the logged-in user, also when someone else holds it.
+func (s *Service) Take(ctx context.Context, id uuid.UUID, note string) (*Session, error) {
+	return s.control(ctx, id, "session.control_take", note, func(row *Record, user core.Ref) {
+		now := time.Now()
+		row.ControlID, row.ControlName, row.ControlSince = &user.ID, &user.Name, &now
+	})
+}
+
+// Release gives up control; the logged-in user must hold it.
+func (s *Service) Release(ctx context.Context, id uuid.UUID, note string) (*Session, error) {
+	return s.control(ctx, id, "session.control_release", note, nil)
+}
+
+func (s *Service) control(ctx context.Context, id uuid.UUID, action, note string, take func(*Record, core.Ref)) (*Session, error) {
+	t, err := s.Terminal(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	user := core.Actor(ctx)
+	details := map[string]any{}
+	if note != "" {
+		details["note"] = note
+	}
+	err = t.update(ctx, func(row *Record) error {
+		if row.Status == StatusEnded {
+			return errEnded
+		}
+		if row.ControlName != nil {
+			details["from"] = *row.ControlName
+		}
+		if take != nil {
+			take(row, user)
+			return nil
+		}
+		if row.ControlID == nil || *row.ControlID != user.ID {
+			return errNotInControl
+		}
+		row.ControlID, row.ControlName, row.ControlSince = nil, nil, nil
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.audit.Record(ctx, audit.Entry{Action: action, Server: t.server(), Session: t.ref(), Details: details})
+	return t.Session(), nil
+}
+
+// ReleaseAll takes control away from a user who may no longer control sessions.
+func (s *Service) ReleaseAll(ctx context.Context, user core.Ref) {
+	s.mu.Lock()
+	var held []*Terminal
+	for _, t := range s.terminals {
+		t.mu.Lock()
+		if t.row.ControlID != nil && *t.row.ControlID == user.ID {
+			held = append(held, t)
+		}
+		t.mu.Unlock()
+	}
+	s.mu.Unlock()
+	for _, t := range held {
+		if _, err := s.Release(core.WithActor(ctx, user), t.row.ID, "Izin user dicabut"); err != nil {
+			slog.Warn("Releasing a session failed", "session_id", t.row.ID, "error", err)
+		}
+	}
+}
+
+var errEnded = core.Conflict("session_ended", "Sesi ini sudah berakhir")
+
+// Interrupt sends Ctrl+C, whoever holds control.
+func (s *Service) Interrupt(ctx context.Context, id uuid.UUID) (*Session, error) {
+	t, err := s.Terminal(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := t.send([]byte{3}, func() error { return nil }); err != nil {
+		return nil, err
+	}
+	s.audit.Record(ctx, audit.Entry{Action: "session.interrupt", Server: t.server(), Session: t.ref()})
+	return t.Session(), nil
+}
+
+// Terminate ends the terminal and waits until that is certain.
+func (s *Service) Terminate(ctx context.Context, id uuid.UUID) (*Session, error) {
+	t, err := s.Terminal(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	status, persistent, shell := t.row.Status, t.row.Persistent, t.shell
+	t.mu.Unlock()
+	if status == StatusEnded {
+		return nil, errEnded
+	}
+	if persistent {
+		client, err := s.servers.Dial(ctx, t.row.ServerID)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = client.Close() }()
+		t.setTerminated(true)
+		if err := kill(ctx, client, id.String()); err != nil {
+			t.setTerminated(false)
+			return nil, core.NewError(http.StatusBadGateway, "terminal_failed", "Terminal tidak bisa diakhiri")
+		}
+	} else {
+		t.setTerminated(true)
+		if shell != nil {
+			_ = shell.Close() // sshd hangs up the terminal
+		}
+	}
+	s.audit.Record(ctx, audit.Entry{Action: "session.terminate", Server: t.server(), Session: t.ref()})
+	// follow notices the end and stores it.
+	for {
+		t.mu.Lock()
+		changed, ended := t.changed, t.row.Status == StatusEnded
+		t.mu.Unlock()
+		if ended {
+			return t.Session(), nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (t *Terminal) setTerminated(v bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.terminated = v
+}
+
+// Origin answers where a sudo request came from: the session it names, if that is a
+// session of this server, and whether the SSH login number agrees ("match",
+// "mismatch", or "unknown"). It is a hint: every session is the same user there.
+func (s *Service) Origin(ctx context.Context, serverID uuid.UUID, sessionID, loginID string) (*core.Ref, string) {
+	id, err := uuid.Parse(sessionID)
+	if err != nil {
+		return nil, "unknown"
+	}
+	row, err := s.repo.Find(ctx, id)
+	if err != nil || row.ServerID != serverID {
+		return nil, "unknown"
+	}
+	check := "unknown"
+	if row.LoginID != nil && loginID != "" {
+		check = "mismatch"
+		if *row.LoginID == loginID {
+			check = "match"
+		}
+	}
+	return &core.Ref{ID: row.ID, Name: row.Name}, check
+}

@@ -1,52 +1,42 @@
 package controller
 
 import (
-	"template/internal/common"
-	"template/internal/common/permission"
-	"template/internal/common/types"
-	auditrepo "template/internal/modules/audit/repository"
-	"template/internal/modules/audit/service"
-	authmw "template/internal/modules/auth/middleware"
+	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/permission"
+	"github.com/alphanusa/public_jentera_be/internal/common/types"
+	"github.com/alphanusa/public_jentera_be/internal/modules/audit/repository"
+	authmw "github.com/alphanusa/public_jentera_be/internal/modules/auth/middleware"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 )
 
-// Nodes are the permission nodes this module checks; the router adds them to the
-// catalog. The admin group holds "*", so it has them.
-var Nodes = []permission.Node{
-	{Name: "audit.log.read", Description: "Read the security audit log"},
-}
-
-// LogQuery is the query of GET /v1/audit/logs: the pagination and created_at range
-// of every list, and filters that each match exactly.
+// LogQuery is the query of GET /v1/audit: the pagination and created_at range of
+// every list, and filters that each match exactly.
 type LogQuery struct {
 	types.PaginationQuery
-	ActorID  uuid.UUID `query:"actor_id"`
-	TargetID uuid.UUID `query:"target_id"`
-	Action   string    `query:"action"`
+	ActorID   uuid.UUID `query:"actor_id"`
+	ServerID  uuid.UUID `query:"server_id"`
+	SessionID uuid.UUID `query:"session_id"`
+	Action    string    `query:"action"`
+	Outcome   string    `query:"outcome"`
 }
 
-// Register registers the audit routes. Reading the log changes nothing, so it
-// needs no sudo.
-func Register(api fiber.Router, svc *service.Service, auth *authmw.Auth) {
-	router := api.Group("/audit")
-
-	router.Get("/logs", auth.Authenticate(), auth.Require("audit.log.read"), func(c fiber.Ctx) error {
+// Register registers the audit routes.
+func Register(api fiber.Router, repo *repository.Repository, auth *authmw.Auth) {
+	api.Get("/audit", auth.Require(permission.SessionRead), func(c fiber.Ctx) error {
 		var query LogQuery
 		if err := c.Bind().Query(&query); err != nil {
 			return err
 		}
-
-		filter := auditrepo.Filter{ActorID: query.ActorID, TargetID: query.TargetID, Action: query.Action}
-		page, err := common.Paginate[auditrepo.Log](c.Context(), svc.ListQuery(filter), &query.PaginationQuery)
-		if err != nil {
-			return common.PageError(c, err)
+		filter := audit.Filter{
+			ActorID: query.ActorID, ServerID: query.ServerID, SessionID: query.SessionID,
+			Action: query.Action, Outcome: query.Outcome,
 		}
-		return c.Status(fiber.StatusOK).JSON(types.Response{
-			Message: "Get audit logs success",
-			Data:    page.Items,
-			Meta:    page.Meta,
-		})
+		page, err := repo.Page(c.Context(), filter, &query.PaginationQuery)
+		if err != nil {
+			return err
+		}
+		return c.JSON(types.Response{Message: "Catatan audit", Data: page.Items, Meta: page.Meta})
 	})
 }

@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"strconv"
 
-	"template/db"
-	"template/internal/common"
+	"github.com/alphanusa/public_jentera_be/db"
+	"github.com/alphanusa/public_jentera_be/internal/common"
 
 	"github.com/gofiber/fiber/v3/log"
 	"github.com/pressly/goose/v3"

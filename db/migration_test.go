@@ -18,9 +18,7 @@ import (
 )
 
 // A migration whose version sorts below the newest applied one is applied, not
-// refused. make new-module dates its migration now, which can sort below a
-// migration dated later that the database already ran; two branches merged in
-// the other order do the same. goose refuses such a migration by default, and
+// refused, as happens when two branches are merged in the other order. goose refuses such a migration by default, and
 // the API then panics at every start.
 //
 // goose commits each migration and its version row, so this test cannot run in
@@ -96,9 +94,8 @@ func openTestDB(t *testing.T) *sql.DB {
 	return sqlDB
 }
 
-// A module made by make new-module adds its migrations from an init function in
-// its own file, after the package variables are set. The merged migrations are
-// built when NewProvider asks for them, so such a source is included.
+// The merged migrations are built when NewProvider asks for them, so a source that is
+// added after the package variables are set is included.
 func TestMigrationsIncludeSourcesAddedLater(t *testing.T) {
 	saved := migrationSources
 	t.Cleanup(func() { migrationSources = saved })
@@ -110,12 +107,12 @@ func TestMigrationsIncludeSourcesAddedLater(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var found, templates bool
+	var found, builtin bool
 	for _, e := range entries {
 		found = found || e.Name() == "29990101000000_create_probes_table.sql"
-		templates = templates || strings.HasSuffix(e.Name(), "_create_template_table.sql")
+		builtin = builtin || strings.HasSuffix(e.Name(), "_create_server_tables.sql")
 	}
-	if !found || !templates {
-		t.Fatalf("migrations: added source found = %v, built-in template migration found = %v", found, templates)
+	if !found || !builtin {
+		t.Fatalf("migrations: added source found = %v, built-in server migration found = %v", found, builtin)
 	}
 }

@@ -1,7 +1,7 @@
 package router
 
 import (
-	"template/api"
+	"github.com/alphanusa/public_jentera_be/api"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -12,7 +12,7 @@ const docsPage = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Template Backend API</title>
+  <title>Jentera API</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css">
 </head>
 <body>

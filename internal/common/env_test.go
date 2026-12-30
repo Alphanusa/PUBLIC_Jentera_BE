@@ -27,10 +27,6 @@ func TestValidateSecretKey(t *testing.T) {
 			t.Errorf("%s: error %q does not name the env var", tc.name, err)
 		}
 	}
-
-	if err := ValidateSecretKey("CENTRIFUGO_TOKEN_HMAC_SECRET_KEY", "CENTRIFUGO_TOKEN_HMAC_SECRET_KEY"); err == nil {
-		t.Error("old Centrifugo config placeholder accepted")
-	}
 }
 
 // Any other value used to run on the memory cache without a word, so with several
@@ -78,55 +74,31 @@ func TestValidateTrustedProxies(t *testing.T) {
 	}
 }
 
-// Zero or less used to start without a word: tokens and sessions expired at once,
-// sudo covered nothing, and presigned URLs were expired. Values so large that the
-// router's multiplication by a minute or a day overflows wrapped around, and
-// presigned URLs could outlive the 24-hour uploads cleanup.
-func TestValidateDurations(t *testing.T) {
-	const (
-		maxMinutes = 153722867 // minutes in math.MaxInt64 nanoseconds
-		maxDays    = 106751    // days in math.MaxInt64 nanoseconds
-	)
+func TestValidateLogin(t *testing.T) {
 	valid := Env{
-		ACCESS_TOKEN_DURATION_MINUTES:   15,
-		REFRESH_TOKEN_DURATION_DAYS:     2,
-		REFRESH_TOKEN_MAX_LIFETIME_DAYS: 30,
-		SUDO_DURATION_MINUTES:           15,
-		S3_PRESIGN_EXPIRY_MINUTES:       15,
+		PUBLIC_URL: "https://jentera.example.com", OIDC_ISSUER: "https://id.example.com/oidc", OIDC_CLIENT_ID: "id", OIDC_CLIENT_SECRET: "secret",
+		PERMISSION_CHECK_MINUTES: 15, LOGIN_MAX_DAYS: 7, SESSION_MAX_PER_SERVER: 20,
 	}
-	if err := ValidateDurations(valid); err != nil {
-		t.Fatalf("defaults refused: %v", err)
+	if err := ValidateLogin(valid); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name    string
-		set     func(*Env)
-		wantErr bool
-	}{
-		{"ACCESS_TOKEN_DURATION_MINUTES", func(e *Env) { e.ACCESS_TOKEN_DURATION_MINUTES = 0 }, true},
-		{"ACCESS_TOKEN_DURATION_MINUTES", func(e *Env) { e.ACCESS_TOKEN_DURATION_MINUTES = maxMinutes }, false},
-		{"ACCESS_TOKEN_DURATION_MINUTES", func(e *Env) { e.ACCESS_TOKEN_DURATION_MINUTES = maxMinutes + 1 }, true},
-		{"REFRESH_TOKEN_DURATION_DAYS", func(e *Env) { e.REFRESH_TOKEN_DURATION_DAYS = -1 }, true},
-		{"REFRESH_TOKEN_DURATION_DAYS", func(e *Env) { e.REFRESH_TOKEN_DURATION_DAYS = maxDays }, false},
-		{"REFRESH_TOKEN_DURATION_DAYS", func(e *Env) { e.REFRESH_TOKEN_DURATION_DAYS = maxDays + 1 }, true},
-		{"REFRESH_TOKEN_MAX_LIFETIME_DAYS", func(e *Env) { e.REFRESH_TOKEN_MAX_LIFETIME_DAYS = 0 }, true},
-		{"REFRESH_TOKEN_MAX_LIFETIME_DAYS", func(e *Env) { e.REFRESH_TOKEN_MAX_LIFETIME_DAYS = maxDays }, false},
-		{"REFRESH_TOKEN_MAX_LIFETIME_DAYS", func(e *Env) { e.REFRESH_TOKEN_MAX_LIFETIME_DAYS = maxDays + 1 }, true},
-		{"SUDO_DURATION_MINUTES", func(e *Env) { e.SUDO_DURATION_MINUTES = 0 }, true},
-		{"SUDO_DURATION_MINUTES", func(e *Env) { e.SUDO_DURATION_MINUTES = maxMinutes }, false},
-		{"SUDO_DURATION_MINUTES", func(e *Env) { e.SUDO_DURATION_MINUTES = maxMinutes + 1 }, true},
-		{"S3_PRESIGN_EXPIRY_MINUTES", func(e *Env) { e.S3_PRESIGN_EXPIRY_MINUTES = 0 }, true},
-		{"S3_PRESIGN_EXPIRY_MINUTES", func(e *Env) { e.S3_PRESIGN_EXPIRY_MINUTES = 24 * 60 }, false},
-		{"S3_PRESIGN_EXPIRY_MINUTES", func(e *Env) { e.S3_PRESIGN_EXPIRY_MINUTES = 24*60 + 1 }, true},
+	for name, set := range map[string]func(*Env){
+		"no address":          func(e *Env) { e.PUBLIC_URL = "" },
+		"path":                func(e *Env) { e.PUBLIC_URL += "/app" },
+		"http":                func(e *Env) { e.PUBLIC_URL = "http://jentera.example.com" },
+		"shell characters":    func(e *Env) { e.PUBLIC_URL = "https://a'$(id)'" },
+		"no client secret":    func(e *Env) { e.OIDC_CLIENT_SECRET = "" },
+		"no permission check": func(e *Env) { e.PERMISSION_CHECK_MINUTES = 0 },
 	} {
 		env := valid
-		tc.set(&env)
-		err := ValidateDurations(env)
-		if (err != nil) != tc.wantErr {
-			t.Errorf("%s: error = %v, wantErr %v", tc.name, err, tc.wantErr)
+		set(&env)
+		if ValidateLogin(env) == nil {
+			t.Errorf("%s: accepted", name)
 		}
-		if err != nil && !strings.HasPrefix(err.Error(), tc.name+" ") {
-			t.Errorf("%s: error %q does not name the env var", tc.name, err)
-		}
+	}
+	valid.PUBLIC_URL, valid.APP_ENV = "http://localhost:5173", "development"
+	if err := ValidateLogin(valid); err != nil {
+		t.Errorf("http in development: %v", err)
 	}
 }
 
@@ -162,56 +134,13 @@ func envInit(t *testing.T, vars map[string]string) error {
 	return EnvInit()
 }
 
-// Only the exact "true" used to count, so AUTH_ALLOW_REGISTER=TRUE or 1 left
-// registration off and S3_USE_PATH_STYLE=no meant false, both without a word.
-func TestEnvInitParsesBooleans(t *testing.T) {
-	for _, tc := range []struct {
-		key, value string
-		want       bool
-		wantErr    bool
-	}{
-		{"AUTH_ALLOW_REGISTER", "", false, false}, // default
-		{"AUTH_ALLOW_REGISTER", "true", true, false},
-		{"AUTH_ALLOW_REGISTER", "TRUE", true, false},
-		{"AUTH_ALLOW_REGISTER", "tRuE", true, false},
-		{"AUTH_ALLOW_REGISTER", "1", true, false},
-		{"AUTH_ALLOW_REGISTER", "t", true, false},
-		{"AUTH_ALLOW_REGISTER", "yes", false, true},
-		{"AUTH_ALLOW_REGISTER", "true ", false, true},
-		{"S3_USE_PATH_STYLE", "", true, false}, // default
-		{"S3_USE_PATH_STYLE", "False", false, false},
-		{"S3_USE_PATH_STYLE", "0", false, false},
-		{"S3_USE_PATH_STYLE", "F", false, false},
-		{"S3_USE_PATH_STYLE", "no", false, true},
-	} {
-		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
-			err := envInit(t, map[string]string{tc.key: tc.value})
-			if tc.wantErr {
-				if err == nil || !strings.HasPrefix(err.Error(), tc.key+" ") {
-					t.Errorf("error = %v, want one naming the env var", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := map[string]bool{"AUTH_ALLOW_REGISTER": ENV.AUTH_ALLOW_REGISTER, "S3_USE_PATH_STYLE": ENV.S3_USE_PATH_STYLE}[tc.key]
-			if got != tc.want {
-				t.Errorf("read as %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-// A number that did not parse used to panic with strconv's message, which does not
-// say which variable holds it.
 func TestEnvInitNamesAnInvalidNumber(t *testing.T) {
 	for _, tc := range []struct {
 		vars    map[string]string
 		wantErr string // prefix; empty for no error
 	}{
 		{map[string]string{"DB_MAX_OPEN_CONNS": "25x"}, `DB_MAX_OPEN_CONNS must be a whole number (got "25x")`},
-		{map[string]string{"ACCESS_TOKEN_DURATION_MINUTES": "15m"}, "ACCESS_TOKEN_DURATION_MINUTES "},
+		{map[string]string{"LOGIN_MAX_DAYS": "15m"}, "LOGIN_MAX_DAYS "},
 		{map[string]string{"REDIS_DB": " 1"}, "REDIS_DB "},
 		// REQUEST_TIMEOUT_SECONDS falls back to this value; the error names the
 		// variable that holds it.

@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"template/internal/common"
+	"github.com/alphanusa/public_jentera_be/core"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/requestid"
@@ -22,7 +22,7 @@ func TestRequestInfoFillsTheContext(t *testing.T) {
 	})
 	app.Use(requestid.New(), RequestInfo())
 	app.Get("/", func(c fiber.Ctx) error {
-		return c.JSON(common.RequestInfoFrom(c.Context()))
+		return c.JSON(core.RequestInfoFrom(c.Context()))
 	})
 
 	req := httptest.NewRequest("GET", "/", nil)
@@ -32,11 +32,11 @@ func TestRequestInfoFillsTheContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var info common.RequestInfo
+	var info core.RequestInfo
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		t.Fatal(err)
 	}
-	want := common.RequestInfo{IP: "198.51.100.7", UserAgent: "e2e-agent/1.0", RequestID: resp.Header.Get(fiber.HeaderXRequestID)}
+	want := core.RequestInfo{IP: "198.51.100.7", UserAgent: "e2e-agent/1.0", RequestID: resp.Header.Get(fiber.HeaderXRequestID)}
 	if info != want || want.RequestID == "" {
 		t.Errorf("request info = %+v, want %+v with a request ID", info, want)
 	}

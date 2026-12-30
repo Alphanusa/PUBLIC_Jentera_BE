@@ -793,7 +793,7 @@ components:
         username: { type: string, pattern: "^[a-z_][a-z0-9_-]{0,31}$", default: jentera, description: Tidak bisa diubah setelah dibuat }
         environment: { $ref: "#/components/schemas/Environment" }
         tags: { type: array, maxItems: 20, items: { type: string, maxLength: 50 } }
-        notes: { type: string, maxLength: 2000 }
+        description: { type: string, maxLength: 2000, description: "Untuk apa server ini. Informasi untuk manusia dan AI, tidak menentukan izin." }
     ServerUpdate:
       type: object
       properties:
@@ -802,7 +802,7 @@ components:
         port: { type: integer, minimum: 1, maximum: 65535 }
         environment: { $ref: "#/components/schemas/Environment" }
         tags: { type: array, maxItems: 20, items: { type: string, maxLength: 50 } }
-        notes: { type: string, maxLength: 2000 }
+        description: { type: string, maxLength: 2000, description: "Untuk apa server ini. Informasi untuk manusia dan AI, tidak menentukan izin." }
         enabled: { type: boolean }
     HostKey:
       type: object
@@ -827,7 +827,7 @@ components:
       enum: [pending, connected, disconnected, host_key_changed, disabled]
     Server:
       type: object
-      required: [id, name, host, port, username, environment, tags, notes, enabled, status, status_reason, host_key, enrollment, agent_version, latest_agent_version, sudo, sudo_held_reason, readiness, active_sessions, last_connected_at, created_at, updated_at]
+      required: [id, name, host, port, username, environment, tags, description, enabled, status, status_reason, host_key, enrollment, agent_version, latest_agent_version, sudo, sudo_held_reason, readiness, active_sessions, last_connected_at, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -836,7 +836,7 @@ components:
         username: { type: string }
         environment: { $ref: "#/components/schemas/Environment" }
         tags: { type: array, items: { type: string } }
-        notes: { type: string }
+        description: { type: string, description: Kosong berarti tanpa deskripsi }
         enabled: { type: boolean }
         status: { $ref: "#/components/schemas/ServerStatus" }
         status_reason:
@@ -946,10 +946,19 @@ components:
       enum: [pending, approved, denied, expired, cancelled]
     Approval:
       type: object
-      required: [id, server, username, argv, exe, command, has_hidden_characters, reason, writable_args, can_always_allow, status, rule_id, decided_by, decided_at, delivered_at, created_at, expires_at]
+      required: [id, server, session, session_check, username, argv, exe, command, has_hidden_characters, reason, writable_args, can_always_allow, status, rule_id, decided_by, decided_at, delivered_at, created_at, expires_at]
       properties:
         id: { type: string, format: uuid }
         server: { $ref: "#/components/schemas/Ref" }
+        session:
+          description: Sesi yang disebut pemintanya. null kalau tidak menyebut sesi yang dikenal.
+          oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        session_check:
+          type: string
+          description: |
+            Petunjuk, bukan bukti, karena semua sesi memakai user OS yang sama. `match` nomor login SSH
+            cocok dengan sesi itu, `mismatch` tidak cocok, `unknown` tidak bisa diperiksa.
+          enum: [match, mismatch, unknown]
         username: { type: string, description: User OS yang meminta }
         argv: { type: array, items: { type: string } }
         exe: { type: string, description: "Program yang benar-benar dijalankan, symlink sudah diurai" }

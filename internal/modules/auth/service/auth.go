@@ -2,501 +2,435 @@ package service
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"net/url"
+	"strings"
 	"time"
 
-	"template/internal/common"
-	authmw "template/internal/modules/auth/middleware"
-	authrepo "template/internal/modules/auth/repository"
-	userrepo "template/internal/modules/user/repository"
+	"github.com/alphanusa/public_jentera_be/core/approval"
 
-	"github.com/golang-jwt/jwt/v5"
+	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/permission"
+	"github.com/alphanusa/public_jentera_be/internal/common"
+	repository "github.com/alphanusa/public_jentera_be/internal/modules/auth/repository"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/log"
 	"github.com/google/uuid"
-	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 )
 
-var (
-	// ErrInvalidCredentials dikembalikan saat password tidak cocok.
-	ErrInvalidCredentials = errors.New("invalid credentials")
-	// ErrInvalidRefreshToken dikembalikan saat refresh token tidak valid atau kadaluarsa.
-	ErrInvalidRefreshToken = errors.New("invalid or expired refresh token")
-	// ErrSessionEnded dikembalikan saat session milik access token sudah logout atau kadaluarsa.
-	ErrSessionEnded = errors.New("session ended")
+const (
+	flowTTL = 10 * time.Minute
+	// clockSkew is how far the provider's clock may be from ours.
+	clockSkew = 10 * time.Second
 )
 
-// UserRepository adalah query user yang dipakai service auth.
-// *userrepo.Repository memenuhinya.
-type UserRepository interface {
-	// Create stores the user and its memberships of groupIDs in one transaction.
-	Create(ctx context.Context, user *userrepo.User, groupIDs []uuid.UUID) error
-	FindByEmail(ctx context.Context, email string) (*userrepo.User, error)
-	FindByID(ctx context.Context, id uuid.UUID) (*userrepo.User, error)
-	Update(ctx context.Context, user *userrepo.User, columns ...string) error
-	UpdateNewEmail(ctx context.Context, user *userrepo.User, columns ...string) error
-}
+var (
+	errUnauthenticated = core.NewError(fiber.StatusUnauthorized, "unauthenticated", "Kamu belum masuk")
+	errProvider        = core.NewError(fiber.StatusBadGateway, "provider_unavailable", "Penyedia login tidak bisa dihubungi")
+)
 
-// SessionRepository adalah query session yang dipakai service auth.
-// *authrepo.Repository memenuhinya.
-type SessionRepository interface {
-	CreateSession(ctx context.Context, session *authrepo.Session) error
-	FindActiveSessionByTokenHash(ctx context.Context, tokenHash string) (*authrepo.Session, error)
-	RotateSession(ctx context.Context, id uuid.UUID, oldTokenHash, newTokenHash string, expiresAt time.Time) (bool, error)
-	FindActiveSessionsByUser(ctx context.Context, userID uuid.UUID) ([]authrepo.Session, error)
-	DeleteSessionByTokenHash(ctx context.Context, tokenHash string) (*authrepo.Session, error)
-	DeleteUserSession(ctx context.Context, id, userID uuid.UUID) error
-	DeleteSessionsByUser(ctx context.Context, userID uuid.UUID) error
-	DeleteExpiredSessions(ctx context.Context) (int64, error)
-	StartSudo(ctx context.Context, id, userID uuid.UUID, until time.Time) (bool, error)
-}
-
-// Recorder writes the security audit log. Record never fails the action: a failed
-// write is only logged. actor and target are uuid.Nil when there is none, and
-// details never hold a password, token, link, or token hash.
-// *auditservice.Service satisfies it.
-type Recorder interface {
-	Record(ctx context.Context, action string, actor, target uuid.UUID, details map[string]any)
-}
-
-// Config berisi pengaturan token dari env.
+// Config is the login setup.
 type Config struct {
-	SecretKey string
-	// AccessTokenTTL adalah umur JWT access token.
-	AccessTokenTTL time.Duration
-	// RefreshTokenTTL adalah perpanjangan session setiap kali refresh.
-	RefreshTokenTTL time.Duration
-	// RefreshTokenMaxLifetime adalah batas absolut session sejak login.
-	RefreshTokenMaxLifetime time.Duration
-	// SudoTTL adalah lama konfirmasi password (sudo) berlaku untuk aksi sensitif.
-	SudoTTL time.Duration
-	// FrontendURL adalah awal link di email (FRONTEND_URL).
-	FrontendURL string
-	// VerifyTokenTTL adalah lama link verifikasi email berlaku.
-	VerifyTokenTTL time.Duration
-	// ResetTokenTTL adalah lama link reset password berlaku.
-	ResetTokenTTL time.Duration
-	// NoMail berarti API berjalan tanpa email (MAIL_PROVIDER=none): email dianggap
-	// terverifikasi, login dan refresh tidak memeriksa verifikasi, dan change-email
-	// langsung mengganti email.
-	NoMail bool
+	PublicURL    string
+	ACRBasic     string
+	ACRMFA       string
+	CheckEvery   time.Duration
+	LoginMaxTime time.Duration
 }
 
-// Service menangani login, refresh token, session, dan password.
+// Service logs users in through the provider and keeps their permissions current.
 type Service struct {
-	users    UserRepository
-	sessions SessionRepository
-	tokens   TokenRepository
-	perms    *Permissions
-	mailer   common.Mailer
-	audit    Recorder
-	cfg      Config
-	// logins mengunci login per email, sudos mengunci sudo dan change-password per
-	// user, setelah terlalu banyak password salah.
-	logins *lockout
-	sudos  *lockout
+	repo     *repository.Repository
+	provider *Provider
+	cache    common.CacheProvider
+	vault    *core.Vault
+	audit    *audit.Service
+	config   Config
+
+	confirmed map[string]ConfirmedFunc
+	lost      []func(ctx context.Context, user core.Ref, remaining permission.Set)
 }
 
-// New membuat Service auth. cache menyimpan hitungan password salah dan kuncinya;
-// mailer mengirim link verifikasi email dan reset password; audit records logins,
-// sudo, sessions, and account changes.
-func New(users UserRepository, sessions SessionRepository, tokens TokenRepository, perms *Permissions, cache common.CacheProvider, mailer common.Mailer, audit Recorder, cfg Config) *Service {
-	return &Service{
-		users: users, sessions: sessions, tokens: tokens, perms: perms, mailer: mailer, audit: audit, cfg: cfg,
-		logins: newLockout(cache, "login"),
-		sudos:  newLockout(cache, "sudo"),
-	}
+func New(repo *repository.Repository, provider *Provider, cache common.CacheProvider, vault *core.Vault, audit *audit.Service, config Config) *Service {
+	return &Service{repo: repo, provider: provider, cache: cache, vault: vault, audit: audit, config: config, confirmed: map[string]ConfirmedFunc{}}
 }
 
-// generateAccessToken menerbitkan JWT access token berisi permission user saat ini,
-// untuk session tersebut, beserta masa sudo session itu bila masih berlaku.
-// Umurnya AccessTokenTTL, tetapi token berakhir paling lambat saat grup atau node
-// user yang paling cepat kadaluarsa berakhir, supaya refresh sesudahnya membawa
-// permission tanpa grant itu.
-func (s *Service) generateAccessToken(ctx context.Context, user *userrepo.User, session *authrepo.Session) (string, error) {
-	perms, version, until, err := s.perms.effectiveUntil(ctx, user.ID)
-	if err != nil {
-		return "", err
-	}
-	expiresAt := time.Now().Add(s.cfg.AccessTokenTTL)
-	if until != nil && until.Before(expiresAt) {
-		expiresAt = *until
-	}
-	claims := authmw.AccessClaims{
-		RegisteredClaims: jwt.RegisteredClaims{
-			Subject:   user.ID.String(),
-			ExpiresAt: jwt.NewNumericDate(expiresAt),
-		},
-		Type: "access",
-		Perm: perms.Encode(),
-		PV:   version,
-		PC:   s.perms.Catalog().Hash(),
-		SID:  session.ID.String(),
-	}
-	if session.SudoUntil != nil && session.SudoUntil.After(time.Now()) {
-		claims.SudoExp = session.SudoUntil.Unix()
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString([]byte(s.cfg.SecretKey))
+// Identity is a logged-in user.
+type Identity struct {
+	LoginID     uuid.UUID
+	User        core.Ref
+	Email       string
+	Permissions permission.Set
 }
 
-// SendsEmail reports whether the API sends emails. With MAIL_PROVIDER=none it does
-// not: addresses count as verified at once, and the routes that work through
-// emailed links are not registered.
-func (s *Service) SendsEmail() bool {
-	return !s.cfg.NoMail
+// Action is what a repeated verification unlocks: exactly this, once.
+type Action struct {
+	Kind   string    `json:"kind"`
+	ID     uuid.UUID `json:"id"`
+	Value  string    `json:"value"`
+	Always bool      `json:"always"`
 }
 
-// Register membuat user baru di grup default dan mengirim link verifikasi ke
-// emailnya di latar belakang. User dan keanggotaan grupnya disimpan dalam satu
-// transaksi: bila salah satu gagal, tidak ada yang tersimpan, dan register yang
-// diulang tidak mendapat 409. Email yang gagal terkirim hanya dicatat di log: user
-// bisa meminta link baru lewat POST /v1/auth/verify-email/resend. Tanpa email
-// (MAIL_PROVIDER=none) user langsung terverifikasi dan tidak ada yang dikirim.
-func (s *Service) Register(ctx context.Context, email, password, name string) error {
-	groups, err := s.perms.NewUserGroups(ctx, nil)
+// ConfirmedFunc carries out an action after the verification.
+type ConfirmedFunc func(ctx context.Context, id Identity, action Action, confirmation approval.Confirmation) error
+
+// OnConfirmed registers what kind of action does. Call it before serving requests.
+func (s *Service) OnConfirmed(kind string, f ConfirmedFunc) { s.confirmed[kind] = f }
+
+// OnPermissionsLost registers f for users whose permissions shrank, with what is
+// left. Call it before serving requests.
+func (s *Service) OnPermissionsLost(f func(ctx context.Context, user core.Ref, remaining permission.Set)) {
+	s.lost = append(s.lost, f)
+}
+
+// flow is one trip to the provider and back, kept for flowTTL.
+type flow struct {
+	State    string
+	Nonce    string
+	Verifier string
+	ReturnTo string
+	Created  time.Time
+	// Set when the trip confirms an action of a logged-in user.
+	Action  *Action
+	LoginID uuid.UUID
+	ACR     string
+}
+
+func newFlow(returnTo string) flow {
+	return flow{State: core.RandomToken(), Nonce: core.RandomToken(), Verifier: oauth2.GenerateVerifier(), ReturnTo: LocalPath(returnTo), Created: time.Now()}
+}
+
+func (s *Service) saveFlow(ctx context.Context, f flow) error {
+	raw, err := json.Marshal(f)
 	if err != nil {
 		return err
 	}
-	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-	if err != nil {
-		return err
-	}
-	user := &userrepo.User{
-		Email:    email,
-		Password: string(hashed),
-		Name:     name,
-	}
-	if s.cfg.NoMail {
-		now := time.Now()
-		user.EmailVerifiedAt = &now
-	}
-	if err := s.users.Create(ctx, user, groups); err != nil {
-		return err
-	}
-	s.audit.Record(ctx, "auth.register", user.ID, user.ID, map[string]any{"email": user.Email})
-	if !s.cfg.NoMail {
-		s.SendVerification(ctx, user)
-	}
-	return nil
+	return s.cache.Set(ctx, "authflow:"+f.State, string(raw), flowTTL)
 }
 
-// dummyPasswordHash dibandingkan saat email tidak terdaftar, agar login yang gagal
-// memakan waktu yang sama baik akun itu ada maupun tidak.
-var dummyPasswordHash, _ = bcrypt.GenerateFromPassword([]byte("dummy-password-for-timing"), bcrypt.DefaultCost)
+// takeFlow returns the flow of state and deletes it, so it works once.
+func (s *Service) takeFlow(ctx context.Context, state string) (f flow, ok bool) {
+	raw, err := s.cache.Get(ctx, "authflow:"+state)
+	if err != nil || s.cache.Delete(ctx, "authflow:"+state) != nil {
+		return f, false
+	}
+	return f, json.Unmarshal([]byte(raw), &f) == nil
+}
 
-// Login memvalidasi kredensial, membuat session, dan mengembalikan access token + refresh token.
-// Email tidak terdaftar dan password salah sama-sama mengembalikan ErrInvalidCredentials;
-// password benar tetapi email belum diverifikasi mengembalikan ErrEmailNotVerified.
-// Setiap percobaan dihitung per email sebelum password diperiksa, juga untuk email
-// yang tidak terdaftar: password salah pada percobaan ke-5 dalam 15 menit mengunci
-// email itu selama 15 menit, dan percobaan paralel setelah yang ke-5 langsung
-// ditolak. Selama terkunci hasilnya *LockedError, tanpa mencari user atau memeriksa
-// password. Percobaan yang gagal saat mencari user di database tidak memeriksa
-// password, jadi tidak dihitung. Password yang benar menghapus hitungannya, juga
-// kalau email belum diverifikasi. Tanpa email (MAIL_PROVIDER=none) verifikasi tidak
-// diperiksa.
-//
-// The audit log gets auth.login, auth.login_failed (with the email tried and the
-// reason), or auth.login_locked (with the email tried). The account is the actor
-// and target, also when the password was wrong; a locked attempt names none,
-// because it does not look the account up.
-func (s *Service) Login(ctx context.Context, email, password, deviceName, userAgent, ip string) (accessToken, refreshToken string, err error) {
-	lockKey := userrepo.NormalizeEmail(email)
-	locked := func(err error) (string, string, error) {
-		s.audit.Record(ctx, "auth.login_locked", uuid.Nil, uuid.Nil, map[string]any{"email": lockKey})
-		return "", "", err
+// LocalPath returns path when it is a path on this site, and "/" otherwise, so a
+// login link cannot send the user to another site.
+func LocalPath(path string) string {
+	u, err := url.Parse(path)
+	if err != nil || u.IsAbs() || u.Host != "" || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") || strings.ContainsAny(path, "\\\r\n\t") {
+		return "/"
 	}
-	if err := s.logins.check(ctx, lockKey); err != nil {
-		return locked(err)
-	}
-	user, err := s.users.FindByEmail(ctx, email)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", "", err
-	}
-	attempt, err := s.logins.attempt(ctx, lockKey)
+	return path
+}
+
+func withQuery(path, key, value string) string {
+	u, err := url.Parse(path)
 	if err != nil {
-		return locked(err)
+		return "/"
 	}
+	q := u.Query()
+	q.Set(key, value)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
 
-	if user == nil {
-		_ = bcrypt.CompareHashAndPassword(dummyPasswordHash, []byte(password))
-		s.logins.fail(ctx, lockKey, attempt)
-		s.audit.Record(ctx, "auth.login_failed", uuid.Nil, uuid.Nil, map[string]any{"email": lockKey, "reason": "unknown_email"})
-		return "", "", ErrInvalidCredentials
+// StartLogin returns the provider's login address and the state that the browser
+// must bring back in a cookie.
+func (s *Service) StartLogin(ctx context.Context, returnTo string) (address, state string, err error) {
+	f := newFlow(returnTo)
+	if address, err = s.provider.loginURL(ctx, f); err != nil {
+		log.Errorw("Login provider unavailable", "error", err)
+		return "", "", errProvider
 	}
+	return address, f.State, s.saveFlow(ctx, f)
+}
 
-	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)); err != nil {
-		s.logins.fail(ctx, lockKey, attempt)
-		s.audit.Record(ctx, "auth.login_failed", user.ID, user.ID, map[string]any{"email": lockKey, "reason": "wrong_password"})
-		return "", "", ErrInvalidCredentials
+// RequireConfirmation returns the 403 "confirmation_required" that sends the user to
+// the provider, bound to this login and action.
+func (s *Service) RequireConfirmation(ctx context.Context, id Identity, level string, action Action, returnTo string) error {
+	f := newFlow(returnTo)
+	f.Action, f.LoginID, f.ACR = &action, id.LoginID, s.config.ACRBasic
+	if level == approval.ConfirmMFA {
+		f.ACR = s.config.ACRMFA
 	}
-	s.logins.reset(ctx, lockKey)
-	// Dicek setelah password, supaya tanpa password tidak ada yang tahu akun mana
-	// yang sudah atau belum diverifikasi. Tanpa email tidak dicek sama sekali, supaya
-	// user yang belum terverifikasi sebelum beralih ke MAIL_PROVIDER=none tetap bisa
-	// login.
-	if user.EmailVerifiedAt == nil && !s.cfg.NoMail {
-		s.audit.Record(ctx, "auth.login_failed", user.ID, user.ID, map[string]any{"email": lockKey, "reason": "email_not_verified"})
-		return "", "", ErrEmailNotVerified
-	}
-
-	refreshToken, tokenHash, err := newRefreshToken()
+	address, err := s.provider.confirmURL(ctx, f, f.ACR)
 	if err != nil {
-		return "", "", err
+		log.Errorw("Login provider unavailable", "error", err)
+		return errProvider
+	}
+	if err := s.saveFlow(ctx, f); err != nil {
+		return err
+	}
+	e := core.NewError(fiber.StatusForbidden, "confirmation_required", "Verifikasi dirimu dulu untuk melanjutkan")
+	e.Data = map[string]string{"confirmation_url": address}
+	return e
+}
+
+// Callback is the browser coming back from the provider.
+type Callback struct {
+	State, Code, Error string
+	StateCookie        string // from StartLogin
+	LoginToken         string // the current login, for a confirmation
+}
+
+// Finish completes a login or a confirmation. It returns the path to send the
+// browser to and, after a login, the token for its cookie. Failures are part of the
+// path, because the browser is navigating.
+func (s *Service) Finish(ctx context.Context, cb Callback) (path, token string) {
+	f, ok := s.takeFlow(ctx, cb.State)
+	if !ok {
+		return "/masuk?error=login_expired", ""
+	}
+	if f.Action != nil {
+		code := "ok"
+		if err := s.finishConfirmation(ctx, f, cb); err != nil {
+			if code = core.ErrorCode(err); code == "" {
+				log.Errorw("Confirmed action failed", "request_id", core.RequestInfoFrom(ctx).RequestID, "error", err)
+				code = "confirmation_failed"
+			}
+		}
+		return withQuery(f.ReturnTo, "confirmation", code), ""
+	}
+	token, code := s.finishLogin(ctx, f, cb)
+	if code != "" {
+		return "/masuk?error=" + code, ""
+	}
+	return f.ReturnTo, token
+}
+
+func (s *Service) finishLogin(ctx context.Context, f flow, cb Callback) (token, code string) {
+	// Without the cookie, someone could make a victim's browser finish a login that
+	// the attacker started.
+	if cb.StateCookie != f.State {
+		return "", "login_expired"
+	}
+	if cb.Error != "" {
+		if cb.Error == "access_denied" {
+			return "", "login_cancelled"
+		}
+		log.Warnw("Login provider returned an error", "error", cb.Error)
+		return "", "login_failed"
+	}
+	t, claims, err := s.provider.exchange(ctx, cb.Code, f)
+	if err == nil && claims.Sub == "" {
+		err = errors.New("id token without sub")
+	}
+	var perms permission.Set
+	var expiry time.Time
+	if err == nil {
+		perms, expiry, err = s.provider.permissions(ctx, t.AccessToken, claims.Sub)
+	}
+	if err != nil {
+		log.Errorw("Login failed", "request_id", core.RequestInfoFrom(ctx).RequestID, "error", err)
+		s.audit.Record(ctx, audit.Entry{Action: "auth.login", Outcome: audit.Failed})
+		return "", "login_failed"
+	}
+	name := claims.Name
+	for _, other := range []string{claims.Username, claims.Email, claims.Sub} {
+		if name == "" {
+			name = other
+		}
+	}
+	if len(perms) == 0 {
+		s.audit.Record(ctx, audit.Entry{Action: "auth.login", Outcome: audit.Denied, Details: map[string]any{"name": name, "email": claims.Email}})
+		return "", "no_access"
 	}
 
 	now := time.Now()
-	absoluteExpiresAt := now.Add(s.cfg.RefreshTokenMaxLifetime)
-	session := authrepo.Session{
-		UserID:            user.ID,
-		TokenHash:         tokenHash,
-		DeviceName:        deviceName,
-		UserAgent:         userAgent,
-		IPAddress:         ip,
-		ExpiresAt:         s.refreshExpiry(now, absoluteExpiresAt),
-		AbsoluteExpiresAt: absoluteExpiresAt,
+	user := repository.User{ID: core.NewID(), Sub: claims.Sub, Name: name, Email: claims.Email, CreatedAt: now, LastLoginAt: now}
+	if err := s.repo.SaveUser(ctx, &user); err != nil {
+		log.Errorw("Saving the user failed", "error", err)
+		return "", "login_failed"
 	}
-	if err := s.sessions.CreateSession(ctx, &session); err != nil {
-		return "", "", err
+	token = core.RandomToken()
+	login := repository.Login{ID: core.NewID(), UserID: user.ID, TokenHash: core.HashToken(token), Permissions: perms,
+		CheckedAt: now, CreatedAt: now, ExpiresAt: now.Add(s.config.LoginMaxTime)}
+	if t.RefreshToken != "" {
+		login.RefreshToken = s.vault.Seal("refresh "+login.ID.String(), []byte(t.RefreshToken))
+	} else {
+		// The permissions cannot be checked again, so they last as long as the token.
+		log.Warn("The login provider gave no refresh token; logins end when their access token does")
+		login.ExpiresAt = expiry
 	}
-	// The entry follows the stored session, even if making the token fails below.
-	s.audit.Record(ctx, "auth.login", user.ID, user.ID, map[string]any{"session_id": session.ID})
-	// Session sudah tersimpan: access token tetap diterbitkan walau batas waktu
-	// request lewat, supaya tidak ada session yang tidak pernah sampai ke client.
-	ctx, cancel := common.Detach(ctx)
-	defer cancel()
-
-	accessToken, err = s.generateAccessToken(ctx, user, &session)
-	if err != nil {
-		return "", "", err
+	if err := s.repo.CreateLogin(ctx, &login); err != nil {
+		log.Errorw("Saving the login failed", "error", err)
+		return "", "login_failed"
 	}
-	return accessToken, refreshToken, nil
+	s.audit.Record(ctx, audit.Entry{Action: "auth.login", Actor: core.Ref{ID: user.ID, Name: user.Name}})
+	return token, ""
 }
 
-// newRefreshToken membuat refresh token acak (32 byte, base64url) beserta hash SHA-256
-// yang disimpan di database. Token aslinya hanya dikirim ke client.
-func newRefreshToken() (token, tokenHash string, err error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", "", err
+func (s *Service) finishConfirmation(ctx context.Context, f flow, cb Callback) error {
+	login, err := s.findLogin(ctx, cb.LoginToken)
+	if err != nil || login.ID != f.LoginID {
+		return core.Conflict("confirmation_expired", "Sesi login sudah berganti")
 	}
-	token = base64.RawURLEncoding.EncodeToString(b)
-	return token, hashRefreshToken(token), nil
-}
-
-func hashRefreshToken(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(sum[:])
-}
-
-// refreshExpiry memperpanjang session sejauh RefreshTokenTTL dari now, tanpa
-// melewati batas absolut sejak login.
-func (s *Service) refreshExpiry(now, absoluteExpiresAt time.Time) time.Time {
-	expiresAt := now.Add(s.cfg.RefreshTokenTTL)
-	if expiresAt.After(absoluteExpiresAt) {
-		return absoluteExpiresAt
+	if cb.Error != "" {
+		// Logto and others answer unmet_authentication_requirements when the user
+		// cannot reach the level.
+		if cb.Error == "access_denied" {
+			return core.Conflict("confirmation_cancelled", "Verifikasi dibatalkan")
+		}
+		log.Warnw("Login provider refused the confirmation", "error", cb.Error)
+		return core.Conflict("confirmation_unsupported", "Penyedia login tidak bisa memverifikasi dengan cara ini")
 	}
-	return expiresAt
+	_, claims, err := s.provider.exchange(ctx, cb.Code, f)
+	switch {
+	case errors.Is(err, errRefused):
+		return core.Conflict("confirmation_failed", "Verifikasi gagal")
+	case err != nil:
+		log.Errorw("Login provider unavailable", "error", err)
+		return errProvider
+	case claims.Sub != login.User.Sub:
+		return core.Conflict("confirmation_failed", "Verifikasi dari akun lain")
+	case claims.ACR == "":
+		return core.Conflict("confirmation_unsupported", "Penyedia login tidak menyebut tingkat verifikasinya")
+	case !strongEnough(claims.ACR, f.ACR, s.config.ACRBasic, s.config.ACRMFA):
+		return core.Conflict("confirmation_failed", "Verifikasi kurang kuat")
+	case claims.AuthTime == 0 || time.Unix(claims.AuthTime, 0).Before(f.Created.Add(-clockSkew)):
+		return core.Conflict("confirmation_failed", "Verifikasi sudah lama")
+	}
+	id := identity(login)
+	return s.confirmed[f.Action.Kind](core.WithActor(ctx, id.User), id, *f.Action,
+		approval.Confirmation{ACR: claims.ACR, AMR: claims.AMR, AuthTime: time.Unix(claims.AuthTime, 0)})
 }
 
-// Refresh memvalidasi refresh token, merotasinya, dan menerbitkan access token baru.
-// Token lama langsung tidak berlaku; client wajib menyimpan refresh token yang baru.
-// User yang emailnya belum diverifikasi mendapat ErrInvalidRefreshToken, kecuali
-// tanpa email (MAIL_PROVIDER=none).
-func (s *Service) Refresh(ctx context.Context, refreshToken string) (accessToken, newToken string, err error) {
-	oldHash := hashRefreshToken(refreshToken)
-	session, err := s.sessions.FindActiveSessionByTokenHash(ctx, oldHash)
+func (s *Service) findLogin(ctx context.Context, token string) (*repository.Login, error) {
+	if token == "" {
+		return nil, errUnauthenticated
+	}
+	login, err := s.repo.FindLogin(ctx, core.HashToken(token))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", "", ErrInvalidRefreshToken
+		return nil, errUnauthenticated
 	}
-	if err != nil {
-		return "", "", err
-	}
-
-	user, err := s.users.FindByID(ctx, session.UserID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", "", ErrInvalidRefreshToken
-	}
-	if err != nil {
-		return "", "", err
-	}
-	// Email yang diganti admin belum diverifikasi: session lama tidak bisa
-	// diperpanjang, sehingga client kembali ke login (403 email_not_verified).
-	if user.EmailVerifiedAt == nil && !s.cfg.NoMail {
-		return "", "", ErrInvalidRefreshToken
-	}
-
-	newToken, newHash, err := newRefreshToken()
-	if err != nil {
-		return "", "", err
-	}
-	rotated, err := s.sessions.RotateSession(ctx, session.ID, oldHash, newHash, s.refreshExpiry(time.Now(), session.AbsoluteExpiresAt))
-	if err != nil {
-		return "", "", err
-	}
-	if !rotated {
-		// Refresh lain dengan token yang sama menang lebih dulu.
-		return "", "", ErrInvalidRefreshToken
-	}
-	// Token lama sudah tidak berlaku: access token tetap diterbitkan walau batas
-	// waktu request lewat, supaya client tidak kehilangan session-nya.
-	ctx, cancel := common.Detach(ctx)
-	defer cancel()
-
-	accessToken, err = s.generateAccessToken(ctx, user, session)
-	if err != nil {
-		return "", "", err
-	}
-	return accessToken, newToken, nil
+	return login, err
 }
 
-// Sudo mengonfirmasi password user untuk session tersebut. Selama SudoTTL, access
-// token session ini (termasuk hasil refresh) boleh menjalankan aksi sensitif.
-// Hasilnya access token baru beserta batas waktunya. Password salah mengembalikan
-// ErrInvalidCredentials; session yang sudah berakhir ErrSessionEnded. Percobaan
-// dihitung per user bersama ChangePassword, sebelum password diperiksa (kecuali
-// yang gagal saat membaca user di database): password salah pada percobaan ke-5
-// dalam 15 menit mengunci sudo selama 15 menit (*LockedError, password tidak
-// diperiksa). Login dan session tidak terpengaruh.
-// The audit log gets auth.sudo, auth.sudo_failed, or auth.sudo_locked, with the
-// session.
-func (s *Service) Sudo(ctx context.Context, userID, sessionID uuid.UUID, password string) (accessToken string, until time.Time, err error) {
-	session := map[string]any{"session_id": sessionID}
-	locked := func(err error) (string, time.Time, error) {
-		s.audit.Record(ctx, "auth.sudo_locked", userID, userID, session)
-		return "", time.Time{}, err
-	}
-	if err := s.sudos.check(ctx, userID.String()); err != nil {
-		return locked(err)
-	}
-	user, err := s.users.FindByID(ctx, userID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", time.Time{}, ErrSessionEnded
-	}
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	attempt, err := s.sudos.attempt(ctx, userID.String())
-	if err != nil {
-		return locked(err)
-	}
-	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)); err != nil {
-		s.sudos.fail(ctx, userID.String(), attempt)
-		s.audit.Record(ctx, "auth.sudo_failed", userID, userID, session)
-		return "", time.Time{}, ErrInvalidCredentials
-	}
-	s.sudos.reset(ctx, userID.String())
-
-	until = time.Now().Add(s.cfg.SudoTTL)
-	ok, err := s.sessions.StartSudo(ctx, sessionID, userID, until)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	if !ok {
-		return "", time.Time{}, ErrSessionEnded
-	}
-	// The sudo window is stored, and a refresh carries it on even if making the
-	// token fails below: the entry follows it.
-	s.audit.Record(ctx, "auth.sudo", userID, userID, session)
-	accessToken, err = s.generateAccessToken(ctx, user, &authrepo.Session{ID: sessionID, SudoUntil: &until})
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	return accessToken, until, nil
+func identity(login *repository.Login) Identity {
+	return Identity{LoginID: login.ID, User: core.Ref{ID: login.UserID, Name: login.User.Name}, Email: login.User.Email, Permissions: login.Permissions}
 }
 
-// Logout menghapus session milik refresh token tersebut. Token yang tidak dikenal
-// tidak dianggap error, and leaves no audit entry.
-func (s *Service) Logout(ctx context.Context, refreshToken string) error {
-	session, err := s.sessions.DeleteSessionByTokenHash(ctx, hashRefreshToken(refreshToken))
-	if err != nil || session == nil {
-		return err
+// Identify returns the user of a login cookie, or a 401 APIError.
+func (s *Service) Identify(ctx context.Context, token string) (Identity, error) {
+	login, err := s.findLogin(ctx, token)
+	if err != nil {
+		return Identity{}, err
 	}
-	s.audit.Record(ctx, "auth.logout", session.UserID, session.UserID, map[string]any{"session_id": session.ID})
-	return nil
+	return identity(login), nil
 }
 
-// LogoutAll menghapus seluruh session milik user (keluar dari semua perangkat).
-func (s *Service) LogoutAll(ctx context.Context, userID uuid.UUID) error {
-	if err := s.sessions.DeleteSessionsByUser(ctx, userID); err != nil {
-		return err
+// Logout ends the login and returns where to end the provider's session ("": nowhere).
+func (s *Service) Logout(ctx context.Context, token string) (string, error) {
+	login, err := s.findLogin(ctx, token)
+	if err != nil {
+		return "", err
 	}
-	s.audit.Record(ctx, "auth.logout_all", userID, userID, nil)
-	return nil
+	if err := s.repo.DeleteLogin(ctx, login.ID); err != nil {
+		return "", err
+	}
+	s.audit.Record(ctx, audit.Entry{Action: "auth.logout"})
+	if login.RefreshToken != nil {
+		refresh, err := s.vault.Open("refresh "+login.ID.String(), login.RefreshToken)
+		if err == nil {
+			err = s.provider.revoke(ctx, string(refresh))
+		}
+		if err != nil {
+			log.Warnw("Revoking the refresh token failed", "error", err)
+		}
+	}
+	return s.provider.logoutURL(ctx, s.config.PublicURL+"/masuk"), nil
 }
 
-// RevokeDevice menghapus satu session milik user. gorm.ErrRecordNotFound berarti
-// session tidak ada atau milik user lain.
-func (s *Service) RevokeDevice(ctx context.Context, userID, sessionID uuid.UUID) error {
-	if err := s.sessions.DeleteUserSession(ctx, sessionID, userID); err != nil {
-		return err
-	}
-	s.audit.Record(ctx, "auth.device_revoked", userID, userID, map[string]any{"session_id": sessionID})
-	return nil
+// StartChecks reads the permissions of every login again once they are CheckEvery old,
+// give or take a quarter.
+func (s *Service) StartChecks(ctx context.Context) {
+	core.Background.Go("Permission checks failed", func() {
+		ticker := time.NewTicker(min(time.Minute, s.config.CheckEvery/4))
+		defer ticker.Stop()
+		for {
+			s.checkAll(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	})
 }
 
-// ListDevices mengembalikan daftar session aktif milik user.
-func (s *Service) ListDevices(ctx context.Context, userID uuid.UUID) ([]authrepo.Session, error) {
-	return s.sessions.FindActiveSessionsByUser(ctx, userID)
+func (s *Service) checkAll(ctx context.Context) {
+	if err := s.repo.DeleteExpiredLogins(ctx); err != nil && ctx.Err() == nil {
+		log.Errorw("Deleting expired logins failed", "error", err)
+	}
+	logins, err := s.repo.LoginsToCheck(ctx, time.Now().Add(-s.config.CheckEvery))
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Errorw("Listing logins to check failed", "error", err)
+		}
+		return
+	}
+	for i := range logins {
+		if ctx.Err() != nil {
+			return
+		}
+		// Once sent, a rotated refresh token must be stored, also during shutdown.
+		if err := s.check(context.WithoutCancel(ctx), &logins[i]); err != nil {
+			log.Warnw("Permission check failed, keeping the last known permissions", "error", err)
+		}
+	}
 }
 
-// ChangePassword memvalidasi password lama lalu menggantinya dengan yang baru.
-// Kalau logoutAll true, semua session user (termasuk yang sedang dipakai) dicabut.
-// Percobaan dihitung bersama Sudo, dan kunci sudo juga berlaku di sini (*LockedError).
-// Because of that, a wrong or locked old password is recorded like a sudo attempt
-// (auth.sudo_failed, auth.sudo_locked, with via: change_password); a change is
-// auth.password_changed.
-func (s *Service) ChangePassword(ctx context.Context, userID uuid.UUID, oldPassword, newPassword string, logoutAll bool) error {
-	via := map[string]any{"via": "change_password"}
-	locked := func(err error) error {
-		s.audit.Record(ctx, "auth.sudo_locked", userID, userID, via)
-		return err
-	}
-	if err := s.sudos.check(ctx, userID.String()); err != nil {
-		return locked(err)
-	}
-	user, err := s.users.FindByID(ctx, userID)
+// check refreshes one login. A provider that does not answer changes nothing; one
+// that refuses, or gives no permission any more, ends the login.
+func (s *Service) check(ctx context.Context, login *repository.Login) error {
+	label := "refresh " + login.ID.String()
+	refresh, err := s.vault.Open(label, login.RefreshToken)
 	if err != nil {
 		return err
 	}
-	attempt, err := s.sudos.attempt(ctx, userID.String())
-	if err != nil {
-		return locked(err)
-	}
-
-	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(oldPassword)); err != nil {
-		s.sudos.fail(ctx, userID.String(), attempt)
-		s.audit.Record(ctx, "auth.sudo_failed", userID, userID, via)
-		return ErrInvalidCredentials
-	}
-	s.sudos.reset(ctx, userID.String())
-
-	hashed, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
-	if err != nil {
+	before, perms := login.Permissions, permission.Set{}
+	t, err := s.provider.refresh(ctx, string(refresh))
+	if err != nil && !errors.Is(err, errRefused) {
 		return err
 	}
-	// Hanya password: menulis ulang seluruh baris akan membatalkan perubahan sejak
-	// user dibaca, mis. email baru yang dikonfirmasi sementara itu.
-	user.Password = string(hashed)
-	if err := s.users.Update(ctx, user, "password"); err != nil {
-		return err
+	if err == nil {
+		if t.RefreshToken != "" {
+			login.RefreshToken = s.vault.Seal(label, []byte(t.RefreshToken))
+		}
+		var checkErr error
+		if perms, _, checkErr = s.provider.permissions(ctx, t.AccessToken, login.User.Sub); checkErr != nil {
+			// Keep the rotated refresh token and try again on the next round.
+			return errors.Join(checkErr, s.repo.UpdateLogin(ctx, login))
+		}
 	}
-	s.audit.Record(ctx, "auth.password_changed", userID, userID, map[string]any{"logout_all": logoutAll})
-	if logoutAll {
-		// Password baru sudah tersimpan: session lama tetap dicabut walau batas
-		// waktu request lewat.
-		ctx, cancel := common.Detach(ctx)
-		defer cancel()
-		return s.sessions.DeleteSessionsByUser(ctx, userID)
+	user := core.Ref{ID: login.UserID, Name: login.User.Name}
+	if len(perms) == 0 {
+		if err := s.repo.DeleteLogin(ctx, login.ID); err != nil {
+			return err
+		}
+		s.audit.Record(ctx, audit.Entry{Action: "auth.access_revoked", Actor: user})
+	} else {
+		login.Permissions, login.CheckedAt = perms, time.Now()
+		if err := s.repo.UpdateLogin(ctx, login); err != nil {
+			return err
+		}
+	}
+	for _, p := range before {
+		if !perms.Has(p) {
+			for _, f := range s.lost {
+				f(ctx, user, perms)
+			}
+			break
+		}
 	}
 	return nil
-}
-
-// Me mengembalikan profil user berdasarkan id.
-func (s *Service) Me(ctx context.Context, userID uuid.UUID) (*userrepo.User, error) {
-	return s.users.FindByID(ctx, userID)
 }

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"template/internal/common/types"
+	"github.com/alphanusa/public_jentera_be/internal/common/types"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -23,23 +23,6 @@ type testQuery struct {
 type testPart struct {
 	PartNumber int    `json:"part_number" validate:"min=1"`
 	ETag       string `json:"etag" validate:"required"`
-}
-
-func TestMaxBytesCountsBytes(t *testing.T) {
-	type password struct {
-		Password string `validate:"maxbytes=72"`
-	}
-	v := NewValidator()
-	for value, ok := range map[string]bool{
-		strings.Repeat("a", 72): true,
-		strings.Repeat("a", 73): false,
-		strings.Repeat("é", 36): true,  // 72 bytes
-		strings.Repeat("🔑", 19): false, // 19 characters, 76 bytes
-	} {
-		if err := v.Validate(password{value}); (err == nil) != ok {
-			t.Errorf("%d bytes: error %v, want ok=%v", len(value), err, ok)
-		}
-	}
 }
 
 type testBody struct {
@@ -94,7 +77,7 @@ func TestBindErrorsAreAnsweredWithFieldsNamedLikeTheClient(t *testing.T) {
 		}},
 	} {
 		status, out := send(tc.path, tc.body)
-		if status != fiber.StatusBadRequest || out.Message != "Validation error" {
+		if status != fiber.StatusBadRequest || out.Error != "validation_error" {
 			t.Errorf("%s: status %d, message %q", tc.name, status, out.Message)
 		}
 		if len(out.Errors) != len(tc.want) {
@@ -111,12 +94,12 @@ func TestBindErrorsAreAnsweredWithFieldsNamedLikeTheClient(t *testing.T) {
 	for _, tc := range []struct {
 		name, path, body, contentType, message string
 	}{
-		{"query", "/room?page_size=many", `{}`, "application/json", "Failed to parse query"},
-		{"body", "/room", `{bad`, "application/json", "Failed to parse body"},
-		{"content type", "/room", `email=a@b.co`, "text/plain", "Failed to parse body"},
+		{"query", "/room?page_size=many", `{}`, "application/json", "Isian tidak valid"},
+		{"body", "/room", `{bad`, "application/json", "Isi permintaan tidak bisa dibaca"},
+		{"content type", "/room", `email=a@b.co`, "text/plain", "Isi permintaan tidak bisa dibaca"},
 	} {
 		status, out := send(tc.path, tc.body, tc.contentType)
-		if status != fiber.StatusBadRequest || out.Message != tc.message || out.Error == "" {
+		if status != fiber.StatusBadRequest || out.Message != tc.message || out.Error != "validation_error" {
 			t.Errorf("%s: status %d, response %+v, want 400 %q with the parse error", tc.name, status, out, tc.message)
 		}
 	}
@@ -142,12 +125,12 @@ func TestParseErrorsHideDecoderDetailsOutsideDevelopment(t *testing.T) {
 	for _, tc := range []struct {
 		appEnv, contentType, body, wantError, wantLog string
 	}{
-		{"production", js, `{"email":5}`, "invalid value for email", "Go struct field testBody.email of type string"},
-		{"production", js, `{"parts":[{"part_number":"one"}]}`, "invalid value for parts.0.part_number", "testBody.parts.0.part_number of type int"},
-		{"production", js, `[]`, "malformed body", "Go value of type common.testBody"},
-		{"production", js, `{bad`, "malformed body", "invalid character 'b'"},
-		{"production", "text/plain", `email=a@b.co`, "malformed body", "Unprocessable Entity"},
-		{"development", js, `{"email":5}`, "json: cannot unmarshal number into Go struct field testBody.email of type string", "testBody.email"},
+		{"production", js, `{"email":5}`, `{"field":"email","rule":"type"}`, "Go struct field testBody.email of type string"},
+		{"production", js, `{"parts":[{"part_number":"one"}]}`, `{"field":"parts.0.part_number","rule":"type"}`, "testBody.parts.0.part_number of type int"},
+		{"production", js, `[]`, `"message":"Isi permintaan tidak bisa dibaca"`, "Go value of type common.testBody"},
+		{"production", js, `{bad`, `"message":"Isi permintaan tidak bisa dibaca"`, "invalid character 'b'"},
+		{"production", "text/plain", `email=a@b.co`, `"message":"Isi permintaan tidak bisa dibaca"`, "Unprocessable Entity"},
+		{"development", js, `{"email":5}`, "dibaca: json: cannot unmarshal number into Go struct field testBody.email of type string", "testBody.email"},
 	} {
 		ENV.APP_ENV = tc.appEnv
 		logs.Reset()
@@ -161,8 +144,8 @@ func TestParseErrorsHideDecoderDetailsOutsideDevelopment(t *testing.T) {
 		var out types.Response
 		_ = json.Unmarshal(raw, &out)
 
-		if resp.StatusCode != fiber.StatusBadRequest || out.Message != "Failed to parse body" || out.Error != tc.wantError {
-			t.Errorf("APP_ENV=%s %s: status %d, response %s, want 400 with error %q", tc.appEnv, tc.body, resp.StatusCode, raw, tc.wantError)
+		if resp.StatusCode != fiber.StatusBadRequest || out.Error != "validation_error" || !strings.Contains(string(raw), tc.wantError) {
+			t.Errorf("APP_ENV=%s %s: status %d, response %s, want 400 with %q", tc.appEnv, tc.body, resp.StatusCode, raw, tc.wantError)
 		}
 		// The decoder's own words stay in the log, at INFO: a client error.
 		if !strings.Contains(logs.String(), tc.wantLog) || !strings.Contains(logs.String(), "level=INFO") {
