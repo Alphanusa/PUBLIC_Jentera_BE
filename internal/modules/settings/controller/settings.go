@@ -31,7 +31,7 @@ type settings struct {
 const confirmationAction = "settings.sudo_confirmation"
 
 // Register registers the routes of the settings.
-func Register(api fiber.Router, approvals *approval.Service, recordings *recording.Service, auth *authmw.Auth, logins *authservice.Service) {
+func Register(api fiber.Router, approvals *approval.Service, recordings *recording.Service, auth *authmw.Auth, logins authservice.Confirmer) {
 	logins.OnConfirmed(confirmationAction, func(ctx context.Context, id authservice.Identity, action authservice.Action, _ approval.Confirmation) error {
 		if !id.Permissions.Has(permission.SettingsManage) {
 			return core.NewError(fiber.StatusForbidden, "forbidden", "Akunmu tidak punya izin untuk ini")

@@ -32,7 +32,7 @@ const approveAction = "sudo.approve"
 var errForbidden = core.NewError(fiber.StatusForbidden, "forbidden", "Akunmu tidak punya izin untuk ini")
 
 // Register registers the routes of sudo requests and their rules.
-func Register(api fiber.Router, svc *approval.Service, repo *repository.Repository, auth *authmw.Auth, logins *authservice.Service) {
+func Register(api fiber.Router, svc *approval.Service, repo *repository.Repository, auth *authmw.Auth, logins authservice.Confirmer) {
 	read, decide := auth.Require(permission.SessionRead), auth.Require(permission.SudoApprove)
 
 	logins.OnConfirmed(approveAction, func(ctx context.Context, id authservice.Identity, action authservice.Action, proof approval.Confirmation) error {

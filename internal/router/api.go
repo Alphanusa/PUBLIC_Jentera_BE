@@ -17,8 +17,8 @@ import (
 	"github.com/alphanusa/public_jentera_be/internal/common"
 	"github.com/alphanusa/public_jentera_be/internal/common/types"
 	authservice "github.com/alphanusa/public_jentera_be/internal/modules/auth/service"
-
 	pushservice "github.com/alphanusa/public_jentera_be/internal/modules/push/service"
+
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/log"
 	"gorm.io/gorm"
@@ -45,6 +45,24 @@ type Modules struct {
 	Emergency  *emergency.Service
 	Recordings *recording.Service
 	Push       *pushservice.Service
+}
+
+// Start starts the work that goes on until lifetime ends, except that of the logins, the
+// notifications, and the cleanup of the audit log.
+func (m *Modules) Start(lifetime context.Context) error {
+	// Before anything that could hand out a permit.
+	if err := m.Emergency.Start(lifetime); err != nil {
+		return err
+	}
+	m.Approvals.Start(lifetime)
+	if err := m.Recordings.Start(lifetime); err != nil {
+		return err
+	}
+	// The terminals first: they wait for their servers to connect.
+	if err := m.Terminals.Start(lifetime); err != nil {
+		return err
+	}
+	return m.Servers.Start(lifetime)
 }
 
 func Init(app *fiber.App, deps Deps) *Modules {
