@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Builds the Jentera Agent files that the API hands to servers, from the version of
+# github.com/alphanusa/public_jentera_agent in go.mod.
+# Usage: scripts/build-agent [folder]   (default: agent, the default of AGENT_DIR)
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+out="${1:-agent}"
+module=github.com/alphanusa/public_jentera_agent
+version="$(go list -m -f '{{.Version}}' "$module")"
+# Without the download, Dir is empty on a computer that never fetched the module.
+go mod download "$module"
+source="$(go list -m -f '{{.Dir}}' "$module")"
+mkdir -p "$out"
+for arch in amd64 arm64; do
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.version=$version" \
+    -o "$out/jentera-sudo-$arch" "$module/cmd/jentera-sudo"
+done
+install -m 644 "$source/install.sh" "$out/install.sh"
+printf '%s\n' "$version" >"$out/versi"
+echo "Jentera Agent $version -> $out"

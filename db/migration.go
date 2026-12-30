@@ -7,7 +7,7 @@ import (
 	"io/fs"
 	"log/slog"
 
-	"template/internal/common"
+	"github.com/alphanusa/public_jentera_be/internal/common"
 
 	"github.com/gofiber/fiber/v3/log"
 	"github.com/pressly/goose/v3"
@@ -21,38 +21,30 @@ import (
 //go:embed migrations/auth/*.sql
 var authMigrationsFS embed.FS
 
-//go:embed migrations/user/*.sql
-var userMigrationsFS embed.FS
+//go:embed migrations/server/*.sql
+var serverMigrationsFS embed.FS
 
-//go:embed migrations/master/*.sql
-var masterMigrationsFS embed.FS
+//go:embed migrations/terminal/*.sql
+var terminalMigrationsFS embed.FS
 
-//go:embed migrations/template/*.sql
-var templateMigrationsFS embed.FS
-
-//go:embed migrations/uploads/*.sql
-var uploadsMigrationsFS embed.FS
+//go:embed migrations/approval/*.sql
+var approvalMigrationsFS embed.FS
 
 //go:embed migrations/audit/*.sql
 var auditMigrationsFS embed.FS
 
-// migrationSources lists the migration folder of every module. A module made by
-// make new-module adds its own from an init function in db/migrations_<name>.go,
-// so adding a module changes no shared file. Package variables are set before any
-// init function runs, so those appends always land after this list.
+// migrationSources lists the migration folder of every module.
 var migrationSources = []fs.ReadDirFS{
 	subFS(authMigrationsFS, "migrations/auth"),
-	subFS(userMigrationsFS, "migrations/user"),
-	subFS(masterMigrationsFS, "migrations/master"),
-	subFS(templateMigrationsFS, "migrations/template"),
-	subFS(uploadsMigrationsFS, "migrations/uploads"),
+	subFS(serverMigrationsFS, "migrations/server"),
+	subFS(terminalMigrationsFS, "migrations/terminal"),
+	subFS(approvalMigrationsFS, "migrations/approval"),
 	subFS(auditMigrationsFS, "migrations/audit"),
 }
 
 // migrationsFS merges the migrations of every module into one virtual
 // "migrations" directory that goose understands. They run in file name order (the
 // goose timestamp) across module folders, not in the order of migrationSources.
-// It is built when called, after every init function has added its source.
 func migrationsFS() fs.FS {
 	return mergedMigrationsFS{sources: migrationSources}
 }
@@ -80,9 +72,8 @@ func newProvider(sqlDB *sql.DB, fsys fs.FS, opts ...goose.ProviderOption) (*goos
 	return goose.NewProvider(goose.DialectPostgres, sqlDB, fsys, append([]goose.ProviderOption{
 		goose.WithSessionLocker(locker),
 		// Apply a migration whose version sorts below the newest applied one instead
-		// of refusing to start: make new-module dates its migration now, which can
-		// sort below a migration dated later, and so do two branches merged in the
-		// other order. Each module migrates its own schema, so such migrations do not
+		// of refusing to start, as happens when two branches are merged in the other
+		// order. Each module migrates its own schema, so such migrations do not
 		// depend on each other's order.
 		goose.WithAllowOutofOrder(true),
 		goose.WithVerbose(true),

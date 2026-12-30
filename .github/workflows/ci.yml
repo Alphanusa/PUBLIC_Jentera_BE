@@ -29,7 +29,7 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_DB: template_test
+          POSTGRES_DB: jentera_test
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432:5432
@@ -52,28 +52,10 @@ jobs:
         run: go vet ./...
       - name: Test
         env:
-          TEST_DATABASE_URL: postgres://postgres@localhost:5432/template_test?sslmode=disable
+          TEST_DATABASE_URL: postgres://postgres@localhost:5432/jentera_test?sslmode=disable
         run: go test -race ./...
       - name: Build
         run: make build
-      # make new-module copies the template module and writes the files that
-      # register and document the copy. A template change it cannot copy would
-      # otherwise only show when someone next runs it. It must only add files, so
-      # two branches that each add a module do not conflict. Last, as it changes the
-      # checkout; the name is one no real module will take.
-      - name: Generate a module and test it
-        env:
-          TEST_DATABASE_URL: postgres://postgres@localhost:5432/template_test?sslmode=disable
-        run: |
-          make new-module NAME=ci_probe
-          changed="$(git status --porcelain | grep -v '^??' || true)"
-          if [ -n "$changed" ]; then
-            echo "make new-module changed existing files:"
-            echo "$changed"
-            exit 1
-          fi
-          go vet ./...
-          go test -race ./internal/modules/ci_probe/... ./internal/router/...
 
   lint:
     name: Lint
@@ -95,48 +77,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: ${{ env.GO_VERSION }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      # The runner image ships the PostgreSQL server binaries (initdb, postgres);
-      # run-local.sh starts a throwaway cluster with them.
-      - name: Run E2E suite
-        run: bash test/e2e/run-local.sh
-      - name: Run E2E without email
-        run: MAIL_PROVIDER=none bash test/e2e/run-local.sh nomail-e2e.mjs
-      # Mailpit catches the emails the API sends through SMTP. It requires STARTTLS
-      # and a login, so a delivered email shows the API encrypted the connection
-      # (trusting the test certificate through SSL_CERT_FILE) and logged in.
-      - name: Start Mailpit
-        working-directory: ${{ runner.temp }}
-        run: |
-          # Pinned release, checked against the hash of the file that was tested.
-          curl -fsSL -o mailpit.tar.gz https://github.com/axllent/mailpit/releases/download/v1.34.0/mailpit-linux-amd64.tar.gz
-          echo "af236b42f171b1c74f0ac5ff444f44d36f2f2ecc0134f5a2f1d4e307e56a0d2c  mailpit.tar.gz" | sha256sum -c -
-          tar -xzf mailpit.tar.gz mailpit
-          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
-            -subj /CN=localhost -addext subjectAltName=DNS:localhost \
-            -keyout smtp-key.pem -out smtp-cert.pem
-          echo "app:ci-smtp-password" > smtp-auth.txt
-          nohup ./mailpit --smtp 127.0.0.1:1025 --listen 127.0.0.1:8025 \
-            --smtp-tls-cert smtp-cert.pem --smtp-tls-key smtp-key.pem --smtp-require-starttls \
-            --smtp-auth-file smtp-auth.txt --smtp-strict-rfc-headers --smtp-disable-rdns \
-            > mailpit.log 2>&1 &
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8025/api/v1/info >/dev/null && exit 0; sleep 1; done
-          cat mailpit.log; exit 1
-      - name: Run E2E through SMTP
-        env:
-          MAIL_PROVIDER: smtp
-          SMTP_HOST: localhost
-          SMTP_PORT: "1025"
-          SMTP_USERNAME: app
-          SMTP_PASSWORD: ci-smtp-password
-          MAIL_FROM: Template <noreply@example.com>
-          SSL_CERT_FILE: ${{ runner.temp }}/smtp-cert.pem
-        run: bash test/e2e/run-local.sh smtp-e2e.mjs
-      - name: Mailpit log
-        if: failure()
-        run: cat "$RUNNER_TEMP/mailpit.log" || true
+      # A pretend login provider, and a container with a real sshd and the real Jentera
+      # Agent. No server or account outside the runner is used.
+      - name: Run the end-to-end tests
+        run: make e2e
 
   docker:
     name: Docker image
@@ -144,157 +88,34 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Build
-        run: docker build -t template-backend:ci .
-      - name: Runs as the unprivileged app user
-        run: test "$(docker run --rm --entrypoint id template-backend:ci -un)" = app
-
-  storage:
-    name: RustFS in docker compose
-    runs-on: ubuntu-latest
-    env:
-      COMPOSE_FILE: docker-compose.example.yml
-      ORIGIN: http://localhost:5173
-    steps:
-      - uses: actions/checkout@v7
-      - name: Configure .env
+        run: docker build -t jentera:ci .
+      - name: Runs as the unprivileged app user, with the agent files
+        run: |
+          test "$(docker run --rm --entrypoint id jentera:ci -un)" = app
+          docker run --rm --entrypoint cat jentera:ci agent/versi
+      - name: Starts with docker compose and stops cleanly
+        env:
+          COMPOSE_FILE: docker-compose.example.yml
         run: |
           cp .env.example .env
-          sed -i \
-            -e 's/^S3_ACCESS_KEY=.*/S3_ACCESS_KEY=ci-access-key/' \
-            -e 's/^S3_SECRET_KEY=.*/S3_SECRET_KEY=ci-secret-key-0123456789/' \
-            -e "s|^CORS_ALLOW_ORIGINS=.*|CORS_ALLOW_ORIGINS=$ORIGIN,http://localhost:3000|" \
-            .env
-          docker compose config --quiet
-      - name: Start RustFS and create the bucket
-        run: docker compose run --rm rustfs-init
-      - name: The bucket allows the configured origins only
-        run: |
-          preflight() {
-            curl -s -o /dev/null -w '%{http_code}' -X OPTIONS http://localhost:9000/uploads/ci.txt \
-              -H "Origin: $1" -H 'Access-Control-Request-Method: PUT'
-          }
-          test "$(preflight "$ORIGIN")" = 200
-          test "$(preflight http://localhost:3000)" = 200
-          test "$(preflight https://evil.example)" = 403
-      # The runner's AWS CLI reads the rule back the way any S3 client would.
-      - name: The bucket aborts incomplete multipart uploads
-        env:
-          AWS_ACCESS_KEY_ID: ci-access-key
-          AWS_SECRET_ACCESS_KEY: ci-secret-key-0123456789
-          AWS_DEFAULT_REGION: us-east-1
-        run: |
-          rule="$(aws --endpoint-url http://localhost:9000 s3api get-bucket-lifecycle-configuration --bucket uploads \
-            --query 'Rules[0].[Status, AbortIncompleteMultipartUpload.DaysAfterInitiation]' --output text)"
-          test "$rule" = "$(printf 'Enabled\t1')"
-      - uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      # The API runs on the runner and uses RustFS as its store; the test uploads
-      # from the browser origin, so the bucket's CORS rules are checked as well.
-      - name: Uploads E2E against RustFS
-        env:
-          S3_ENDPOINT: http://localhost:9000
-          S3_ACCESS_KEY: ci-access-key
-          S3_SECRET_KEY: ci-secret-key-0123456789
-          S3_BUCKET: uploads
-        run: bash test/e2e/run-local.sh uploads-e2e.mjs
-      - name: RustFS logs
-        if: failure()
-        run: docker compose logs rustfs rustfs-init
-
-  # The whole compose stack as a server runs it: the app image built from this
-  # checkout, in production mode, with Redis as the cache, Centrifugo, and RustFS.
-  # The E2E jobs run the API binary on the runner; this job checks the image and
-  # the compose wiring between the containers.
-  compose:
-    name: Whole stack in docker compose
-    runs-on: ubuntu-latest
-    env:
-      COMPOSE_FILE: docker-compose.example.yml
-      API: http://localhost:8080
-    steps:
-      - uses: actions/checkout@v7
-      # No email (MAIL_PROVIDER=none marks new addresses verified), so a user can
-      # register and log in without a mail server.
-      - name: Configure .env
-        run: |
-          cp .env.example .env
-          secret() { openssl rand -base64 48 | tr -d '\n'; }
-          sed -i \
-            -e "s|^SECRET_KEY=.*|SECRET_KEY=$(secret)|" \
-            -e 's/^CACHE_PROVIDER=.*/CACHE_PROVIDER=redis/' \
-            -e 's/^MAIL_PROVIDER=.*/MAIL_PROVIDER=none/' \
-            -e 's/^AUTH_ALLOW_REGISTER=.*/AUTH_ALLOW_REGISTER=true/' \
-            -e "s|^CENTRIFUGO_API_KEY=.*|CENTRIFUGO_API_KEY=$(secret)|" \
-            -e "s|^CENTRIFUGO_TOKEN_HMAC_SECRET_KEY=.*|CENTRIFUGO_TOKEN_HMAC_SECRET_KEY=$(secret)|" \
-            -e 's|^CENTRIFUGO_ALLOWED_ORIGINS=.*|CENTRIFUGO_ALLOWED_ORIGINS=http://localhost:5173|' \
-            -e 's/^S3_ACCESS_KEY=.*/S3_ACCESS_KEY=ci-access-key/' \
-            -e 's/^S3_SECRET_KEY=.*/S3_SECRET_KEY=ci-secret-key-0123456789/' \
-            .env
-          docker compose config --quiet
-      # --wait returns once the app's image HEALTHCHECK passes, so the app started,
-      # migrated the database, and answers /health inside its container.
-      - name: Start every service
-        run: |
-          docker compose run --rm rustfs-init
-          docker compose up -d --build --wait --wait-timeout 180 app centrifugo
-      - name: The app works through every service
-        run: |
-          set -euo pipefail
-          curl -fsS "$API/readyz" > /dev/null # PostgreSQL and Redis answer
-          email="smoke@example.com" password='Smoke-test-passw0rd!'
-          curl -fsS -X POST -H 'Content-Type: application/json' "$API/v1/auth/register" \
-            -d "{\"email\":\"$email\",\"password\":\"$password\",\"name\":\"Smoke\"}" > /dev/null
-          # Admin before the first login, so the token carries the template permissions.
-          docker compose exec -T postgres psql -U postgres -d template_backend -v ON_ERROR_STOP=1 -c \
-            "INSERT INTO auth.user_groups (user_id, group_id) SELECT u.id, g.id FROM \"user\".users u, auth.groups g WHERE u.email = '$email' AND g.name = 'admin'"
-          token="$(curl -fsS -X POST -H 'Content-Type: application/json' "$API/v1/auth/login" \
-            -d "{\"email\":\"$email\",\"password\":\"$password\"}" | jq -er .data.access_token)"
-          call() { curl -fsS -X "$1" -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "$API$2" ${3:+-d "$3"}; }
-
-          # Uploads: the app reaches RustFS inside the network, the runner through the
-          # published port, as a browser would.
-          printf 'compose smoke ok\n' > smoke.txt
-          upload="$(call POST /v1/uploads '{"filename":"smoke.txt","content_type":"text/plain","purpose":"document","size":17}')"
-          id="$(jq -er .data.id <<< "$upload")"
-          curl -fsS -X PUT -H 'Content-Type: text/plain' --data-binary @smoke.txt "$(jq -er .data.put_url <<< "$upload")"
-          call POST "/v1/uploads/$id/complete" '{"parts":[]}' > /dev/null
-          curl -fsS "$(call GET "/v1/uploads/$id" | jq -er .data.download_url)" | cmp - smoke.txt
-
-          # Realtime: tokens are signed, and creating a template publishes to Centrifugo.
-          call GET /v1/realtime/connection-token | jq -er .data.token > /dev/null
-          call POST /v1/template '{"value":"compose smoke"}' > /dev/null
-          if docker compose logs app | grep 'Realtime publish failed'; then exit 1; fi
-      - name: The app stops cleanly
-        run: |
+          sed -i -e "s|^SECRET_KEY=.*|SECRET_KEY=$(openssl rand -base64 48)|" -e 's|^OIDC_ISSUER=.*|OIDC_ISSUER=https://login.example.com/oidc|' \
+            -e 's/^OIDC_CLIENT_ID=.*/OIDC_CLIENT_ID=ci/' -e 's/^OIDC_CLIENT_SECRET=.*/OIDC_CLIENT_SECRET=ci/' .env
+          docker compose up -d --build
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8080/readyz && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8080/readyz
           docker compose stop app
           test "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq app)")" = 0
       - name: Logs
         if: failure()
-        run: docker compose logs
+        run: docker compose -f docker-compose.example.yml logs
 
   openapi:
     name: OpenAPI spec
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-go@v7
-        with:
-          go-version: ${{ env.GO_VERSION }}
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      # Lint the spec as the API serves it, with the module specs in api/modules
-      # merged in, plus one from make new-module, so the spec the generator writes
-      # is linted too. The merged spec replaces api/openapi.yaml in this checkout,
-      # so the entries in .redocly.lint-ignore.yaml still apply.
-      - name: Merge the module specs
-        run: |
-          go run ./cmd/newmodule ci_probe > /dev/null
-          go run ./cmd/openapi > openapi.merged.yaml
-          mv openapi.merged.yaml api/openapi.yaml
       - name: Lint api/openapi.yaml
         run: npx --yes @redocly/cli@2 lint api/openapi.yaml

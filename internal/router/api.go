@@ -1,16 +1,20 @@
 package router
 
 import (
+	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/approval"
+	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/server"
+	"github.com/alphanusa/public_jentera_be/core/terminal"
+
 	"context"
 	"database/sql/driver"
 	"errors"
 	"time"
 
-	"template/internal/common"
-	"template/internal/common/types"
-	auditservice "template/internal/modules/audit/service"
-	authservice "template/internal/modules/auth/service"
-	uploadsservice "template/internal/modules/uploads/service"
+	"github.com/alphanusa/public_jentera_be/internal/common"
+	"github.com/alphanusa/public_jentera_be/internal/common/types"
+	authservice "github.com/alphanusa/public_jentera_be/internal/modules/auth/service"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/log"
@@ -19,19 +23,22 @@ import (
 
 // Deps are the shared resources created once in cmd/api and handed to the modules.
 type Deps struct {
-	DB         *gorm.DB
-	Cache      common.CacheProvider
-	S3         *common.S3 // nil when uploads are disabled
-	Centrifugo *common.Centrifugo
-	Mailer     common.Mailer
+	// Lifetime ends when Jentera stops; open WebSockets end with it.
+	Lifetime context.Context
+	DB       *gorm.DB
+	Cache    common.CacheProvider
+	Vault    *core.Vault
+	Provider *authservice.Provider
+	Agent    *server.AgentFiles
 }
 
-// Modules exposes the services cmd/api needs after wiring, such as the uploads,
-// auth, and audit services whose cleanup jobs run in the background.
+// Modules are the services whose background work cmd/api starts.
 type Modules struct {
-	Uploads *uploadsservice.Service
-	Auth    *authservice.Service
-	Audit   *auditservice.Service
+	Audit     *audit.Service
+	Logins    *authservice.Service
+	Servers   *server.Service
+	Terminals *terminal.Service
+	Approvals *approval.Service
 }
 
 func Init(app *fiber.App, deps Deps) *Modules {
@@ -62,9 +69,9 @@ const readyTimeout = 2 * time.Second
 // readyz pings the database and the cache (Redis; the memory cache always answers),
 // each for at most readyTimeout, and answers 200 when both answer and 503 otherwise.
 // The body reports each dependency as "ok" or "unavailable"; the error itself is
-// only logged, because it can name hosts, users, and other connection details. S3
-// and Centrifugo are not checked: without them only uploads or realtime fail, and
-// taking every replica out of service would make the rest of the API fail too.
+// only logged, because it can name hosts, users, and other connection details. The
+// login provider and the servers are not checked: Jentera still works for people who
+// are logged in.
 func readyz(deps Deps) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		checks := []struct {

@@ -2,50 +2,33 @@ services:
   app:
     build: .
     ports:
-      - "8080:8080"
+      # Only for the reverse proxy on this host.
+      - "127.0.0.1:8080:8080"
     depends_on:
       postgres:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     env_file:
       - .env
     environment:
-      # The postgres and redis services below, inside the compose network (from the
-      # app container, localhost in .env is the container itself). Remove these
-      # lines to use the DB_* and REDIS_* settings in .env instead.
+      # The postgres service below. Remove these lines to use the DB_* settings in .env.
       DB_HOST: postgres
       DB_PORT: "5432"
-      REDIS_HOST: redis
-      REDIS_PORT: "6379"
-      # Centrifugo's server API, on its internal port (not published to the host).
-      CENTRIFUGO_API_URL: http://centrifugo:9000/api
-      # The bundled RustFS below: the app reaches it inside the compose network,
-      # browsers open presigned URLs through the published port. Remove these two
-      # lines to use the S3_* settings in .env (AWS S3, ...) instead.
-      S3_ENDPOINT: http://rustfs:9000
-      S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT:-http://localhost:9000}
-    # Shutdown waits for requests in flight (REQUEST_TIMEOUT_SECONDS, or 10 seconds
-    # when it is 0), then up to about 15 seconds for emails, cleanup jobs and the
-    # metrics server: about 45 seconds with the defaults. Docker's default of 10
-    # would kill the app halfway. Raise this with REQUEST_TIMEOUT_SECONDS.
+    # Shutdown waits for requests in flight (REQUEST_TIMEOUT_SECONDS, or 10 seconds when
+    # it is 0), then up to about 15 seconds for background work and the metrics server:
+    # about 45 seconds with the defaults. Raise this with REQUEST_TIMEOUT_SECONDS.
     stop_grace_period: 50s
     restart: unless-stopped
+    # Never more than one: the SSH connections live in the process.
+    deploy:
+      replicas: 1
 
   postgres:
     image: postgres:17-alpine
     environment:
-      # The app's DB_* settings from .env (defaults as in the app). Postgres applies
-      # them only when it creates the volume: to change them later, change them in
-      # Postgres too, or start over with docker compose down -v (deletes the data).
+      # Postgres applies these only when it creates the volume.
       POSTGRES_USER: ${DB_USER:-postgres}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
-      POSTGRES_DB: ${DB_NAME:-template_backend}
-    ports:
-      # Only for tools on this host; the app uses the compose network. Docker's
-      # published ports bypass host firewalls such as ufw, so "5432:5432" would let
-      # anyone reach the superuser with the password from .env.
-      - "127.0.0.1:5432:5432"
+      POSTGRES_DB: ${DB_NAME:-jentera}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -55,110 +38,5 @@ services:
       retries: 5
     restart: unless-stopped
 
-  redis:
-    image: redis:7-alpine
-    # Requires REDIS_PASSWORD from .env when it is set, the password the app sends;
-    # without one Redis takes none. The image's entrypoint still starts the server
-    # as the redis user.
-    command:
-      - sh
-      - -c
-      - |
-        set -- redis-server
-        if [ -n "$$REDIS_PASSWORD" ]; then set -- "$$@" --requirepass "$$REDIS_PASSWORD"; fi
-        exec docker-entrypoint.sh "$$@"
-    environment:
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-    ports:
-      # Only for tools on this host, like postgres.
-      - "127.0.0.1:6379:6379"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then export REDISCLI_AUTH=\"$$REDIS_PASSWORD\"; fi; redis-cli ping | grep -q PONG"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-    restart: unless-stopped
-
-  # Realtime (optional). Remove this service if the project does not use it; the
-  # app keeps working and /v1/realtime/* answers 503. Secrets come from .env only,
-  # so the config file holds no keys. An empty CENTRIFUGO_API_KEY makes Centrifugo
-  # reject every server API call, and an empty CENTRIFUGO_ALLOWED_ORIGINS rejects
-  # every browser connection.
-  centrifugo:
-    image: centrifugo/centrifugo:v6.10.3
-    command: centrifugo -c config.json
-    ports:
-      # Client connections only. The server API listens on internal port 9000
-      # (http_server.internal_port), which stays inside the compose network.
-      - "8000:8000"
-    volumes:
-      - ./config.centrifugo.example.json:/centrifugo/config.json:ro
-    environment:
-      CENTRIFUGO_HTTP_API_KEY: ${CENTRIFUGO_API_KEY}
-      CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${CENTRIFUGO_TOKEN_HMAC_SECRET_KEY}
-      CENTRIFUGO_CLIENT_ALLOWED_ORIGINS: ${CENTRIFUGO_ALLOWED_ORIGINS}
-    restart: unless-stopped
-
-  # Object storage for uploads (optional). RustFS speaks the S3 API; its root
-  # credentials are S3_ACCESS_KEY and S3_SECRET_KEY from .env (RustFS refuses to
-  # start without them). Remove rustfs, rustfs-init, and the S3 lines under app to
-  # use another store, or to run without uploads.
-  rustfs:
-    image: rustfs/rustfs:1.0.6
-    ports:
-      - "9000:9000" # S3 API: presigned URLs point here
-      - "9001:9001" # web console
-    environment:
-      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY}
-      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY}
-      RUSTFS_CONSOLE_ENABLE: "true"
-    volumes:
-      - rustfs_data:/data
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
-    restart: unless-stopped
-
-  # Runs once after RustFS is up: creates S3_BUCKET and lets CORS_ALLOW_ORIGINS
-  # upload and download with presigned URLs from the browser (ETag is exposed for
-  # multipart uploads). A lifecycle rule aborts multipart uploads still incomplete
-  # a day after they started: the app aborts the ones it has a record of, but one
-  # whose record was never saved would keep its parts forever. Safe to run again;
-  # it replaces the bucket's CORS and lifecycle rules.
-  rustfs-init:
-    image: rustfs/rustfs:1.0.6
-    depends_on:
-      rustfs:
-        condition: service_healthy
-    environment:
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
-      S3_SECRET_KEY: ${S3_SECRET_KEY}
-      S3_REGION: ${S3_REGION:-us-east-1}
-      S3_BUCKET: ${S3_BUCKET:-uploads}
-      CORS_ALLOW_ORIGINS: ${CORS_ALLOW_ORIGINS:-*}
-      HOME: /tmp # rc keeps its alias config here
-    entrypoint: ["/bin/sh", "-efc"]
-    command:
-      - |
-        rc alias set local http://rustfs:9000 "$$S3_ACCESS_KEY" "$$S3_SECRET_KEY" --region "$$S3_REGION" --bucket-lookup path
-        rc mb "local/$$S3_BUCKET" --ignore-existing
-        origins=""
-        for origin in $$(echo "$$CORS_ALLOW_ORIGINS" | tr ',' ' '); do
-          origins="$$origins<AllowedOrigin>$$origin</AllowedOrigin>"
-        done
-        printf '<CORSConfiguration><CORSRule>%s<AllowedMethod>GET</AllowedMethod><AllowedMethod>PUT</AllowedMethod><AllowedMethod>HEAD</AllowedMethod><AllowedHeader>*</AllowedHeader><ExposeHeader>ETag</ExposeHeader><MaxAgeSeconds>3600</MaxAgeSeconds></CORSRule></CORSConfiguration>' "$$origins" \
-          | rc bucket cors set "local/$$S3_BUCKET" -
-        rc bucket cors list "local/$$S3_BUCKET"
-        printf '{"rules":[{"id":"abort-incomplete-uploads","status":"Enabled","abortIncompleteMultipartUploadDays":1}]}' > /tmp/lifecycle.json
-        rc bucket lifecycle rule import "local/$$S3_BUCKET" /tmp/lifecycle.json
-        rc bucket lifecycle rule list "local/$$S3_BUCKET"
-    restart: "no"
-
 volumes:
   postgres_data:
-  redis_data:
-  rustfs_data:

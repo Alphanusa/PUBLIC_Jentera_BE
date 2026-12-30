@@ -3,6 +3,7 @@ run
 !.env.example
 .vscode
 bin
+/agent/
 *.exe
 web
 migration

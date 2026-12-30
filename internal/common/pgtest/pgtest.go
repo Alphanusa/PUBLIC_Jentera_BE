@@ -27,7 +27,7 @@ import (
 	"testing"
 	"time"
 
-	migrations "template/db"
+	migrations "github.com/alphanusa/public_jentera_be/db"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"

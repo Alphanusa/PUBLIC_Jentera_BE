@@ -18,7 +18,7 @@ command -v go >/dev/null || { echo "ERROR: go not found"; exit 1; }
 
 # --- config (override via env); the port differs from run-local.sh's, so both can run at once ---
 PGPORT="${PGPORT:-55433}"
-DB_NAME="${DB_NAME:-template_test}"
+DB_NAME="${DB_NAME:-jentera_test}"
 DB_USER="${DB_USER:-postgres}"
 
 WORKDIR="$(mktemp -d)"

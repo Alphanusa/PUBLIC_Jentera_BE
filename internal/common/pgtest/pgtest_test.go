@@ -9,16 +9,16 @@ import (
 )
 
 func TestEachTestRollsBack(t *testing.T) {
-	email := "pgtest-" + uuid.NewString() + "@example.com"
+	sub := "pgtest-" + uuid.NewString()
 	t.Run("insert", func(t *testing.T) {
-		insert := `INSERT INTO "user".users (email, password, name) VALUES (?, '', 'pgtest')`
-		if err := DB(t).Exec(insert, email).Error; err != nil {
+		insert := `INSERT INTO auth.users (id, sub, name, email, created_at, last_login_at) VALUES (gen_random_uuid(), ?, 'pgtest', '', now(), now())`
+		if err := DB(t).Exec(insert, sub).Error; err != nil {
 			t.Fatal(err)
 		}
 	})
 
 	var n int64
-	if err := DB(t).Raw(`SELECT count(*) FROM "user".users WHERE email = ?`, email).Scan(&n).Error; err != nil {
+	if err := DB(t).Raw(`SELECT count(*) FROM auth.users WHERE sub = ?`, sub).Scan(&n).Error; err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
@@ -28,18 +28,18 @@ func TestEachTestRollsBack(t *testing.T) {
 
 func TestFailedSavepointKeepsTheTransaction(t *testing.T) {
 	db := DB(t)
-	insert := `INSERT INTO "user".users (email, password, name) VALUES (?, '', 'pgtest')`
-	email := "pgtest-" + uuid.NewString() + "@example.com"
-	if err := db.Exec(insert, email).Error; err != nil {
+	insert := `INSERT INTO auth.users (id, sub, name, email, created_at, last_login_at) VALUES (gen_random_uuid(), ?, 'pgtest', '', now(), now())`
+	sub := "pgtest-" + uuid.NewString()
+	if err := db.Exec(insert, sub).Error; err != nil {
 		t.Fatal(err)
 	}
 
-	err := db.Transaction(func(tx *gorm.DB) error { return tx.Exec(insert, email).Error })
+	err := db.Transaction(func(tx *gorm.DB) error { return tx.Exec(insert, sub).Error })
 	if !errors.Is(err, gorm.ErrDuplicatedKey) {
-		t.Fatalf("second insert of %s: %v, want gorm.ErrDuplicatedKey", email, err)
+		t.Fatalf("second insert of %s: %v, want gorm.ErrDuplicatedKey", sub, err)
 	}
 	var n int64
-	if err := db.Raw(`SELECT count(*) FROM "user".users WHERE email = ?`, email).Scan(&n).Error; err != nil {
+	if err := db.Raw(`SELECT count(*) FROM auth.users WHERE sub = ?`, sub).Scan(&n).Error; err != nil {
 		t.Fatalf("query after the failed savepoint: %v", err)
 	}
 	if n != 1 {
@@ -48,13 +48,13 @@ func TestFailedSavepointKeepsTheTransaction(t *testing.T) {
 }
 
 func TestOneTransactionPerTest(t *testing.T) {
-	email := "pgtest-" + uuid.NewString() + "@example.com"
-	insert := `INSERT INTO "user".users (email, password, name) VALUES (?, '', 'pgtest')`
-	if err := DB(t).Exec(insert, email).Error; err != nil {
+	sub := "pgtest-" + uuid.NewString()
+	insert := `INSERT INTO auth.users (id, sub, name, email, created_at, last_login_at) VALUES (gen_random_uuid(), ?, 'pgtest', '', now(), now())`
+	if err := DB(t).Exec(insert, sub).Error; err != nil {
 		t.Fatal(err)
 	}
 	var n int64
-	if err := DB(t).Raw(`SELECT count(*) FROM "user".users WHERE email = ?`, email).Scan(&n).Error; err != nil {
+	if err := DB(t).Raw(`SELECT count(*) FROM auth.users WHERE sub = ?`, sub).Scan(&n).Error; err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 {

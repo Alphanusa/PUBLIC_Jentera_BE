@@ -2,11 +2,13 @@ package common
 
 import (
 	"errors"
+	"net/http"
 	"reflect"
-	"strconv"
+	"regexp"
 	"strings"
 
-	"template/internal/common/types"
+	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/internal/common/types"
 
 	"github.com/go-playground/validator/v10"
 	"github.com/gofiber/fiber/v3"
@@ -36,13 +38,11 @@ func NewValidator() *Validator {
 		}
 		return f.Name
 	})
-	// maxbytes=N limits a string to N bytes; max counts characters. Passwords use
-	// maxbytes=72, because bcrypt refuses longer ones.
-	err := v.RegisterValidation("maxbytes", func(fl validator.FieldLevel) bool {
-		n, err := strconv.Atoi(fl.Param())
-		return err == nil && len(fl.Field().String()) <= n
-	})
-	if err != nil {
+	// osuser is a username that the install script accepts.
+	osUser := regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	if err := v.RegisterValidation("osuser", func(fl validator.FieldLevel) bool {
+		return osUser.MatchString(fl.Field().String())
+	}); err != nil {
 		panic(err)
 	}
 	return &Validator{validate: v}
@@ -55,14 +55,19 @@ func (v *Validator) Validate(out any) error {
 // AppErrorHandler is the app's fiber.Config.ErrorHandler. It answers the errors that
 // handlers and middleware return instead of writing a response:
 //
-//   - a failed `validate` rule: 400 "Validation error" with one entry per invalid
-//     field, for example {"field": "password", "rule": "min", "param": "8"}; a
-//     nested field keeps its path, such as "parts[0].etag";
-//   - input that c.Bind() cannot parse: 400 "Failed to parse params", "query", or
-//     "body" (see parseFailed);
-//   - client errors raised by Fiber (404, 405, 413, ...): their status and message;
+//   - an APIError: its own status, code, and message;
+//   - a failed `validate` rule or a ValidationError: 400 "validation_error" with one
+//     entry per invalid field, for example {"field": "port", "rule": "max", "param": "65535"};
+//   - input that c.Bind() cannot parse: 400 "validation_error" (see parseFailed);
+//   - core.ErrNotFound: 404 "not_found";
+//   - client errors raised by Fiber (404, 405, 413, ...): their status;
 //   - anything else, including recovered panics: a generic 500.
 func AppErrorHandler(c fiber.Ctx, err error) error {
+	var apiErr *core.APIError
+	if errors.As(err, &apiErr) {
+		return c.Status(apiErr.Status).JSON(types.Response{Message: apiErr.Message, Error: apiErr.Code, Data: apiErr.Data})
+	}
+
 	var fieldErrors validator.ValidationErrors
 	if errors.As(err, &fieldErrors) {
 		list := make([]types.FieldError, 0, len(fieldErrors))
@@ -71,10 +76,11 @@ func AppErrorHandler(c fiber.Ctx, err error) error {
 			_, field, _ := strings.Cut(fe.Namespace(), ".")
 			list = append(list, types.FieldError{Field: field, Rule: fe.Tag(), Param: fe.Param()})
 		}
-		return c.Status(fiber.StatusBadRequest).JSON(types.Response{
-			Message: "Validation error",
-			Errors:  list,
-		})
+		return invalid(c, list)
+	}
+	var verr *ValidationError
+	if errors.As(err, &verr) {
+		return invalid(c, verr.Errors)
 	}
 
 	var bindErr *fiber.BindError
@@ -86,35 +92,37 @@ func AppErrorHandler(c fiber.Ctx, err error) error {
 		return parseFailed(c, fiber.BindSourceBody, "", err)
 	}
 
+	if errors.Is(StoreError(err), core.ErrNotFound) {
+		return c.Status(fiber.StatusNotFound).JSON(types.Response{Message: "Data tidak ditemukan", Error: "not_found"})
+	}
+
 	var e *fiber.Error
 	if errors.As(err, &e) && e.Code < fiber.StatusInternalServerError {
-		return c.Status(e.Code).JSON(types.Response{
-			Message: e.Message,
-		})
+		// "Not Found" becomes "not_found".
+		code := strings.ReplaceAll(strings.ToLower(http.StatusText(e.Code)), " ", "_")
+		return c.Status(e.Code).JSON(types.Response{Message: e.Message, Error: code})
 	}
 	return InternalError(c, "Internal server error", err)
 }
 
-// parseFailed answers input that c.Bind() cannot parse. The decoder's error names
-// Go types ("cannot unmarshal number into Go struct field PostUser.name of type
-// string"), so it is only sent to the client when APP_ENV=development; otherwise
-// the client learns which field was wrong, if the decoder says so. The full error
-// is always logged with the request ID.
-func parseFailed(c fiber.Ctx, source, field string, err error) error {
-	if source == fiber.BindSourceURI {
-		source = "params"
-	}
-	log.Infow("Failed to parse "+source, "request_id", c.GetRespHeader(fiber.HeaderXRequestID), "error", err)
-
-	detail := err.Error()
-	if !IsDevelopment() {
-		detail = "malformed " + source
-		if field != "" {
-			detail = "invalid value for " + field
-		}
-	}
+func invalid(c fiber.Ctx, list []types.FieldError) error {
 	return c.Status(fiber.StatusBadRequest).JSON(types.Response{
-		Message: "Failed to parse " + source,
-		Error:   detail,
+		Message: "Isian tidak valid", Error: "validation_error", Errors: list,
 	})
+}
+
+// parseFailed answers input that c.Bind() cannot parse. The decoder's error names
+// Go types, so it is only sent to the client when APP_ENV=development; otherwise the
+// client learns which field was wrong, if the decoder says so. The full error is
+// always logged with the request ID.
+func parseFailed(c fiber.Ctx, source, field string, err error) error {
+	log.Infow("Failed to parse "+source, "request_id", c.GetRespHeader(fiber.HeaderXRequestID), "error", err)
+	if field != "" && !IsDevelopment() {
+		return invalid(c, []types.FieldError{{Field: field, Rule: "type"}})
+	}
+	message := "Isi permintaan tidak bisa dibaca"
+	if IsDevelopment() {
+		message += ": " + err.Error()
+	}
+	return c.Status(fiber.StatusBadRequest).JSON(types.Response{Message: message, Error: "validation_error"})
 }

@@ -2,13 +2,11 @@ package common
 
 import (
 	"fmt"
-	"math"
 	"net"
+	"net/url"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gofiber/fiber/v3/log"
 	"github.com/joho/godotenv"
@@ -16,71 +14,52 @@ import (
 )
 
 type Env struct {
-	APP_ENV                         string
-	LOG_LEVEL                       string
-	AUTH_ALLOW_REGISTER             bool
-	SECRET_KEY                      string
-	ACCESS_TOKEN_DURATION_MINUTES   time.Duration
-	REFRESH_TOKEN_DURATION_DAYS     time.Duration
-	REFRESH_TOKEN_MAX_LIFETIME_DAYS time.Duration
-	// PERMISSION_VERSION_TTL_SECONDS is how long each instance trusts the permission
-	// version it read last; a permission change reaches every instance within it.
-	PERMISSION_VERSION_TTL_SECONDS time.Duration
-	// SUDO_DURATION_MINUTES is how long a password confirmation (POST
-	// /v1/auth/sudo) covers sensitive actions.
-	SUDO_DURATION_MINUTES            time.Duration
-	DB_HOST                          string
-	DB_PORT                          string
-	DB_USER                          string
-	DB_PASSWORD                      string
-	DB_NAME                          string
-	DB_SSL_MODE                      string
-	DB_TIME_ZONE                     string
-	DB_MAX_OPEN_CONNS                int
-	DB_MAX_IDLE_CONNS                int
-	DB_CONN_MAX_LIFETIME_MINUTES     int
-	DB_STATEMENT_TIMEOUT_SECONDS     int
-	HTTP_READ_TIMEOUT_SECONDS        int
-	HTTP_WRITE_TIMEOUT_SECONDS       int
-	HTTP_IDLE_TIMEOUT_SECONDS        int
-	REQUEST_TIMEOUT_SECONDS          int
-	METRICS_PORT                     string
-	BIND_ADDRESS                     string
-	BIND_PORT                        string
-	DB_ERROR_LEVEL                   logger.LogLevel
-	CENTRIFUGO_API_URL               string
-	CENTRIFUGO_API_KEY               string
-	CENTRIFUGO_TOKEN_HMAC_SECRET_KEY string
-	MAIL_PROVIDER                    string
-	MAIL_FROM                        string
-	SMTP_HOST                        string
-	SMTP_PORT                        string
-	SMTP_USERNAME                    string
-	SMTP_PASSWORD                    string
-	SMTP_TLS                         string
-	FRONTEND_URL                     string
-	EMAIL_VERIFY_TOKEN_HOURS         time.Duration
-	PASSWORD_RESET_TOKEN_MINUTES     time.Duration
-	REDIS_HOST                       string
-	REDIS_PORT                       string
-	REDIS_PASSWORD                   string
-	REDIS_DB                         int
-	CORS_ALLOW_ORIGINS               []string
-	CORS_ALLOW_METHODS               []string
-	CORS_ALLOW_HEADERS               []string
-	TRUSTED_PROXY_HEADER             string
-	TRUSTED_PROXIES                  []string
-	CACHE_PROVIDER                   string
-	S3_ENDPOINT                      string
-	// S3_PUBLIC_ENDPOINT is the storage address presigned URLs use, when browsers
-	// reach the storage at another address than the API (empty: S3_ENDPOINT).
-	S3_PUBLIC_ENDPOINT        string
-	S3_REGION                 string
-	S3_ACCESS_KEY             string
-	S3_SECRET_KEY             string
-	S3_BUCKET                 string
-	S3_USE_PATH_STYLE         bool
-	S3_PRESIGN_EXPIRY_MINUTES time.Duration
+	APP_ENV   string
+	LOG_LEVEL string
+	// PUBLIC_URL is the address of the web app and the API, such as
+	// https://jentera.example.com, without a path.
+	PUBLIC_URL string
+	SECRET_KEY string
+	// OIDC_* is the login provider. OIDC_RESOURCE is the API identifier that carries
+	// Jentera's permissions there; empty means PUBLIC_URL.
+	OIDC_ISSUER        string
+	OIDC_CLIENT_ID     string
+	OIDC_CLIENT_SECRET string
+	OIDC_RESOURCE      string
+	OIDC_ACR_BASIC     string
+	OIDC_ACR_MFA       string
+	// PERMISSION_CHECK_MINUTES is how often a login's permissions are read again.
+	PERMISSION_CHECK_MINUTES int
+	LOGIN_MAX_DAYS           int
+	// AGENT_DIR holds install.sh, versi, and the jentera-sudo programs.
+	AGENT_DIR                    string
+	SESSION_MAX_PER_SERVER       int
+	DB_HOST                      string
+	DB_PORT                      string
+	DB_USER                      string
+	DB_PASSWORD                  string
+	DB_NAME                      string
+	DB_SSL_MODE                  string
+	DB_TIME_ZONE                 string
+	DB_MAX_OPEN_CONNS            int
+	DB_MAX_IDLE_CONNS            int
+	DB_CONN_MAX_LIFETIME_MINUTES int
+	DB_STATEMENT_TIMEOUT_SECONDS int
+	HTTP_READ_TIMEOUT_SECONDS    int
+	HTTP_WRITE_TIMEOUT_SECONDS   int
+	HTTP_IDLE_TIMEOUT_SECONDS    int
+	REQUEST_TIMEOUT_SECONDS      int
+	METRICS_PORT                 string
+	BIND_ADDRESS                 string
+	BIND_PORT                    string
+	DB_ERROR_LEVEL               logger.LogLevel
+	REDIS_HOST                   string
+	REDIS_PORT                   string
+	REDIS_PASSWORD               string
+	REDIS_DB                     int
+	TRUSTED_PROXY_HEADER         string
+	TRUSTED_PROXIES              []string
+	CACHE_PROVIDER               string
 	// AUDIT_RETENTION_DAYS is how long audit log entries are kept; 0 keeps them
 	// all. cmd/api refuses values outside 0..MaxAuditRetentionDays.
 	AUDIT_RETENTION_DAYS int
@@ -100,66 +79,47 @@ func EnvInit() error {
 	// REQUEST_TIMEOUT_SECONDS defaults to the write timeout.
 	writeTimeout := getenv("HTTP_WRITE_TIMEOUT_SECONDS", "30")
 	ENV = Env{
-		APP_ENV:                          getenv("APP_ENV", "production"),
-		LOG_LEVEL:                        getenv("LOG_LEVEL", "info"),
-		AUTH_ALLOW_REGISTER:              p.boolean("AUTH_ALLOW_REGISTER", false),
-		SECRET_KEY:                       os.Getenv("SECRET_KEY"),
-		ACCESS_TOKEN_DURATION_MINUTES:    time.Duration(p.atoi("ACCESS_TOKEN_DURATION_MINUTES", "15")),
-		REFRESH_TOKEN_DURATION_DAYS:      time.Duration(p.atoi("REFRESH_TOKEN_DURATION_DAYS", "2")),
-		REFRESH_TOKEN_MAX_LIFETIME_DAYS:  time.Duration(p.atoi("REFRESH_TOKEN_MAX_LIFETIME_DAYS", "30")),
-		PERMISSION_VERSION_TTL_SECONDS:   time.Duration(p.atoi("PERMISSION_VERSION_TTL_SECONDS", "5")),
-		SUDO_DURATION_MINUTES:            time.Duration(p.atoi("SUDO_DURATION_MINUTES", "15")),
-		DB_HOST:                          getenv("DB_HOST", "localhost"),
-		DB_PORT:                          getenv("DB_PORT", "5432"),
-		DB_USER:                          getenv("DB_USER", "postgres"),
-		DB_PASSWORD:                      getenv("DB_PASSWORD", "postgres"),
-		DB_NAME:                          getenv("DB_NAME", "template_backend"),
-		DB_SSL_MODE:                      getenv("DB_SSL_MODE", "disable"),
-		DB_TIME_ZONE:                     getenv("DB_TIME_ZONE", "Asia/Jakarta"),
-		DB_MAX_OPEN_CONNS:                p.atoi("DB_MAX_OPEN_CONNS", "25"),
-		DB_MAX_IDLE_CONNS:                p.atoi("DB_MAX_IDLE_CONNS", "25"),
-		DB_CONN_MAX_LIFETIME_MINUTES:     p.atoi("DB_CONN_MAX_LIFETIME_MINUTES", "30"),
-		DB_STATEMENT_TIMEOUT_SECONDS:     p.atoi("DB_STATEMENT_TIMEOUT_SECONDS", "30"),
-		HTTP_READ_TIMEOUT_SECONDS:        p.atoi("HTTP_READ_TIMEOUT_SECONDS", "15"),
-		HTTP_WRITE_TIMEOUT_SECONDS:       p.atoi("HTTP_WRITE_TIMEOUT_SECONDS", "30"),
-		HTTP_IDLE_TIMEOUT_SECONDS:        p.atoi("HTTP_IDLE_TIMEOUT_SECONDS", "120"),
-		REQUEST_TIMEOUT_SECONDS:          p.atoi("REQUEST_TIMEOUT_SECONDS", writeTimeout),
-		METRICS_PORT:                     metricsPort(),
-		BIND_ADDRESS:                     getenv("BIND_ADDRESS", "0.0.0.0"),
-		BIND_PORT:                        getenv("BIND_PORT", "8080"),
-		DB_ERROR_LEVEL:                   getDBErrorLevel(getenv("DB_ERROR_LEVEL", "SILENT")),
-		CENTRIFUGO_API_URL:               getenv("CENTRIFUGO_API_URL", "http://localhost:9000/api"),
-		CENTRIFUGO_API_KEY:               getenv("CENTRIFUGO_API_KEY", ""),
-		CENTRIFUGO_TOKEN_HMAC_SECRET_KEY: getenv("CENTRIFUGO_TOKEN_HMAC_SECRET_KEY", ""),
-		MAIL_PROVIDER:                    getenv("MAIL_PROVIDER", "log"),
-		MAIL_FROM:                        getenv("MAIL_FROM", ""),
-		SMTP_HOST:                        getenv("SMTP_HOST", ""),
-		SMTP_PORT:                        getenv("SMTP_PORT", "587"),
-		SMTP_USERNAME:                    getenv("SMTP_USERNAME", ""),
-		SMTP_PASSWORD:                    getenv("SMTP_PASSWORD", ""),
-		SMTP_TLS:                         getenv("SMTP_TLS", ""),
-		FRONTEND_URL:                     getenv("FRONTEND_URL", ""),
-		EMAIL_VERIFY_TOKEN_HOURS:         time.Duration(p.atoi("EMAIL_VERIFY_TOKEN_HOURS", "72")),
-		PASSWORD_RESET_TOKEN_MINUTES:     time.Duration(p.atoi("PASSWORD_RESET_TOKEN_MINUTES", "60")),
-		REDIS_HOST:                       getenv("REDIS_HOST", "localhost"),
-		REDIS_PORT:                       getenv("REDIS_PORT", "6379"),
-		REDIS_PASSWORD:                   getenv("REDIS_PASSWORD", ""),
-		REDIS_DB:                         p.atoi("REDIS_DB", "0"),
-		CORS_ALLOW_ORIGINS:               splitList(getenv("CORS_ALLOW_ORIGINS", "*")),
-		CORS_ALLOW_METHODS:               splitList(getenv("CORS_ALLOW_METHODS", "GET,POST,PUT,DELETE,OPTIONS")),
-		CORS_ALLOW_HEADERS:               splitList(getenv("CORS_ALLOW_HEADERS", "Origin,Content-Type,Accept,Authorization")),
-		TRUSTED_PROXY_HEADER:             getenv("TRUSTED_PROXY_HEADER", ""),
-		TRUSTED_PROXIES:                  splitList(getenv("TRUSTED_PROXIES", "")),
-		CACHE_PROVIDER:                   getenv("CACHE_PROVIDER", "memory"),
-		S3_ENDPOINT:                      getenv("S3_ENDPOINT", ""),
-		S3_PUBLIC_ENDPOINT:               getenv("S3_PUBLIC_ENDPOINT", ""),
-		S3_REGION:                        getenv("S3_REGION", "us-east-1"),
-		S3_ACCESS_KEY:                    getenv("S3_ACCESS_KEY", ""),
-		S3_SECRET_KEY:                    getenv("S3_SECRET_KEY", ""),
-		S3_BUCKET:                        getenv("S3_BUCKET", ""),
-		S3_USE_PATH_STYLE:                p.boolean("S3_USE_PATH_STYLE", true),
-		S3_PRESIGN_EXPIRY_MINUTES:        time.Duration(p.atoi("S3_PRESIGN_EXPIRY_MINUTES", "15")),
-		AUDIT_RETENTION_DAYS:             p.atoi("AUDIT_RETENTION_DAYS", "365"),
+		APP_ENV:                      getenv("APP_ENV", "production"),
+		LOG_LEVEL:                    getenv("LOG_LEVEL", "info"),
+		PUBLIC_URL:                   strings.TrimSuffix(os.Getenv("PUBLIC_URL"), "/"),
+		SECRET_KEY:                   os.Getenv("SECRET_KEY"),
+		OIDC_ISSUER:                  os.Getenv("OIDC_ISSUER"),
+		OIDC_CLIENT_ID:               os.Getenv("OIDC_CLIENT_ID"),
+		OIDC_CLIENT_SECRET:           os.Getenv("OIDC_CLIENT_SECRET"),
+		OIDC_RESOURCE:                getenv("OIDC_RESOURCE", strings.TrimSuffix(os.Getenv("PUBLIC_URL"), "/")),
+		OIDC_ACR_BASIC:               getenv("OIDC_ACR_BASIC", "urn:logto:acr:1fa"),
+		OIDC_ACR_MFA:                 getenv("OIDC_ACR_MFA", "urn:logto:acr:mfa"),
+		PERMISSION_CHECK_MINUTES:     p.atoi("PERMISSION_CHECK_MINUTES", "15"),
+		LOGIN_MAX_DAYS:               p.atoi("LOGIN_MAX_DAYS", "7"),
+		AGENT_DIR:                    getenv("AGENT_DIR", "agent"),
+		SESSION_MAX_PER_SERVER:       p.atoi("SESSION_MAX_PER_SERVER", "20"),
+		DB_HOST:                      getenv("DB_HOST", "localhost"),
+		DB_PORT:                      getenv("DB_PORT", "5432"),
+		DB_USER:                      getenv("DB_USER", "postgres"),
+		DB_PASSWORD:                  getenv("DB_PASSWORD", "postgres"),
+		DB_NAME:                      getenv("DB_NAME", "jentera"),
+		DB_SSL_MODE:                  getenv("DB_SSL_MODE", "disable"),
+		DB_TIME_ZONE:                 getenv("DB_TIME_ZONE", "Asia/Jakarta"),
+		DB_MAX_OPEN_CONNS:            p.atoi("DB_MAX_OPEN_CONNS", "25"),
+		DB_MAX_IDLE_CONNS:            p.atoi("DB_MAX_IDLE_CONNS", "25"),
+		DB_CONN_MAX_LIFETIME_MINUTES: p.atoi("DB_CONN_MAX_LIFETIME_MINUTES", "30"),
+		DB_STATEMENT_TIMEOUT_SECONDS: p.atoi("DB_STATEMENT_TIMEOUT_SECONDS", "30"),
+		HTTP_READ_TIMEOUT_SECONDS:    p.atoi("HTTP_READ_TIMEOUT_SECONDS", "15"),
+		HTTP_WRITE_TIMEOUT_SECONDS:   p.atoi("HTTP_WRITE_TIMEOUT_SECONDS", "30"),
+		HTTP_IDLE_TIMEOUT_SECONDS:    p.atoi("HTTP_IDLE_TIMEOUT_SECONDS", "120"),
+		REQUEST_TIMEOUT_SECONDS:      p.atoi("REQUEST_TIMEOUT_SECONDS", writeTimeout),
+		METRICS_PORT:                 metricsPort(),
+		BIND_ADDRESS:                 getenv("BIND_ADDRESS", "0.0.0.0"),
+		BIND_PORT:                    getenv("BIND_PORT", "8080"),
+		DB_ERROR_LEVEL:               getDBErrorLevel(getenv("DB_ERROR_LEVEL", "SILENT")),
+		REDIS_HOST:                   getenv("REDIS_HOST", "localhost"),
+		REDIS_PORT:                   getenv("REDIS_PORT", "6379"),
+		REDIS_PASSWORD:               getenv("REDIS_PASSWORD", ""),
+		REDIS_DB:                     p.atoi("REDIS_DB", "0"),
+		TRUSTED_PROXY_HEADER:         getenv("TRUSTED_PROXY_HEADER", ""),
+		TRUSTED_PROXIES:              splitList(getenv("TRUSTED_PROXIES", "")),
+		CACHE_PROVIDER:               getenv("CACHE_PROVIDER", "memory"),
+		AUDIT_RETENTION_DAYS:         p.atoi("AUDIT_RETENTION_DAYS", "365"),
 	}
 	return p.err
 }
@@ -178,38 +138,14 @@ func (p *envParser) atoi(key, fallback string) int {
 	return n
 }
 
-// boolean returns the value of key as strconv.ParseBool reads it, in any case:
-// true, false, 1, 0, t, or f. An empty value gives fallback. Anything else is an
-// error, so a value such as "yes" or "on" is not silently read as false.
-func (p *envParser) boolean(key string, fallback bool) bool {
-	value := os.Getenv(key)
-	if value == "" {
-		return fallback
-	}
-	b, err := strconv.ParseBool(strings.ToLower(value))
-	if err != nil && p.err == nil {
-		p.err = fmt.Errorf("%s must be true or false (got %q)", key, value)
-	}
-	return b
-}
-
-// minSecretKeyLength is the shortest SECRET_KEY accepted for signing JWTs (HS256).
+// minSecretKeyLength is the shortest SECRET_KEY accepted.
 const minSecretKeyLength = 32
 
-// weakSecretKeys are values that are public (old fallback, .env.example, old
-// Centrifugo example config) and must never be used as keys.
-var weakSecretKeys = []string{"secret", "your-secret-key-here", "CENTRIFUGO_API_KEY", "CENTRIFUGO_TOKEN_HMAC_SECRET_KEY"}
-
-// ValidateSecretKey returns an error when the key in env var name is missing, too
-// short, or a publicly known placeholder. Anyone who knows SECRET_KEY can mint admin
-// tokens, and anyone who knows CENTRIFUGO_TOKEN_HMAC_SECRET_KEY can connect to
-// Centrifugo as any user.
+// ValidateSecretKey returns an error when the key in env var name is missing or too
+// short. SECRET_KEY encrypts the SSH keys of every server.
 func ValidateSecretKey(name, key string) error {
 	if key == "" {
 		return fmt.Errorf("%s is not set; generate one with: openssl rand -base64 48", name)
-	}
-	if slices.Contains(weakSecretKeys, key) {
-		return fmt.Errorf("%s uses a public placeholder value; generate a new one with: openssl rand -base64 48", name)
 	}
 	if len(key) < minSecretKeyLength {
 		return fmt.Errorf("%s must be at least %d characters (got %d); generate one with: openssl rand -base64 48", name, minSecretKeyLength, len(key))
@@ -232,38 +168,38 @@ func ValidateAuditRetentionDays(days int) error {
 	return nil
 }
 
-// MaxPresignExpiryMinutes (24 hours) is the longest S3_PRESIGN_EXPIRY_MINUTES
-// accepted, and cmd/api's uploads cleanup removes an upload that is still pending
-// after this long. One constant for both, so a presigned URL never outlives its
-// upload: a URL valid for longer could store an object after the cleanup removed
-// the record, and nothing would ever delete that object.
-const MaxPresignExpiryMinutes = 24 * 60
-
-// ValidateDurations returns an error for a token, sudo, or presign lifetime in env
-// that cannot work. With zero or less, access tokens and sessions expire as soon
-// as they are issued, a password confirmation covers nothing, and presigned URLs
-// are expired when the browser opens them. The token and sudo lifetimes are
-// multiplied by their unit into a time.Duration, which wraps around past
-// math.MaxInt64 nanoseconds (about 292 years), so larger values are refused too.
-func ValidateDurations(env Env) error {
-	for _, d := range []struct {
-		name        string
-		value, unit time.Duration
-	}{
-		{"ACCESS_TOKEN_DURATION_MINUTES", env.ACCESS_TOKEN_DURATION_MINUTES, time.Minute},
-		{"REFRESH_TOKEN_DURATION_DAYS", env.REFRESH_TOKEN_DURATION_DAYS, 24 * time.Hour},
-		{"REFRESH_TOKEN_MAX_LIFETIME_DAYS", env.REFRESH_TOKEN_MAX_LIFETIME_DAYS, 24 * time.Hour},
-		{"SUDO_DURATION_MINUTES", env.SUDO_DURATION_MINUTES, time.Minute},
+// ValidateLogin returns an error for login settings that cannot work: PUBLIC_URL must
+// be an origin (https outside development) and the OIDC_* settings must be set.
+func ValidateLogin(env Env) error {
+	u, err := url.Parse(env.PUBLIC_URL)
+	if err != nil || u.Host == "" || u.User != nil || env.PUBLIC_URL != u.Scheme+"://"+u.Host {
+		return fmt.Errorf("PUBLIC_URL must be an address without a path, such as https://jentera.example.com (got %q)", env.PUBLIC_URL)
+	}
+	// It ends up inside a shell script and a command that users copy.
+	if strings.ContainsAny(u.Host, "'\"`$\\;&|<>() ") {
+		return fmt.Errorf("PUBLIC_URL has characters that no host name has (got %q)", env.PUBLIC_URL)
+	}
+	if u.Scheme != "https" && (u.Scheme != "http" || env.APP_ENV != "development") {
+		return fmt.Errorf("PUBLIC_URL must use https outside APP_ENV=development (got %q)", env.PUBLIC_URL)
+	}
+	for _, v := range []struct{ name, value string }{
+		{"OIDC_ISSUER", env.OIDC_ISSUER}, {"OIDC_CLIENT_ID", env.OIDC_CLIENT_ID}, {"OIDC_CLIENT_SECRET", env.OIDC_CLIENT_SECRET},
 	} {
-		if d.value <= 0 {
-			return fmt.Errorf("%s must be more than 0 (got %d)", d.name, d.value)
-		}
-		if limit := math.MaxInt64 / d.unit; d.value > limit {
-			return fmt.Errorf("%s must be at most %d, or the duration overflows (got %d)", d.name, limit, d.value)
+		if v.value == "" {
+			return fmt.Errorf("%s is not set; see \"Login\" in README.md", v.name)
 		}
 	}
-	if presign := env.S3_PRESIGN_EXPIRY_MINUTES; presign <= 0 || presign > MaxPresignExpiryMinutes {
-		return fmt.Errorf("S3_PRESIGN_EXPIRY_MINUTES must be 1 to %d (24 hours), the age at which the uploads cleanup removes a pending upload (got %d)", MaxPresignExpiryMinutes, presign)
+	for _, v := range []struct {
+		name       string
+		value, max int
+	}{
+		{"PERMISSION_CHECK_MINUTES", env.PERMISSION_CHECK_MINUTES, 24 * 60},
+		{"LOGIN_MAX_DAYS", env.LOGIN_MAX_DAYS, 365},
+		{"SESSION_MAX_PER_SERVER", env.SESSION_MAX_PER_SERVER, 1000},
+	} {
+		if v.value < 1 || v.value > v.max {
+			return fmt.Errorf("%s must be 1 to %d (got %d)", v.name, v.max, v.value)
+		}
 	}
 	return nil
 }

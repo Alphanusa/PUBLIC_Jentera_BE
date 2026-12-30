@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"template/internal/common"
-	"template/internal/common/types"
+	"github.com/alphanusa/public_jentera_be/internal/common"
+	"github.com/alphanusa/public_jentera_be/internal/common/types"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -46,8 +46,8 @@ func TestRequestTimeoutStopsWorkAndAnswers503(t *testing.T) {
 		raw, _ := io.ReadAll(resp.Body)
 		var body types.Response
 		_ = json.Unmarshal(raw, &body)
-		if resp.StatusCode != fiber.StatusServiceUnavailable || body.Message != "Request timed out" {
-			t.Errorf("%s: got %d %s, want 503 Request timed out", path, resp.StatusCode, raw)
+		if resp.StatusCode != fiber.StatusServiceUnavailable || body.Error != "timeout" {
+			t.Errorf("%s: got %d %s, want 503 timeout", path, resp.StatusCode, raw)
 		}
 	}
 }

@@ -12,7 +12,7 @@ GCFLAGS ?=
 BUILD_TAGS ?=
 BUILD_FLAGS := $(if $(BUILD_TAGS),-tags '$(BUILD_TAGS)') $(if $(LDFLAGS),-ldflags '$(LDFLAGS)') $(if $(GCFLAGS),-gcflags '$(GCFLAGS)')
 
-.PHONY: all help build api migration run-api run-migration new-module tidy test test-postgres clean
+.PHONY: all help build api migration run-api run-migration agent mock tidy test test-postgres e2e clean
 
 all: build ## Build both binaries
 
@@ -50,9 +50,11 @@ run-api: ## Run cmd/api without building
 run-migration: ## Run cmd/migration without building, e.g. make run-migration ARGS="create user add_phone"
 	$(GO) run $(MIGRATION_PKG) $(ARGS)
 
-new-module: ## Create a module from the template module, e.g. make new-module NAME=product
-	@test -n "$(NAME)" || { echo "usage: make new-module NAME=<name>"; exit 2; }
-	$(GO) run ./cmd/newmodule $(NAME)
+agent: ## Build the Jentera Agent files that the API hands to servers (AGENT_DIR)
+	bash scripts/build-agent
+
+mock: ## Run Jentera with a pretend login provider, server, and database (needs Docker)
+	$(GO) run ./test/mock/start
 
 tidy: ## Go mod tidy
 	$(GO) mod tidy
@@ -63,5 +65,8 @@ test: ## Run all tests (repository tests skip without TEST_DATABASE_URL)
 test-postgres: ## Run all tests against a throwaway PostgreSQL, e.g. make test-postgres ARGS="-race -count=1 ./..."
 	bash test/run-go-tests.sh $(ARGS)
 
+e2e: ## Test everything against a pretend login provider and a real sshd (needs Docker)
+	$(GO) test -tags e2e -count=1 ./test/e2e
+
 clean: ## Remove build artifacts
-	rm -rf $(BIN_DIR)
+	rm -rf $(BIN_DIR) agent

@@ -1,0 +1,44 @@
+package server
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Record is a server that Jentera signs in to. The keys are encrypted Ed25519 seeds.
+type Record struct {
+	ID              uuid.UUID
+	Name            string
+	Host            string
+	Port            int
+	Username        string
+	Environment     string
+	Tags            []string `gorm:"serializer:json"`
+	Description     string
+	Enabled         bool
+	LoginKey        []byte
+	PermitKey       []byte
+	HostKey         *string // as in known_hosts, nil until a user confirmed it
+	AgentVersion    *string
+	Sudo            string
+	SudoHeldReason  *string
+	Readiness       json.RawMessage
+	LastConnectedAt *time.Time
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+
+	Enrollment     *Enrollment `gorm:"-"`
+	ActiveSessions int         `gorm:"-"`
+}
+
+// Enrollment is one single-use install link.
+type Enrollment struct {
+	ID        uuid.UUID
+	ServerID  uuid.UUID
+	TokenHash []byte
+	CreatedAt time.Time
+	ExpiresAt time.Time
+	UsedAt    *time.Time
+}

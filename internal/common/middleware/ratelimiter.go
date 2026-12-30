@@ -4,8 +4,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"template/internal/common"
-	"template/internal/common/types"
+	"github.com/alphanusa/public_jentera_be/internal/common"
+	"github.com/alphanusa/public_jentera_be/internal/common/types"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/log"
