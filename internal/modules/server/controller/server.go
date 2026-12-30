@@ -13,12 +13,18 @@ import (
 
 type postServer struct {
 	Name        string   `json:"name" validate:"required,max=100"`
-	Host        string   `json:"host" validate:"required,max=253,hostname_rfc1123|ip"`
+	Host        string   `json:"host" validate:"required_unless=Platform windows,omitempty,max=253,hostname_rfc1123|ip"`
 	Port        int      `json:"port" validate:"omitempty,min=1,max=65535"`
 	Username    string   `json:"username" validate:"omitempty,osuser,ne=root"`
 	Environment string   `json:"environment" validate:"omitempty,oneof=development staging production"`
 	Tags        []string `json:"tags" validate:"max=20,dive,required,max=50"`
 	Description string   `json:"description" validate:"max=2000"`
+	Platform    string   `json:"platform" validate:"omitempty,oneof=linux windows"`
+	PublicKey   string   `json:"public_key" validate:"required_if=Platform windows,max=1000"`
+}
+
+type putAgentKey struct {
+	PublicKey string `json:"public_key" validate:"required,max=1000"`
 }
 
 type patchServer struct {
@@ -79,11 +85,11 @@ func Register(api fiber.Router, svc *server.Service, auth *authmw.Auth) {
 		if err := c.Bind().Body(&body); err != nil {
 			return err
 		}
-		row, enrollment, err := svc.Create(c.Context(), server.Input(body))
+		created, err := svc.Create(c.Context(), server.Input(body))
 		if err != nil {
 			return err
 		}
-		return c.Status(fiber.StatusCreated).JSON(types.Response{Message: "Server didaftarkan", Data: fiber.Map{"server": row, "enrollment": enrollment}})
+		return c.Status(fiber.StatusCreated).JSON(types.Response{Message: "Server didaftarkan", Data: created})
 	})
 
 	router.Get("/:id", read, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
@@ -102,6 +108,15 @@ func Register(api fiber.Router, svc *server.Service, auth *authmw.Auth) {
 
 	router.Delete("/:id", write, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
 		return "Server dihapus", nil, svc.Delete(c.Context(), p.Id)
+	}))
+
+	router.Put("/:id/agent-key", write, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
+		var body putAgentKey
+		if err := c.Bind().Body(&body); err != nil {
+			return "", nil, err
+		}
+		access, err := svc.ReplaceAgentKey(c.Context(), p.Id, body.PublicKey)
+		return "Key PC diganti", access, err
 	}))
 
 	router.Post("/:id/enrollments", write, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {

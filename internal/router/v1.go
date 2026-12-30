@@ -63,6 +63,7 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 
 	servers.OnSudo(approvals.Serve)
 	servers.OnDeleted(terminals.ServerDeleted)
+	servers.OnLocalControl(terminals.LocalControl)
 	logins.OnPermissionsLost(func(ctx context.Context, user core.Ref, remaining permission.Set) {
 		if !remaining.Has(permission.SessionControl) {
 			terminals.ReleaseAll(ctx, user)
@@ -72,6 +73,7 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	authcontroller.Register(router, logins, auth, deps.Cache, env.PUBLIC_URL, loginMaxTime)
 	servercontroller.RegisterInstall(app, servers)
 	servercontroller.Register(router, servers, auth)
+	servercontroller.RegisterAgent(deps.Lifetime, router, servers, deps.Cache)
 	terminalcontroller.Register(deps.Lifetime, router, terminals, terminalRepo, auth)
 	approvalcontroller.Register(router, approvals, approvalRepo, auth, logins)
 	emergencycontroller.Register(router, stop, auth)
