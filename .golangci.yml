@@ -1,0 +1,12 @@
+# golangci-lint v2. Run locally with `golangci-lint run` and `golangci-lint fmt`;
+# CI runs the same configuration on every push and pull request.
+version: "2"
+
+linters:
+  # errcheck, govet, ineffassign, staticcheck (with its default checks), unused.
+  default: standard
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

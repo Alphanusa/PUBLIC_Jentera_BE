@@ -1,0 +1,22 @@
+{
+  "http_server": {
+    "internal_port": "9000"
+  },
+  "admin": {
+    "enabled": false
+  },
+  "log": {
+    "level": "info"
+  },
+  "channel": {
+    "namespaces": [
+      {
+        "name": "personal",
+        "allow_user_limited_channels": true
+      },
+      {
+        "name": "template"
+      }
+    ]
+  }
+}

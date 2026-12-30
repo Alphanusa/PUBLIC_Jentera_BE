@@ -1,0 +1,13 @@
+# Keep secrets, local builds, and files the image does not need out of the
+# build context. The build only needs go.mod, go.sum, and the Go sources (with
+# the files they embed) under api/, cmd/, db/, and internal/.
+.git
+.env
+.env.*
+!.env.example
+bin/
+.claude/
+graphify-out/
+test/
+*.md
+docker-compose*.yml

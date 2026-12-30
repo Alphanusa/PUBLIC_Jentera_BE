@@ -1,0 +1,1799 @@
+openapi: 3.1.0
+info:
+  title: Template Backend API
+  version: 1.0.0
+  license:
+    name: MIT
+    identifier: MIT
+  description: |
+    Every JSON key, in request bodies, responses, and query parameters, is snake_case.
+    Every response is wrapped in the same envelope (`message`, `data`, `meta`, `error`,
+    `errors`, `request_id`); see the `Response` schema. A request whose work runs past
+    `REQUEST_TIMEOUT_SECONDS` (30 by default) is stopped and answered 503 with
+    `message: Request timed out` and its `request_id`.
+
+    Access tokens carry the user's permission nodes (`<module>.<resource>.<action>`).
+    An operation that needs one says so ("Needs `user.user.create`.") and answers 403
+    without it. Nobody can grant or revoke a permission they do not hold themselves,
+    or for longer than they hold it (a temporary admin cannot make anyone an admin
+    for good), nor delete or take over (password, email) a user who holds one, or
+    holds it for longer; that is a 403 with `error: exceeds_own_permissions`.
+    Permanent members of the `admin` group are not limited; a `*` from another group
+    is still subject to denies. A 401 with `error: permissions_changed` means the token's permissions
+    are outdated: refresh the tokens and retry. `GET /v1/auth/me` lists the
+    current user's permissions.
+
+    Served at `/docs` (and this file at `/docs/openapi.yaml`) only when `APP_ENV=development`.
+    Keep it in step with the routes: `internal/router` has a test that fails when a
+    registered route is missing here.
+servers:
+  - url: /
+    description: The server that serves this file.
+tags:
+  - name: health
+    description: Liveness and readiness checks for Docker, Dokploy, and Kubernetes.
+  - name: auth
+    description: |
+      Login, refresh tokens, sessions, and passwords; permission groups and the groups
+      and nodes of users. A user's permissions come from the nodes given to them, their
+      groups, and those groups' parents: the most specific node wins, then the one
+      closest to the user, then a deny over an allow. Members of the `admin` group
+      hold every permission; no deny applies to them.
+  - name: user
+    description: User management. Without `user.user.read`, only the id and name of users are shown.
+  - name: master
+    description: Lookup values grouped by category (agency, room, building).
+  - name: template
+    description: Example CRUD module that new modules are generated from.
+  - name: uploads
+    description: Direct-to-S3 uploads with presigned URLs.
+  - name: realtime
+    description: Centrifugo tokens. Answers 503 when Centrifugo is not configured.
+  - name: audit
+    description: |
+      The security audit log: logins, sudo, sessions, account changes, and changes
+      to users, groups, and permissions. Entries are kept for `AUDIT_RETENTION_DAYS`
+      (365 by default).
+  # new-module: tags (the API adds this section of every api/modules/*.yaml here)
+security:
+  - bearerAuth: []
+
+paths:
+  /health:
+    get:
+      tags: [health]
+      summary: Liveness check, the same as /livez (does not touch any dependency)
+      description: Kept for the Docker `HEALTHCHECK` and deployments that already call it.
+      operationId: health
+      security: []
+      responses:
+        "200":
+          description: The process serves HTTP.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Response"
+
+  /livez:
+    get:
+      tags: [health]
+      summary: Liveness probe (does not touch any dependency)
+      operationId: livez
+      security: []
+      responses:
+        "200":
+          description: The process serves HTTP.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Response"
+
+  /readyz:
+    get:
+      tags: [health]
+      summary: Readiness probe (database, and Redis when CACHE_PROVIDER=redis)
+      description: |
+        Pings the database and the cache, each for at most 2 seconds. With
+        `CACHE_PROVIDER=memory` the cache is always `ok`. S3 and Centrifugo are not
+        checked. The reason for a failure is only written to the server log.
+      operationId: readyz
+      security: []
+      responses:
+        "200":
+          description: Every dependency answered.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+        "503":
+          description: At least one dependency did not answer. `message` is "Not ready".
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReadinessResponse"
+
+  /v1/auth/register:
+    post:
+      tags: [auth]
+      summary: Register an account (only when AUTH_ALLOW_REGISTER=true, otherwise 404)
+      description: |
+        Sends a link to confirm the email address (see `POST /v1/auth/verify-email`);
+        login answers 403 `email_not_verified` until the user opens it. When the email
+        cannot be sent, the account is still created and the user can ask for a new
+        link. With `MAIL_PROVIDER=none` nothing is sent and the account is verified at
+        once.
+      operationId: register
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password, name]
+              properties:
+                email: { type: string, format: email, maxLength: 100 }
+                password: { type: string, minLength: 8, maxLength: 72, description: "At most 72 bytes, the limit of bcrypt; a longer one is a 400 with rule maxbytes." }
+                name: { type: string, maxLength: 100 }
+      responses:
+        "201": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /v1/auth/verify-email:
+    post:
+      tags: [auth]
+      summary: Confirm an email address with the token of its link
+      description: |
+        The link in the email is `FRONTEND_URL/verify-email?token=...`; the frontend
+        posts that token here. It works once, for `EMAIL_VERIFY_TOKEN_HOURS` (default
+        72), and only the newest link of a user works. An unknown, used, expired, or
+        replaced token is a 400 with `error: invalid_token`. Not registered (404) with
+        `MAIL_PROVIDER=none`.
+      operationId: verifyEmail
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /v1/auth/verify-email/resend:
+    post:
+      tags: [auth]
+      summary: Send a new verification link
+      description: |
+        Always 202 with the same body, whether or not the email has an account and
+        whether or not it is verified, so the answer reveals neither. A link is sent
+        only to an account that is not verified yet and that got no verification link
+        in the last minute; it replaces the earlier links. Not registered (404) with
+        `MAIL_PROVIDER=none`.
+      operationId: resendVerification
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EmailBody" }
+      responses:
+        "202": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /v1/auth/login:
+    post:
+      tags: [auth]
+      summary: Log in and start a session
+      description: |
+        An unknown email and a wrong password both answer 401. Both are counted per
+        email: the 5th within 15 minutes locks the email for 15 minutes, and until then
+        login answers 429 `account_locked`, even with the right password. A right
+        password for an email that is not verified yet answers 403 with
+        `error: email_not_verified`, except with `MAIL_PROVIDER=none`, where
+        verification is not checked.
+      operationId: login
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+                device_name: { type: string, maxLength: 255, description: Shown in the list of devices. }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: |
+            The password is right, but the user has not confirmed their email
+            (`error: email_not_verified`). The client offers
+            `POST /v1/auth/verify-email/resend`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Response" }
+              example: { message: Verify your email address to log in, error: email_not_verified }
+        "429": { $ref: "#/components/responses/AccountLocked" }
+  /v1/auth/refresh:
+    post:
+      tags: [auth]
+      summary: Rotate the refresh token and get a new access token
+      description: |
+        The old refresh token stops working; store the new one. A user whose email is
+        not verified (an admin changed it) gets 401; logging in then answers 403
+        `email_not_verified`. With `MAIL_PROVIDER=none` verification is not checked.
+      operationId: refresh
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RefreshTokenBody" }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/auth/logout:
+    post:
+      tags: [auth]
+      summary: End the session of a refresh token
+      operationId: logout
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RefreshTokenBody" }
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+  /v1/auth/logout-all:
+    post:
+      tags: [auth]
+      summary: End every session of the current user
+      description: Needs sudo.
+      operationId: logoutAll
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/auth/sudo:
+    post:
+      tags: [auth]
+      summary: Confirm the password for sensitive actions
+      description: |
+        Operations marked "Needs sudo." answer 403 with `error: sudo_required` until the
+        user confirms their password here. The answer is a new access token that covers
+        them until `sudo_expires_at` (`SUDO_DURATION_MINUTES`, default 15); access
+        tokens refreshed from the same session keep it. Sudo ends with the session:
+        once the session ends (logout, logout-all, revoking the device, a password
+        reset), its access tokens answer 403 `sudo_required` for these operations,
+        even before they expire. Sudo grants no permission: the
+        operation still needs its node. A wrong password is a 401 (`error: Invalid
+        credentials`); the 5th within 15 minutes, counted together with wrong
+        `old_password`s on change-password, locks sudo for 15 minutes (429
+        `sudo_locked`).
+      operationId: sudo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string }
+      responses:
+        "200":
+          description: The access token to use for the next requests.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Response"
+                  - properties:
+                      data:
+                        type: object
+                        properties:
+                          access_token: { type: string }
+                          sudo_expires_at: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/SudoLocked" }
+  /v1/auth/devices:
+    get:
+      tags: [auth]
+      summary: List the current user's active sessions
+      operationId: listDevices
+      responses:
+        "200":
+          description: Active sessions.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Response"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/auth/devices/{id}:
+    delete:
+      tags: [auth]
+      summary: End one of the current user's sessions
+      operationId: revokeDevice
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/auth/change-password:
+    put:
+      tags: [auth]
+      summary: Change the current user's password
+      description: |
+        A wrong `old_password` is a 401 and counts toward the sudo lock (see
+        `POST /v1/auth/sudo`); while sudo is locked this answers 429 `sudo_locked`.
+      operationId: changePassword
+      parameters:
+        - name: logout
+          in: query
+          description: When true, every session of the user ends, including the current one.
+          schema: { type: boolean, default: false }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [old_password, new_password]
+              properties:
+                old_password: { type: string, minLength: 8 }
+                new_password: { type: string, minLength: 8, maxLength: 72, description: "At most 72 bytes, the limit of bcrypt; a longer one is a 400 with rule maxbytes." }
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/SudoLocked" }
+  /v1/auth/change-email:
+    post:
+      tags: [auth]
+      summary: Change the current user's email through a link to the new address
+      description: |
+        Sends a link to the new address (`FRONTEND_URL/confirm-email?token=...`, see
+        `POST /v1/auth/confirm-email`) and a notice to the current address that names
+        the new one masked (`b***@example.com`) and tells the user to change their
+        password and remove unknown devices if they did not ask for it. The email
+        changes only when the link is opened. The link works once, for
+        `EMAIL_VERIFY_TOKEN_HOURS` (default 72), only the newest one works, and it
+        stops working when the session that asked for it ends (logout, logout-all,
+        revoking the device, a password reset, or change-password with logout). A user
+        gets at most one such link per minute: a request within it answers 202 but
+        sends nothing. The current email (in any letter case) is a 400 with rule
+        `not_current`, an email another user has a 409. With `MAIL_PROVIDER=none` the
+        email changes at once, verified, with no link and no notice, and the answer
+        is 200.
+        Needs sudo.
+      operationId: changeEmail
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EmailBody" }
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "202": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/auth/forgot-password:
+    post:
+      tags: [auth]
+      summary: Send a password reset link
+      description: |
+        Always 202 with the same body, whether or not the email has an account, so
+        the answer does not reveal it. An account, verified or not, that got no reset
+        link in the last minute gets a link to `FRONTEND_URL/reset-password?token=...`
+        that works once, for `PASSWORD_RESET_TOKEN_MINUTES` (default 60), and replaces
+        its earlier reset links. Not registered (404) with `MAIL_PROVIDER=none`.
+      operationId: forgotPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EmailBody" }
+      responses:
+        "202": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /v1/auth/reset-password:
+    post:
+      tags: [auth]
+      summary: Set a new password with the token of a reset link
+      description: |
+        Sets the password, marks the email verified (the link proved the address), and
+        ends every session of the user, so none can be refreshed. Access tokens issued
+        before work until they expire (`ACCESS_TOKEN_DURATION_MINUTES`), as after a
+        password change.
+        An unknown, used, expired, or replaced token is a 400 with `error: invalid_token`.
+        Not registered (404) with `MAIL_PROVIDER=none`.
+      operationId: resetPassword
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string, minLength: 8, maxLength: 72, description: "At most 72 bytes, the limit of bcrypt; a longer one is a 400 with rule maxbytes." }
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /v1/auth/confirm-email:
+    post:
+      tags: [auth]
+      summary: Confirm the new address of an email change with the token of its link
+      description: |
+        The link sent by `POST /v1/auth/change-email` is
+        `FRONTEND_URL/confirm-email?token=...`; the frontend posts that token here. The
+        address becomes the user's email, verified, and the user's other email links
+        stop working. Sessions keep working. An address another user took meanwhile
+        is a 409. An unknown, used, expired, or replaced token, one whose session has
+        ended, or one sent before links were tied to their session, is a 400 with
+        `error: invalid_token`. Not registered (404) with
+        `MAIL_PROVIDER=none`.
+      operationId: confirmEmail
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+  /v1/auth/me:
+    get:
+      tags: [auth]
+      summary: The current user's profile and permissions
+      operationId: me
+      responses:
+        "200":
+          description: The current user, with the permission nodes their access token allows.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Response"
+                  - properties:
+                      data:
+                        allOf:
+                          - $ref: "#/components/schemas/User"
+                          - type: object
+                            required: [permissions]
+                            properties:
+                              permissions:
+                                type: array
+                                items: { type: string }
+                                example: [master.master.read, template.template.read, user.user.list]
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /v1/auth/permissions:
+    get:
+      tags: [auth]
+      summary: The permission catalog
+      description: Needs `auth.group.read`. Every node a module checks, by name, with its description.
+      operationId: listPermissionNodes
+      responses:
+        "200":
+          description: The catalog.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Response"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/PermissionNode" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/auth/groups:
+    get:
+      tags: [auth]
+      summary: List groups
+      description: Needs `auth.group.read`. Every group with its nodes and parents, by name.
+      operationId: listGroups
+      responses:
+        "200":
+          description: The groups.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Response"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/Group" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [auth]
+      summary: Create a group
+      description: Needs `auth.group.create`. The group starts without nodes, parents, or members. Needs sudo.
+      operationId: createGroup
+      requestBody: { $ref: "#/components/requestBodies/GroupBody" }
+      responses:
+        "201": { $ref: "#/components/responses/Group" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/auth/groups/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [auth]
+      summary: Get a group
+      description: Needs `auth.group.read`.
+      operationId: getGroup
+      responses:
+        "200": { $ref: "#/components/responses/Group" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [auth]
+      summary: Rename a group or change its description
+      description: Needs `auth.group.update`. The built-in groups `admin` and `default` cannot be renamed (409). Needs sudo.
+      operationId: updateGroup
+      requestBody: { $ref: "#/components/requestBodies/GroupBody" }
+      responses:
+        "200": { $ref: "#/components/responses/Group" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      tags: [auth]
+      summary: Delete a group
+      description: |
+        Needs `auth.group.delete`. Its members and child groups lose its nodes and its
+        parents' nodes. The built-in groups cannot be deleted (409). If those nodes
+        changed while the delete was being checked, it is refused with 409 (reload and
+        try again). Needs sudo.
+      operationId: deleteGroup
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/auth/groups/{id}/permissions:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      tags: [auth]
+      summary: Replace a group's nodes
+      description: |
+        Needs `auth.group.update`. Each node is a catalog node or a wildcard at the end
+        (`user.*`, `*`); `value: false` denies it. An unknown node is a 400 with rule
+        `permission_node`, a repeated one rule `unique`. `permissions` is required: a
+        body without it is a 400 (rule `required`); an empty list removes every node.
+        The `admin` group always holds `*` and cannot be changed (409). A group's nodes
+        do not expire, so the caller must hold every node changed for good (403
+        `exceeds_own_permissions`).
+        Needs sudo.
+      operationId: setGroupPermissions
+      requestBody: { $ref: "#/components/requestBodies/NodesBody" }
+      responses:
+        "200": { $ref: "#/components/responses/Group" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/auth/groups/{id}/parents:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      tags: [auth]
+      summary: Replace the groups a group inherits from
+      description: |
+        Needs `auth.group.update`. An unknown group is a 400 with rule `exists`; parents
+        that would make the group inherit from itself are a 400 with rule `acyclic`, and
+        a chain of more than 16 groups one with rule `max_depth`. `parent_ids` is
+        required: a body without it is a 400 (rule `required`); an empty list removes
+        every parent. The `admin` group cannot have parents (409).
+        Needs sudo.
+      operationId: setGroupParents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [parent_ids]
+              properties:
+                parent_ids:
+                  type: array
+                  items: { type: string, format: uuid }
+      responses:
+        "200": { $ref: "#/components/responses/Group" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/auth/users/{id}/permissions:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [auth]
+      summary: A user's groups, own nodes, and effective permissions
+      description: Needs `auth.user.read`. Expired groups and nodes are not listed.
+      operationId: getUserPermissions
+      responses:
+        "200": { $ref: "#/components/responses/UserAccess" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [auth]
+      summary: Replace the nodes given to a user directly
+      description: |
+        Needs `auth.user.update`. They beat the user's groups for the same node. Same
+        rules as a group's nodes. Unlike a group's node, a user's node can expire:
+        `expires_at` must be in the future (400 with rule `gt` otherwise), and from
+        then on the node has no effect and is not listed. Access tokens end no later
+        than the user's first expiry, so a refresh after it drops the node. Changing
+        only a node's expiry counts as granting or revoking it. The caller must hold
+        each node changed until the later of its old and new `expires_at`, and for
+        good when either is missing (403 `exceeds_own_permissions`). `permissions` is
+        required: a body without it is a 400 (rule `required`); an empty list removes
+        every node.
+        Needs sudo.
+      operationId: setUserPermissions
+      requestBody: { $ref: "#/components/requestBodies/UserNodesBody" }
+      responses:
+        "200": { $ref: "#/components/responses/UserAccess" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/auth/users/{id}/groups:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      tags: [auth]
+      summary: Replace a user's groups
+      description: |
+        Needs `auth.user.update`. An unknown group is a 400 with rule `exists`, a group
+        named twice one with rule `unique`. A membership can expire: `expires_at` must
+        be in the future (400 with rule `gt` otherwise), and from then on the
+        membership has no effect and is not listed. Access tokens end no later than
+        the user's first expiry, so a refresh after it drops the group. The caller
+        must hold the nodes of each group joined, left, or given another expiry until
+        the later of the old and new `expires_at`, and for good when either is missing
+        (403 `exceeds_own_permissions`): a temporary admin can make others admins only
+        until its own membership ends. The `admin` group keeps a permanent member: the
+        last one cannot leave it or give their membership an expiry (409).
+
+        **Breaking change:** the body used to be `{"group_ids": [...]}`. `groups` is
+        required, so a body without it is a 400 (rule `required`).
+        Needs sudo.
+      operationId: setUserGroups
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [groups]
+              properties:
+                groups:
+                  type: array
+                  description: Replaces every group of the user; an empty list removes them all.
+                  items:
+                    type: object
+                    required: [id]
+                    properties:
+                      id: { type: string, format: uuid }
+                      expires_at:
+                        type: [string, "null"]
+                        format: date-time
+                        description: When the membership ends; omitted or null for a permanent one.
+            example:
+              groups:
+                - { id: 0196f3a0-0000-7000-8000-000000000001 }
+                - { id: 0196f3a0-0000-7000-8000-000000000002, expires_at: "2026-12-31T17:00:00Z" }
+      responses:
+        "200": { $ref: "#/components/responses/UserAccess" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/auth/users/{id}/lockout:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    delete:
+      tags: [auth]
+      summary: Unlock a user's login and sudo
+      description: |
+        Needs `auth.user.update`. Lifts the lock of 5 failed logins on the user's
+        current email (`account_locked`) and the lock of 5 wrong sudo passwords on the
+        user (`sudo_locked`), and forgets the failures counted so far. As when
+        replacing the user's password, the caller must hold every permission of the
+        user, for as long as the user does (`exceeds_own_permissions` otherwise). With `CACHE_PROVIDER=memory` the
+        counts and locks are kept per instance, so only those of the instance that
+        serves the request are cleared.
+        Needs sudo.
+      operationId: unlockUser
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/user:
+    get:
+      tags: [user]
+      summary: List users
+      description: Needs `user.user.list`. Callers that also have `user.user.read` get full records; others get only `id` and `name`.
+      operationId: listUsers
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Size"
+        - $ref: "#/components/parameters/FilterDateStart"
+        - $ref: "#/components/parameters/FilterDateEnd"
+      responses:
+        "200":
+          description: One page of users.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageResponse"
+                  - properties:
+                      data:
+                        type: array
+                        items:
+                          oneOf:
+                            - $ref: "#/components/schemas/User"
+                            - $ref: "#/components/schemas/PublicUser"
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [user]
+      summary: Create a user
+      description: |
+        Needs `user.user.create`. The user gets a verification link, which is also
+        their invitation (`EMAIL_VERIFY_TOKEN_HOURS`, default 72), and can log in
+        after opening it. When the email cannot be sent, the user is still created
+        and can ask for a new link (`POST /v1/auth/verify-email/resend`). With
+        `MAIL_PROVIDER=none` nothing is sent and the user is verified at once.
+      operationId: createUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/UserBody"
+                - required: [password]
+                  properties:
+                    group_ids:
+                      type: array
+                      items: { type: string, format: uuid }
+                      description: Groups the user joins, for good. Empty or missing means the `default` group; an unknown ID is a 400 with rule `exists`. The caller must hold every node of these groups for good (403 `exceeds_own_permissions` otherwise).
+      responses:
+        "201": { $ref: "#/components/responses/User" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/user/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [user]
+      summary: Get a user
+      description: Needs `user.user.list`. Callers that also have `user.user.read` get the full record; others get only `id` and `name`.
+      operationId: getUser
+      responses:
+        "200":
+          description: The user.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Response"
+                  - properties:
+                      data:
+                        oneOf:
+                          - $ref: "#/components/schemas/User"
+                          - $ref: "#/components/schemas/PublicUser"
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [user]
+      summary: Update a user
+      description: |
+        Needs `user.user.update`. A non-empty `password` replaces the password and ends
+        every session of the user. Replacing the password or changing the email needs
+        sudo, and the caller must hold every permission of the user, for as long as
+        the user does (`exceeds_own_permissions` otherwise). A new email is unverified: a link goes
+        to the new address, the user's sessions stop refreshing, and login answers 403
+        `email_not_verified` until the user opens it. With `MAIL_PROVIDER=none` the
+        verification stays as it is and nothing is sent.
+      operationId: updateUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UserBody" }
+      responses:
+        "200": { $ref: "#/components/responses/User" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+    delete:
+      tags: [user]
+      summary: Delete a user and end their sessions
+      description: |
+        Needs `user.user.delete` and sudo, and the caller must hold every permission of
+        the user, for as long as the user does (`exceeds_own_permissions` otherwise).
+        The last permanent member of the `admin` group cannot be deleted (409). Of two
+        requests that delete the same user at once, one succeeds and the other is a 404.
+        The user's uploads (objects and records) are removed by the hourly uploads job.
+      operationId: deleteUser
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/master/{category}:
+    parameters:
+      - $ref: "#/components/parameters/Category"
+    get:
+      tags: [master]
+      summary: List the masters of a category
+      description: Needs `master.master.read`.
+      operationId: listMasters
+      responses:
+        "200":
+          description: Every master in the category, sorted by value.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Response"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/Master" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [master]
+      summary: Create a master in a category
+      description: Needs `master.master.create`.
+      operationId: createMaster
+      requestBody: { $ref: "#/components/requestBodies/Value" }
+      responses:
+        "201": { $ref: "#/components/responses/Master" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/master/{category}/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Category"
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [master]
+      summary: Get a master
+      description: Needs `master.master.read`.
+      operationId: getMaster
+      responses:
+        "200": { $ref: "#/components/responses/Master" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [master]
+      summary: Update a master's value
+      description: Needs `master.master.update`.
+      operationId: updateMaster
+      requestBody: { $ref: "#/components/requestBodies/Value" }
+      responses:
+        "200": { $ref: "#/components/responses/Master" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [master]
+      summary: Delete a master
+      description: Needs `master.master.delete`.
+      operationId: deleteMaster
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /v1/template:
+    get:
+      tags: [template]
+      summary: List templates
+      description: Needs `template.template.read`.
+      operationId: listTemplates
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Size"
+        - $ref: "#/components/parameters/FilterDateStart"
+        - $ref: "#/components/parameters/FilterDateEnd"
+      responses:
+        "200":
+          description: One page of templates.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageResponse"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/Template" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [template]
+      summary: Create a template
+      description: "Needs `template.template.create`. Publishes `{action: created, id}` to the `template:changes` channel when realtime is on."
+      operationId: createTemplate
+      requestBody: { $ref: "#/components/requestBodies/Value" }
+      responses:
+        "201": { $ref: "#/components/responses/Template" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/template/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [template]
+      summary: Get a template
+      description: Needs `template.template.read`.
+      operationId: getTemplate
+      responses:
+        "200": { $ref: "#/components/responses/Template" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [template]
+      summary: Update a template
+      description: Needs `template.template.update`.
+      operationId: updateTemplate
+      requestBody: { $ref: "#/components/requestBodies/Value" }
+      responses:
+        "200": { $ref: "#/components/responses/Template" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [template]
+      summary: Delete a template
+      description: Needs `template.template.delete`.
+      operationId: deleteTemplate
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/uploads:
+    get:
+      tags: [uploads]
+      summary: List the current user's uploads
+      operationId: listUploads
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Size"
+        - $ref: "#/components/parameters/FilterDateStart"
+        - $ref: "#/components/parameters/FilterDateEnd"
+      responses:
+        "200":
+          description: One page of uploads.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageResponse"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/File" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [uploads]
+      summary: Start an upload
+      description: |
+        Files up to 8 MB get one presigned PUT (`strategy: single`); larger files use
+        multipart (`strategy: multipart`, 8 MB parts signed with `/sign`). The purpose
+        limits size and content type: `document` (100 MB), `image` (10 MB), `video` (5 GB).
+      operationId: initiateUpload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filename, content_type, purpose, size]
+              properties:
+                filename: { type: string, description: "At most 255 bytes; a longer one is a 400 with rule maxbytes." }
+                content_type: { type: string, maxLength: 255, examples: [application/pdf] }
+                purpose: { type: string, enum: [document, image, video] }
+                size: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "201":
+          description: Upload started.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Response"
+                  - properties:
+                      data: { $ref: "#/components/schemas/InitiateResult" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /v1/uploads/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [uploads]
+      summary: Get an upload and a presigned download URL
+      operationId: getUpload
+      responses:
+        "200":
+          description: The upload.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Response"
+                  - properties:
+                      data:
+                        type: object
+                        properties:
+                          file: { $ref: "#/components/schemas/File" }
+                          download_url: { type: string, format: uri }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    delete:
+      tags: [uploads]
+      summary: Abort or delete an upload
+      operationId: deleteUpload
+      responses:
+        "200": { $ref: "#/components/responses/MessageOnly" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /v1/uploads/{id}/sign:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [uploads]
+      summary: Presign multipart parts (also on retry)
+      operationId: signUploadParts
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [part_numbers]
+              properties:
+                part_numbers:
+                  type: array
+                  minItems: 1
+                  description: Part numbers 1..N, at most N of them, where N is the upload's number of parts (a part may repeat on retry).
+                  items: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: One presigned URL per part.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Response"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/SignedPart" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /v1/uploads/{id}/complete:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [uploads]
+      summary: Complete an upload
+      description: |
+        For multipart uploads, `parts` lists every part 1..N with its ETag. When the
+        stored object has another size than declared, or a content type the upload's
+        purpose does not allow, it is deleted, the upload is marked `failed`, and the
+        answer is 400.
+      operationId: completeUpload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                parts:
+                  type: array
+                  items: { $ref: "#/components/schemas/CompletedPart" }
+      responses:
+        "200":
+          description: The completed upload.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Response"
+                  - properties:
+                      data: { $ref: "#/components/schemas/File" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /v1/realtime/connection-token:
+    get:
+      tags: [realtime]
+      summary: Centrifugo connection token for the current user
+      operationId: connectionToken
+      responses:
+        "200": { $ref: "#/components/responses/RealtimeToken" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /v1/realtime/subscription-token:
+    post:
+      tags: [realtime]
+      summary: Centrifugo subscription token for one channel
+      description: Allowed by the rule each module registers for its namespace.
+      operationId: subscriptionToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel]
+              properties:
+                channel: { type: string, examples: ["template:changes"] }
+      responses:
+        "200": { $ref: "#/components/responses/RealtimeToken" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /v1/audit/logs:
+    get:
+      tags: [audit]
+      summary: List audit log entries
+      description: |
+        Needs `audit.log.read`. Newest first. `actor_id`, `target_id`, and `action`
+        each match exactly; `filter_date_start` and `filter_date_end` limit
+        `created_at`, as in every list.
+      operationId: listAuditLogs
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/Size"
+        - $ref: "#/components/parameters/FilterDateStart"
+        - $ref: "#/components/parameters/FilterDateEnd"
+        - name: actor_id
+          in: query
+          description: Only entries of actions by this user.
+          schema: { type: string, format: uuid }
+        - name: target_id
+          in: query
+          description: Only entries of actions on this user.
+          schema: { type: string, format: uuid }
+        - name: action
+          in: query
+          description: Only entries of this action.
+          schema: { type: string, examples: [auth.login_failed] }
+      responses:
+        "200":
+          description: One page of entries.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/PageResponse"
+                  - properties:
+                      data:
+                        type: array
+                        items: { $ref: "#/components/schemas/AuditLog" }
+        "400": { $ref: "#/components/responses/ValidationError" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  # new-module: paths (the API adds this section of every api/modules/*.yaml here)
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        The `access_token` from login or refresh, sent as `Authorization: Bearer <token>`;
+        the scheme name is matched in any case.
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Category:
+      name: category
+      in: path
+      required: true
+      schema: { type: string, enum: [agency, room, building] }
+    Page:
+      name: page
+      in: query
+      description: |
+        A page whose offset, `(page - 1) * size`, does not fit in a 64-bit integer
+        answers 400 with `{field: page, rule: max}`; `param` is the largest page for
+        that size. A page that does not fit in a 64-bit integer itself answers 400
+        `Failed to parse query`.
+      schema: { type: integer, minimum: 1, default: 1 }
+    Size:
+      name: size
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 1000, default: 10 }
+    FilterDateStart:
+      name: filter_date_start
+      in: query
+      description: |
+        Only rows created at or after this time. Send a timestamp with an offset or `Z`
+        and URL-encode it; a value without a zone is read as UTC. A value that does not
+        parse answers 400.
+      schema: { type: string, examples: ["2026-10-31T00:00:00+07:00"] }
+    FilterDateEnd:
+      name: filter_date_end
+      in: query
+      description: |
+        Only rows created at or before this time. Same format as `filter_date_start`; a
+        date without a time means 00:00 UTC, so send the end of the day to include it.
+      schema: { type: string }
+
+  requestBodies:
+    Value:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [value]
+            properties:
+              value: { type: string, maxLength: 100 }
+    GroupBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name]
+            properties:
+              name: { type: string, maxLength: 100 }
+              description: { type: string, maxLength: 1000 }
+    NodesBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [permissions]
+            properties:
+              permissions:
+                type: array
+                description: Replaces every node; an empty list removes them all.
+                items: { $ref: "#/components/schemas/NodeValue" }
+            example:
+              permissions:
+                - { node: "template.*", value: true }
+                - { node: template.template.delete, value: false }
+    UserNodesBody:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [permissions]
+            properties:
+              permissions:
+                type: array
+                description: Replaces every node of the user; an empty list removes them all.
+                items: { $ref: "#/components/schemas/UserNode" }
+            example:
+              permissions:
+                - { node: "template.*", value: true }
+                - { node: master.master.create, value: true, expires_at: "2026-12-31T17:00:00Z" }
+
+  schemas:
+    Response:
+      type: object
+      description: Envelope of every response.
+      required: [message]
+      properties:
+        message: { type: string }
+        data: {}
+        meta: { $ref: "#/components/schemas/PaginationMeta" }
+        error: { type: string, description: "Error detail, when there is one." }
+        errors:
+          type: array
+          description: Every invalid field of a 400 "Validation error".
+          items: { $ref: "#/components/schemas/FieldError" }
+        request_id:
+          type: string
+          description: Set on 500 responses; the server log has the details under this id.
+    PageResponse:
+      allOf:
+        - $ref: "#/components/schemas/Response"
+        - required: [data, meta]
+    ReadinessResponse:
+      allOf:
+        - $ref: "#/components/schemas/Response"
+        - required: [data]
+          properties:
+            data:
+              type: object
+              description: The state of each dependency.
+              required: [database, cache]
+              properties:
+                database: { type: string, enum: [ok, unavailable] }
+                cache: { type: string, enum: [ok, unavailable] }
+    PaginationMeta:
+      type: object
+      properties:
+        total_count: { type: integer }
+        total_page: { type: integer }
+        page: { type: integer }
+        count: { type: integer }
+    FieldError:
+      type: object
+      required: [field, rule]
+      properties:
+        field: { type: string, description: "As the client names it, e.g. email or parts[1].etag", examples: [email] }
+        rule: { type: string, examples: [required, email, min, oneof, datetime] }
+        param: { type: string, description: "The rule's parameter, such as 8 for min=8." }
+    BaseModel:
+      type: object
+      required: [id, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid, description: UUIDv7 for rows created by the API. }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    User:
+      allOf:
+        - $ref: "#/components/schemas/BaseModel"
+        - type: object
+          properties:
+            email: { type: string, format: email }
+            name: { type: string }
+            email_verified_at:
+              type: [string, "null"]
+              format: date-time
+              description: When the user confirmed their email; null until then, and login answers 403 meanwhile.
+    PublicUser:
+      type: object
+      description: What non-admins see of other users.
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+    UserBody:
+      type: object
+      required: [name, email]
+      properties:
+        name: { type: string, maxLength: 100 }
+        email: { type: string, format: email, maxLength: 100 }
+        password: { type: string, minLength: 8, maxLength: 72, description: "At most 72 bytes, the limit of bcrypt; a longer one is a 400 with rule maxbytes." }
+    PermissionNode:
+      type: object
+      properties:
+        name: { type: string, example: user.user.create }
+        description: { type: string }
+    NodeValue:
+      type: object
+      required: [node, value]
+      properties:
+        node: { type: string, description: 'A catalog node or a wildcard at the end, such as "user.*" or "*".', example: "template.*" }
+        value: { type: boolean, description: false denies the node. }
+    UserNode:
+      allOf:
+        - $ref: "#/components/schemas/NodeValue"
+        - type: object
+          properties:
+            expires_at:
+              type: [string, "null"]
+              format: date-time
+              description: When the node stops counting; null (or omitted in a request) for a permanent one.
+    Group:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+        permissions:
+          type: array
+          items: { $ref: "#/components/schemas/NodeValue" }
+        parent_ids:
+          type: array
+          items: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    UserAccess:
+      type: object
+      properties:
+        groups:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              description: { type: string }
+              created_at: { type: string, format: date-time }
+              updated_at: { type: string, format: date-time }
+              expires_at:
+                type: [string, "null"]
+                format: date-time
+                description: When the user's membership ends; null for a permanent one.
+        permissions:
+          type: array
+          description: Nodes given to the user directly.
+          items: { $ref: "#/components/schemas/UserNode" }
+        effective:
+          type: array
+          description: Every node the user is allowed, after groups, parents, wildcards, and denies.
+          items: { type: string }
+    Session:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        device_name: { type: string }
+        user_agent: { type: string }
+        ip_address: { type: string }
+        expires_at: { type: string, format: date-time }
+        absolute_expires_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    RefreshTokenBody:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token: { type: string }
+    EmailBody:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email, maxLength: 100 }
+    Master:
+      allOf:
+        - $ref: "#/components/schemas/BaseModel"
+        - type: object
+          properties:
+            value: { type: string }
+            category: { type: string, enum: [agency, room, building] }
+    Template:
+      allOf:
+        - $ref: "#/components/schemas/BaseModel"
+        - type: object
+          properties:
+            value: { type: string }
+    AuditLog:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        action:
+          type: string
+          description: |
+            `<module>.<event>`: `auth.login`, `auth.login_failed`, `auth.login_locked`,
+            `auth.sudo`, `auth.sudo_failed`, `auth.sudo_locked`, `auth.logout`,
+            `auth.logout_all`, `auth.device_revoked`, `auth.register`,
+            `auth.email_verified`, `auth.password_changed`, `auth.password_reset`,
+            `auth.email_change_requested`, `auth.email_changed`, `auth.unlocked`,
+            `auth.group_created`, `auth.group_updated`, `auth.group_deleted`,
+            `auth.group_nodes_set`, `auth.group_parents_set`, `auth.user_nodes_set`,
+            `auth.user_groups_set`, `user.created`, `user.updated`, `user.deleted`,
+            `user.password_set`.
+          examples: [auth.login_failed]
+        actor_id:
+          type: [string, "null"]
+          format: uuid
+          description: The user who acted. For logins, the account of the email; null when no account has it, and for a locked login.
+        target_id:
+          type: [string, "null"]
+          format: uuid
+          description: The user the action affected; null for group changes and failed logins without an account.
+        ip: { type: string, description: "The client IP the API trusts (see `TRUSTED_PROXY_HEADER`)." }
+        user_agent: { type: string }
+        request_id: { type: string, description: "The `X-Request-ID` of the request, also in the access log." }
+        details:
+          type: object
+          description: |
+            What else the event needs, such as the email tried (`email`), the reason
+            of a failed login (`reason`), the session (`session_id`), the old and new
+            email, the fields that changed (`changed`), or the new nodes and groups
+            with their expiry. Never a password, token, link, or token hash.
+          examples:
+            - { email: budi@example.com, reason: wrong_password }
+    # new-module: schemas (the API adds this section of every api/modules/*.yaml here)
+    File:
+      allOf:
+        - $ref: "#/components/schemas/BaseModel"
+        - type: object
+          properties:
+            user_id: { type: string, format: uuid }
+            bucket: { type: string }
+            object_key: { type: string }
+            filename: { type: string }
+            content_type: { type: string }
+            purpose: { type: string, enum: [document, image, video] }
+            size: { type: integer, format: int64 }
+            status: { type: string, enum: [pending, completed, failed] }
+    InitiateResult:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        strategy: { type: string, enum: [single, multipart] }
+        bucket: { type: string }
+        key: { type: string }
+        chunk_size: { type: integer, format: int64 }
+        put_url: { type: string, format: uri, description: Only for strategy single. }
+    SignedPart:
+      type: object
+      properties:
+        part_number: { type: integer }
+        url: { type: string, format: uri }
+    CompletedPart:
+      type: object
+      required: [part_number, etag]
+      properties:
+        part_number: { type: integer, minimum: 1 }
+        etag: { type: string }
+
+  responses:
+    Group:
+      description: The group with its nodes and parents.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Response"
+              - properties:
+                  data: { $ref: "#/components/schemas/Group" }
+    UserAccess:
+      description: The user's groups, own nodes, and effective permissions.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Response"
+              - properties:
+                  data: { $ref: "#/components/schemas/UserAccess" }
+    MessageOnly:
+      description: Success, with a message only.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Response" }
+    Tokens:
+      description: Access and refresh token.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Response"
+              - properties:
+                  data:
+                    type: object
+                    properties:
+                      access_token: { type: string }
+                      refresh_token: { type: string }
+    User:
+      description: The user.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Response"
+              - properties:
+                  data: { $ref: "#/components/schemas/User" }
+    Master:
+      description: The master.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Response"
+              - properties:
+                  data: { $ref: "#/components/schemas/Master" }
+    Template:
+      description: The template.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Response"
+              - properties:
+                  data: { $ref: "#/components/schemas/Template" }
+    RealtimeToken:
+      description: A Centrifugo JWT.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Response"
+              - properties:
+                  data:
+                    type: object
+                    properties:
+                      token: { type: string }
+    # new-module: responses (the API adds this section of every api/modules/*.yaml here)
+    ValidationError:
+      description: |
+        Invalid input; `errors` lists every invalid field. Input that does not parse
+        (malformed JSON, a value of the wrong type) is answered with `message: Failed
+        to parse body` (or `query`, `params`) and `error: invalid value for <field>`
+        or `malformed body`; with `APP_ENV=development`, `error` is the decoder's message.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Response" }
+          example:
+            message: Validation error
+            errors:
+              - { field: email, rule: required }
+              - { field: password, rule: min, param: "8" }
+    Unauthorized:
+      description: |
+        Missing, invalid, or expired token, or wrong credentials. `error: permissions_changed`
+        means the token was built from outdated permissions: refresh the tokens and retry.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Response" }
+    Forbidden:
+      description: |
+        The user lacks the permission node the operation needs (`error: Forbidden`); the
+        change would grant, revoke, or take over permissions the user does not hold, or
+        for longer than the user holds them (`error: exceeds_own_permissions`, the
+        message names the node); or the operation
+        needs a recent password confirmation (`error: sudo_required`, see
+        `POST /v1/auth/sudo`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Response" }
+    NotFound:
+      description: Not found.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Response" }
+    Conflict:
+      description: A unique or foreign key constraint, or an upload that is no longer pending.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Response" }
+    TooManyRequests:
+      description: Rate limit reached.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Response" }
+    AccountLocked:
+      description: |
+        `error: account_locked`: 5 failed logins for this email within 15 minutes locked
+        it for 15 minutes; the password was not checked. The same answer, with
+        `Retry-After: 1` and no lock, goes to a login sent while 5 others for the email
+        are still being checked. Otherwise the per-IP rate limit
+        of 10 requests per minute (`error: Please try again later`, no `Retry-After`).
+      headers:
+        Retry-After:
+          description: Seconds until the lock ends, or 1 while 5 other attempts are being checked (with `account_locked`).
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Response" }
+          example:
+            message: Too many failed logins, try again later
+            error: account_locked
+    SudoLocked:
+      description: |
+        `error: sudo_locked`: 5 wrong passwords on sudo and change-password together
+        within 15 minutes locked both for this user for 15 minutes; the password was not
+        checked. The same answer, with `Retry-After: 1` and no lock, goes to an attempt
+        sent while 5 others are still being checked. Login and sessions keep working.
+      headers:
+        Retry-After:
+          description: Seconds until the lock ends, or 1 while 5 other attempts are being checked.
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Response" }
+          example:
+            message: Too many wrong passwords, try again later
+            error: sudo_locked
+    ServiceUnavailable:
+      description: The feature is not configured (S3_ENDPOINT or Centrifugo keys are empty).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Response" }
