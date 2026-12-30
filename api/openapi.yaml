@@ -1374,7 +1374,7 @@ paths:
       operationId: connectAgent
       summary: WebSocket koneksi keluar dari Agent Windows
       description: |
-        Dipanggil Agent, bukan frontend. Lihat `docs/agent-windows.md`.
+        Dipanggil Agent, bukan frontend. Lihat `docs/agent-windows.md`. `404 server_not_found` kalau servernya sudah dihapus.
       security: []
       parameters:
         - { name: server_id, in: query, required: true, schema: { type: string, format: uuid } }
