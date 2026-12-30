@@ -30,7 +30,7 @@ codex mcp add jentera-lokal -- "C:\Program Files\Jentera\Jentera.exe" mcp
 
 Tool, izin, antrean tugas, dan halaman persetujuannya sama. Bedanya:
 
-- Tidak ada login dan token. Aplikasi dikenali dari nama yang disebutnya sendiri, dan user mengizinkannya satu kali. Sebelum itu semua tool menjawab `waiting_for_user`, atau `denied_by_user` selama 15 menit setelah ditolak.
+- Tidak ada login dan token. Aplikasi dikenali dari nama yang disebutnya sendiri. Saat aplikasi itu pertama kali memakai sebuah tool, Jentera bertanya, dan user mengizinkannya satu kali. Sebelum itu semua tool menjawab `waiting_for_user`, atau `denied_by_user` selama 15 menit setelah ditolak.
 - Program lain yang berjalan dengan akun user yang sama bisa memakai nama aplikasi yang sudah diizinkan, seperti program itu juga bisa membaca token yang disimpan aplikasi AI.
 - Antrean berhenti selama aplikasi desktop tertutup.
 

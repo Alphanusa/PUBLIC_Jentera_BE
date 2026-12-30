@@ -2,7 +2,6 @@ package router
 
 import (
 	"context"
-	"net/http"
 	"slices"
 	"time"
 
@@ -96,10 +95,12 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	logins.OnEnd(connections.HasOwner)
 	modules.Apps = oauth.New(oauth.NewRepository(deps.DB), connections, oauth.NewDocumentClient(), env.PUBLIC_URL)
 	oauth.Register(app, router, modules.Apps, auth, deps.Cache)
-	tools := adaptor.HTTPHandler(newTools(deps, setup, modules, connections, modules.Apps, env.PUBLIC_URL+oauth.MetadataPath))
-	app.Post("/mcp", tools)
-	app.Get("/mcp", tools)
-	app.Delete("/mcp", tools)
+	tools := toolDeps(deps, setup, modules, connections)
+	tools.Tokens, tools.MetadataURL = modules.Apps, env.PUBLIC_URL+oauth.MetadataPath
+	handler := adaptor.HTTPHandler(mcp.New(tools).Handler())
+	app.Post("/mcp", handler)
+	app.Get("/mcp", handler)
+	app.Delete("/mcp", handler)
 	return modules
 }
 
@@ -128,14 +129,14 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 	return connections
 }
 
-// newTools builds the MCP address for the apps that tokens knows.
-func newTools(deps Deps, setup setup, m *Modules, connections *connection.Service, tokens mcp.Tokens, metadataURL string) http.Handler {
-	return mcp.New(mcp.Deps{Files: m.files, Tokens: tokens, Connections: connections, Servers: m.Servers, Terminals: m.Terminals, Sessions: terminalrepo.New(deps.DB).Recent,
+// toolDeps returns what the MCP tools need, except what knows the apps.
+func toolDeps(deps Deps, setup setup, m *Modules, connections *connection.Service) mcp.Deps {
+	return mcp.Deps{Files: m.files, Connections: connections, Servers: m.Servers, Terminals: m.Terminals, Sessions: terminalrepo.New(deps.DB).Recent,
 		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, Tasks: m.Tasks, AuditLog: auditrepo.New(deps.DB).OfConnection,
-		Name: setup.name, Version: api.Version(), URL: setup.publicURL, MetadataURL: metadataURL,
+		Name: setup.name, Version: api.Version(), URL: setup.publicURL,
 		LoginWanted: func(ctx context.Context, userID, accountID uuid.UUID, what, page string) {
 			setup.notify(ctx, pushservice.Notification{UserID: userID, Kind: pushservice.KindAILogin, ID: accountID, Title: "AI meminta login akun", Body: what, Path: page})
-		}}).Handler()
+		}}
 }
 
 // setup is what differs between a Jentera server and the Local workspace of the desktop

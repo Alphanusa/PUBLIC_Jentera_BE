@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -163,14 +165,12 @@ func TestLocal(t *testing.T) {
 
 // testLocalApps connects AI apps on the same computer, which have no login or token.
 func testLocalApps(t *testing.T, me *browser, jentera *local.Jentera, asked <-chan string, server string) {
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		jentera.ServeApp(strings.TrimPrefix(r.URL.Path, "/"), w, r)
-	}))
-	defer front.Close()
 	start := func(name string) *app {
 		t.Helper()
+		here, there := net.Pipe()
+		go func() { _ = jentera.ServeApp(context.Background(), there) }()
 		session, err := mcp.NewClient(&mcp.Implementation{Name: name, Version: "1"}, nil).
-			Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: front.URL + "/" + name}, nil)
+			Connect(t.Context(), &mcp.IOTransport{Reader: here, Writer: here}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -202,6 +202,7 @@ func testLocalApps(t *testing.T, me *browser, jentera *local.Jentera, asked <-ch
 	stranger.fails("denied_by_user", "list_servers", nil)
 
 	a := start("claude-code")
+	a.fails("waiting_for_user", "list_servers", nil)
 	if to := me.ok("POST", question()+"/approve", object{"access": fullAccess, "label": "Claude Code"}).object(t)["redirect_url"]; to != "/koneksi" {
 		t.Errorf("after the answer: %v", to)
 	}

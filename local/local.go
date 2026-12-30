@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -25,10 +26,10 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/mcp"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/internal/common"
 	commonmw "github.com/alphanusa/public_jentera_be/internal/common/middleware"
-	"github.com/alphanusa/public_jentera_be/internal/modules/stdio"
 	"github.com/alphanusa/public_jentera_be/internal/router"
 	"github.com/alphanusa/public_jentera_be/internal/sqlite"
 )
@@ -71,7 +72,7 @@ type Jentera struct {
 	db        *gorm.DB
 	listener  *fasthttputil.InmemoryListener
 	transport *http.Transport
-	apps      *stdio.Service
+	tools     *mcp.Server
 	stop      context.CancelFunc
 }
 
@@ -111,14 +112,14 @@ func Start(options Options) (*Jentera, error) {
 		slog.Error("panic", "request_id", c.GetRespHeader(fiber.HeaderXRequestID), "panic", fmt.Sprint(e), "stack", string(debug.Stack()))
 	}}))
 	app.Use(requestid.New(), commonmw.RequestInfo(), commonmw.RequestTimeout(requestTimeout))
-	modules, apps := router.RouterLocal(app, router.Deps{Lifetime: lifetime, DB: db, Vault: vault, Agent: agent}, router.Local{
+	modules, tools := router.RouterLocal(app, router.Deps{Lifetime: lifetime, DB: db, Vault: vault, Agent: agent}, router.Local{
 		Name: serverName(options.Name), User: core.Ref{ID: userID, Name: options.User}, MaxSessions: maxSessions,
 		Install:    installer{dir: scripts, windows: runtime.GOOS == "windows"}.command,
 		AppCommand: options.AppCommand, Asked: options.Asked, Notify: options.Notify,
 	})
 	app.All("/*", func(fiber.Ctx) error { return fiber.ErrNotFound })
 
-	j := &Jentera{apps: apps, app: app, db: db, listener: fasthttputil.NewInmemoryListener(), stop: stop}
+	j := &Jentera{tools: tools, app: app, db: db, listener: fasthttputil.NewInmemoryListener(), stop: stop}
 	j.transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return j.listener.Dial() },
 		DisableCompression: true, IdleConnTimeout: time.Minute}
 
@@ -144,10 +145,10 @@ func (j *Jentera) RoundTrip(r *http.Request) (*http.Response, error) {
 	return j.transport.RoundTrip(r)
 }
 
-// ServeApp answers an MCP request of an AI app on this computer. name is what the app calls
-// itself; nothing proves it.
-func (j *Jentera) ServeApp(name string, w http.ResponseWriter, r *http.Request) {
-	j.apps.Serve(name, w, r)
+// ServeApp speaks MCP with an AI app on this computer, as over stdio, until either side
+// closes the stream.
+func (j *Jentera) ServeApp(ctx context.Context, stream io.ReadWriteCloser) error {
+	return j.tools.Serve(ctx, stream)
 }
 
 // Close ends the connections to the servers, whose persistent terminals keep running, and

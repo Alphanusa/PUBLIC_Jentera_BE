@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -33,8 +34,7 @@ import (
 // maxWait is how long one call may wait. Apps and proxies give up after 30 to 60 seconds.
 const maxWait = 20 * time.Second
 
-// Tokens tells which connection a token belongs to: core.ErrNotFound for none. With a
-// *core.APIError the app may see which tools there are, and each answers with that error.
+// Tokens tells which connection a token belongs to: core.ErrNotFound for none.
 type Tokens interface {
 	Verify(ctx context.Context, token string) (connectionID uuid.UUID, expires time.Time, err error)
 }
@@ -44,7 +44,11 @@ type AuditLog func(ctx context.Context, connectionID uuid.UUID, limit int) ([]au
 
 // Deps are the parts of Jentera that the tools use.
 type Deps struct {
-	Tokens      Tokens
+	// Tokens knows the apps that use Handler.
+	Tokens Tokens
+	// Known knows the apps that use Serve, by the name they give themselves. An app that it
+	// gives an error sees which tools there are, and each answers with that error.
+	Known       func(ctx context.Context, app string) (connectionID uuid.UUID, err error)
 	Connections *connection.Service
 	Servers     *server.Service
 	Terminals   *terminal.Service
@@ -113,16 +117,38 @@ func (s *Server) Handler() http.Handler {
 		if errors.Is(err, core.ErrNotFound) {
 			return nil, auth.ErrInvalidToken
 		}
-		var refused *core.APIError
-		if errors.As(err, &refused) {
-			return &auth.TokenInfo{Expiration: time.Now().Add(time.Minute), Extra: map[string]any{"refused": refused}}, nil
-		}
 		if err != nil {
 			return nil, err
 		}
 		return &auth.TokenInfo{Expiration: expires, UserID: id.String(), Extra: map[string]any{"grant": grant}}, nil
 	}
 	return auth.RequireBearerToken(verify, &auth.RequireBearerTokenOptions{ResourceMetadataURL: s.MetadataURL})(handler)
+}
+
+// Serve answers one app that talks over a stream, as with stdio, until either side closes
+// it. Such an app has no token: its name stands for it.
+func (s *Server) Serve(ctx context.Context, stream io.ReadWriteCloser) error {
+	session, err := s.sdk.Connect(ctx, &sdk.IOTransport{Reader: stream, Writer: stream}, nil)
+	if err != nil {
+		return err
+	}
+	return session.Wait()
+}
+
+// grant returns what the app behind a request may do.
+func (s *Server) grant(ctx context.Context, req *sdk.CallToolRequest) (*connection.Grant, error) {
+	if req.Extra != nil && req.Extra.TokenInfo != nil {
+		return req.Extra.TokenInfo.Extra["grant"].(*connection.Grant), nil
+	}
+	name := ""
+	if app := req.ClientInfo(); app != nil {
+		name = app.Name
+	}
+	id, err := s.Known(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	return s.Connections.Grant(ctx, id)
 }
 
 // call is one use of a tool.
@@ -162,11 +188,11 @@ func add[In any](s *Server, t tool, run func(ctx context.Context, c *call, in In
 	}
 	sdk.AddTool(s.sdk, &sdk.Tool{Name: t.name, Title: t.title, Description: t.about, Annotations: hints},
 		func(ctx context.Context, req *sdk.CallToolRequest, in In) (*sdk.CallToolResult, any, error) {
-			who := req.Extra.TokenInfo.Extra
-			if refused, ok := who["refused"].(*core.APIError); ok {
-				return nil, nil, forModel(t.name, refused)
+			grant, err := s.grant(ctx, req)
+			if err != nil {
+				return nil, nil, forModel(t.name, err)
 			}
-			c := &call{Grant: who["grant"].(*connection.Grant)}
+			c := &call{Grant: grant}
 			result, err := s.run(ctx, t, c, in, func(ctx context.Context) (any, error) { return run(ctx, c, in) })
 			if err != nil {
 				return nil, nil, forModel(t.name, err)

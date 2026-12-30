@@ -7,7 +7,6 @@ package stdio
 
 import (
 	"context"
-	"encoding/base64"
 	"net/http"
 	"strings"
 	"sync"
@@ -43,9 +42,6 @@ type request struct {
 
 // Service knows the apps by their names.
 type Service struct {
-	// Tools answers the MCP requests, with this Service as its tokens.
-	Tools http.Handler
-
 	connections *connection.Service
 	owner       uuid.UUID
 	asked       func(path string)
@@ -59,13 +55,6 @@ func New(connections *connection.Service, owner uuid.UUID, asked func(path strin
 	return &Service{connections: connections, owner: owner, asked: asked, open: map[string]*request{}}
 }
 
-// Serve answers an MCP request of the app with this name.
-func (s *Service) Serve(app string, w http.ResponseWriter, r *http.Request) {
-	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString([]byte(cleanName(app))))
-	s.Tools.ServeHTTP(w, r)
-}
-
 // cleanName keeps a name on one line and short enough for the page that asks.
 func cleanName(name string) string {
 	runes := []rune(strings.Join(strings.Fields(name), " "))
@@ -75,21 +64,18 @@ func cleanName(name string) string {
 	return string(runes[:min(len(runes), maxName)])
 }
 
-// Verify is for the tools: the token is the name of the app.
-func (s *Service) Verify(ctx context.Context, token string) (uuid.UUID, time.Time, error) {
-	name, err := base64.RawURLEncoding.DecodeString(token)
-	if err != nil {
-		return uuid.Nil, time.Time{}, core.ErrNotFound
-	}
-	app := connection.App{Name: string(name), Host: host}
+// Known returns the connection of the app with this name. When there is none it asks the
+// user, and the error tells the app so.
+func (s *Service) Known(ctx context.Context, name string) (uuid.UUID, error) {
+	app := connection.App{Name: cleanName(name), Host: host}
 	allowed, err := s.connections.Existing(ctx, s.owner, app)
 	if err != nil {
-		return uuid.Nil, time.Time{}, err
+		return uuid.Nil, err
 	}
 	if len(allowed) > 0 {
-		return allowed[0].ID, time.Now().Add(time.Hour), nil
+		return allowed[0].ID, nil
 	}
-	return uuid.Nil, time.Time{}, s.ask(app)
+	return uuid.Nil, s.ask(app)
 }
 
 // ask asks the user about an app, unless they are being asked or refused it just now.

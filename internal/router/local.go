@@ -6,6 +6,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/api"
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/mcp"
 	"github.com/alphanusa/public_jentera_be/core/permission"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/internal/common/types"
@@ -59,8 +60,8 @@ type Local struct {
 // RouterLocal registers the routes of the Local workspace: those of RouterV1 without
 // logins. Whoever reaches app is the user, so only the desktop app itself may.
 //
-// The service answers the MCP requests of AI apps on this computer (see package stdio).
-func RouterLocal(app *fiber.App, deps Deps, local Local) (*Modules, *stdio.Service) {
+// The MCP server is for AI apps on this computer (see package stdio).
+func RouterLocal(app *fiber.App, deps Deps, local Local) (*Modules, *mcp.Server) {
 	router := app.Group("/v1")
 	router.Get("/info", func(c fiber.Ctx) error {
 		return c.JSON(types.Response{Message: "Jentera", Data: fiber.Map{"name": local.Name, "api_version": api.Version(), "apps_url": "", "mcp_command": local.AppCommand}})
@@ -81,7 +82,8 @@ func RouterLocal(app *fiber.App, deps Deps, local Local) (*Modules, *stdio.Servi
 
 	connections := registerConnections(router, deps, setup, modules, auth, everything{})
 	apps := stdio.New(connections, local.User.ID, local.Asked)
-	apps.Tools = newTools(deps, setup, modules, connections, apps, "")
 	connectioncontroller.RegisterRequests(router, apps, auth)
-	return modules, apps
+	tools := toolDeps(deps, setup, modules, connections)
+	tools.Known = apps.Known
+	return modules, mcp.New(tools)
 }
