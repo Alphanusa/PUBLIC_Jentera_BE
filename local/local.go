@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -25,6 +26,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/mcp"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/internal/common"
 	commonmw "github.com/alphanusa/public_jentera_be/internal/common/middleware"
@@ -55,6 +57,13 @@ type Options struct {
 	Name string
 	// User is the name in the audit log and on terminals.
 	User string
+	// AppCommand is the command that AI apps on this computer run to reach ServeApp.
+	AppCommand string
+	// Asked hears of the page of the web app that asks the user about a new AI app.
+	Asked func(path string)
+	// Notify tells the user something that they may want to look at, on a page of the web
+	// app. Requests for sudo are events only.
+	Notify func(title, body, path string)
 }
 
 // Jentera is a running Local workspace.
@@ -63,11 +72,18 @@ type Jentera struct {
 	db        *gorm.DB
 	listener  *fasthttputil.InmemoryListener
 	transport *http.Transport
+	tools     *mcp.Server
 	stop      context.CancelFunc
 }
 
 // Start opens the workspace and connects to its servers.
 func Start(options Options) (*Jentera, error) {
+	if options.Asked == nil {
+		options.Asked = func(string) {}
+	}
+	if options.Notify == nil {
+		options.Notify = func(string, string, string) {}
+	}
 	agent, err := server.LoadAgentFiles(options.Agent)
 	if err != nil {
 		return nil, err
@@ -96,13 +112,14 @@ func Start(options Options) (*Jentera, error) {
 		slog.Error("panic", "request_id", c.GetRespHeader(fiber.HeaderXRequestID), "panic", fmt.Sprint(e), "stack", string(debug.Stack()))
 	}}))
 	app.Use(requestid.New(), commonmw.RequestInfo(), commonmw.RequestTimeout(requestTimeout))
-	modules := router.RouterLocal(app, router.Deps{Lifetime: lifetime, DB: db, Vault: vault, Agent: agent}, router.Local{
+	modules, tools := router.RouterLocal(app, router.Deps{Lifetime: lifetime, DB: db, Vault: vault, Agent: agent}, router.Local{
 		Name: serverName(options.Name), User: core.Ref{ID: userID, Name: options.User}, MaxSessions: maxSessions,
-		Install: installer{dir: scripts, windows: runtime.GOOS == "windows"}.command,
+		Install:    installer{dir: scripts, windows: runtime.GOOS == "windows"}.command,
+		AppCommand: options.AppCommand, Asked: options.Asked, Notify: options.Notify,
 	})
 	app.All("/*", func(fiber.Ctx) error { return fiber.ErrNotFound })
 
-	j := &Jentera{app: app, db: db, listener: fasthttputil.NewInmemoryListener(), stop: stop}
+	j := &Jentera{tools: tools, app: app, db: db, listener: fasthttputil.NewInmemoryListener(), stop: stop}
 	j.transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return j.listener.Dial() },
 		DisableCompression: true, IdleConnTimeout: time.Minute}
 
@@ -126,6 +143,12 @@ func (j *Jentera) RoundTrip(r *http.Request) (*http.Response, error) {
 		r.URL.Scheme = "http"
 	}
 	return j.transport.RoundTrip(r)
+}
+
+// ServeApp speaks MCP with an AI app on this computer, as over stdio, until either side
+// closes the stream.
+func (j *Jentera) ServeApp(ctx context.Context, stream io.ReadWriteCloser) error {
+	return j.tools.Serve(ctx, stream)
 }
 
 // Close ends the connections to the servers, whose persistent terminals keep running, and

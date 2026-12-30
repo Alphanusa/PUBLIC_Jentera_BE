@@ -5,12 +5,9 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/google/uuid"
 
-	"github.com/alphanusa/public_jentera_be/core/permission"
 	"github.com/alphanusa/public_jentera_be/internal/common"
 	commonmw "github.com/alphanusa/public_jentera_be/internal/common/middleware"
-	"github.com/alphanusa/public_jentera_be/internal/common/types"
 	authmw "github.com/alphanusa/public_jentera_be/internal/modules/auth/middleware"
 	connectioncontroller "github.com/alphanusa/public_jentera_be/internal/modules/connection/controller"
 )
@@ -28,12 +25,6 @@ var Paths = []string{tokenPath, registerPath, revokePath}
 
 // MetadataPath is where apps learn how to sign in to the MCP address.
 const MetadataPath = "/.well-known/oauth-protected-resource/mcp"
-
-type postApprove struct {
-	ConnectionID *uuid.UUID                       `json:"connection_id"`
-	Label        string                           `json:"label" validate:"max=100"`
-	Access       connectioncontroller.AccessInput `json:"access"`
-}
 
 // Register registers the addresses for apps on app, and the user's side on api.
 func Register(app *fiber.App, api fiber.Router, svc *Service, auth *authmw.Auth, cache common.CacheProvider) {
@@ -126,21 +117,5 @@ func Register(app *fiber.App, api fiber.Router, svc *Service, auth *authmw.Auth,
 		return c.SendStatus(fiber.StatusOK)
 	})
 
-	manage := auth.Require(permission.MCPManage)
-	api.Get("/connection-requests/:id", manage, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
-		request, err := svc.Request(c.Context(), authmw.Identity(c).User.ID, p.Id)
-		return "Aplikasi yang meminta tersambung", request, err
-	}))
-	api.Post("/connection-requests/:id/approve", manage, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
-		var body postApprove
-		if err := c.Bind().Body(&body); err != nil {
-			return "", nil, err
-		}
-		address, err := svc.Approve(c.Context(), p.Id, body.ConnectionID, body.Label, body.Access.Access())
-		return "Aplikasi diizinkan", fiber.Map{"redirect_url": address}, err
-	}))
-	api.Post("/connection-requests/:id/deny", auth.Login(), types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
-		address, err := svc.Deny(c.Context(), p.Id)
-		return "Aplikasi ditolak", fiber.Map{"redirect_url": address}, err
-	}))
+	connectioncontroller.RegisterRequests(api, svc, auth)
 }

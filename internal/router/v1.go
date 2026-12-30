@@ -80,7 +80,8 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	pushes := pushservice.New(pushrepo.New(deps.DB), deps.Vault, env.PUBLIC_URL, common.IsDevelopment())
 	pushcontroller.Register(router, pushes, auth)
 
-	modules := register(router, deps, setup{name: env.JENTERA_NAME, publicURL: env.PUBLIC_URL, maxSessions: env.SESSION_MAX_PER_SERVER, notify: pushes.Send}, auditLog, auth, logins)
+	setup := setup{name: env.JENTERA_NAME, publicURL: env.PUBLIC_URL, maxSessions: env.SESSION_MAX_PER_SERVER, notify: pushes.Send}
+	modules := register(router, deps, setup, auditLog, auth, logins)
 	modules.Logins, modules.Push = logins, pushes
 	servercontroller.RegisterInstall(app, modules.Servers)
 	servercontroller.RegisterAgent(deps.Lifetime, router, modules.Servers, deps.Cache)
@@ -89,23 +90,30 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 			modules.Terminals.ReleaseAll(ctx, user)
 		}
 	})
-	registerConnections(app, router, deps, modules, auth)
+
+	connections := registerConnections(router, deps, setup, modules, auth, logins)
+	logins.OnEnd(connections.HasOwner)
+	modules.Apps = oauth.New(oauth.NewRepository(deps.DB), connections, oauth.NewDocumentClient(), env.PUBLIC_URL)
+	oauth.Register(app, router, modules.Apps, auth, deps.Cache)
+	tools := toolDeps(deps, setup, modules, connections)
+	tools.Tokens, tools.MetadataURL = modules.Apps, env.PUBLIC_URL+oauth.MetadataPath
+	handler := adaptor.HTTPHandler(mcp.New(tools).Handler())
+	app.Post("/mcp", handler)
+	app.Get("/mcp", handler)
+	app.Delete("/mcp", handler)
 	return modules
 }
 
-// registerConnections builds what lets AI apps in over MCP. Those apps have to reach
-// Jentera and log in there, so the Local workspace does without.
-func registerConnections(app *fiber.App, router fiber.Router, deps Deps, m *Modules, auth *authmw.Auth) {
-	env := common.ENV
+// registerConnections builds what AI apps do through MCP, except how they get in.
+func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules, auth *authmw.Auth, owners connection.Owners) *connection.Service {
 	connectionRepo := connectionrepo.New(deps.DB)
-	connections := connection.New(connectionRepo, m.Logins, m.Servers.Name, m.Audit, m.hub)
-	m.Logins.OnEnd(connections.HasOwner)
+	connections := connection.New(connectionRepo, owners, m.Servers.Name, m.Audit, m.hub)
 	connections.Accounts(m.AI.Name)
 	connections.OnRenamed(func(ctx context.Context) { m.Terminals.Refresh(ctx, nil) })
 	connections.OnHandover(m.Terminals.Handover)
 	m.Tasks = task.New(task.Deps{Repo: taskrepo.New(deps.DB), AI: m.AI, Terminals: m.Terminals, Servers: m.Servers, Actions: m.Actions, Connections: connections,
 		Emergency: m.Emergency, Audit: m.Audit, Events: m.hub, Notify: func(ctx context.Context, ownerID uuid.UUID, l *task.ListRecord, t *task.Record) {
-			m.Push.Send(ctx, taskNotification(ownerID, l, t))
+			setup.notify(ctx, taskNotification(ownerID, l, t))
 		}})
 	m.AI.Queued(taskrepo.New(deps.DB).Queued)
 	m.Emergency.OnStop(m.Tasks)
@@ -114,23 +122,21 @@ func registerConnections(app *fiber.App, router fiber.Router, deps Deps, m *Modu
 		m.Actions.StopConnection(id)
 	})
 	m.AI.Chats(connectionRepo.ChatAccounts)
-	m.Apps = oauth.New(oauth.NewRepository(deps.DB), connections, oauth.NewDocumentClient(), env.PUBLIC_URL)
-
-	tools := mcp.New(mcp.Deps{Files: m.files, Tokens: m.Apps, Connections: connections, Servers: m.Servers, Terminals: m.Terminals, Sessions: terminalrepo.New(deps.DB).Recent,
-		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, Tasks: m.Tasks, AuditLog: auditrepo.New(deps.DB).OfConnection,
-		Name: env.JENTERA_NAME, Version: api.Version(), URL: env.PUBLIC_URL, MetadataURL: env.PUBLIC_URL + oauth.MetadataPath,
-		LoginWanted: func(ctx context.Context, userID, accountID uuid.UUID, what, page string) {
-			m.Push.Send(ctx, pushservice.Notification{UserID: userID, Kind: pushservice.KindAILogin, ID: accountID, Title: "AI meminta login akun", Body: what, Path: page})
-		}})
-	handler := adaptor.HTTPHandler(tools.Handler())
-	app.Post("/mcp", handler)
-	app.Get("/mcp", handler)
-	app.Delete("/mcp", handler)
 
 	connectioncontroller.Register(router, connections, auth)
-	oauth.Register(app, router, m.Apps, auth, deps.Cache)
 	actioncontroller.Register(router, actionrepo.New(deps.DB), auth)
 	taskcontroller.Register(router, m.Tasks, taskrepo.New(deps.DB), auth)
+	return connections
+}
+
+// toolDeps returns what the MCP tools need, except what knows the apps.
+func toolDeps(deps Deps, setup setup, m *Modules, connections *connection.Service) mcp.Deps {
+	return mcp.Deps{Files: m.files, Connections: connections, Servers: m.Servers, Terminals: m.Terminals, Sessions: terminalrepo.New(deps.DB).Recent,
+		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, Tasks: m.Tasks, AuditLog: auditrepo.New(deps.DB).OfConnection,
+		Name: setup.name, Version: api.Version(), URL: setup.publicURL,
+		LoginWanted: func(ctx context.Context, userID, accountID uuid.UUID, what, page string) {
+			setup.notify(ctx, pushservice.Notification{UserID: userID, Kind: pushservice.KindAILogin, ID: accountID, Title: "AI meminta login akun", Body: what, Path: page})
+		}}
 }
 
 // setup is what differs between a Jentera server and the Local workspace of the desktop

@@ -87,6 +87,18 @@ type Connection struct {
 	CreatedAt      time.Time  `json:"created_at"`
 }
 
+// Request is an app that wants to connect, which the user has to decide about.
+type Request struct {
+	ID  uuid.UUID `json:"id"`
+	App App       `json:"app"`
+	// CallbackHost is where the user goes afterwards. CallbackLocal is an app on their own
+	// computer, whose name nothing proves.
+	CallbackHost  string        `json:"callback_host"`
+	CallbackLocal bool          `json:"callback_local"`
+	Existing      []*Connection `json:"existing"`
+	ExpiresAt     time.Time     `json:"expires_at"`
+}
+
 // named returns the objects that still exist.
 func named(ctx context.Context, name NameFunc, ids []uuid.UUID) ([]core.Ref, error) {
 	refs := []core.Ref{}

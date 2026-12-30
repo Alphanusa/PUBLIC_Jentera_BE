@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"context"
+
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 
@@ -123,5 +125,40 @@ func Register(api fiber.Router, svc *connection.Service, auth *authmw.Auth) {
 		}
 		chat, err := svc.UpdateChat(c.Context(), p.Id, connection.ChatChange{Label: body.Label, ProjectID: body.ProjectID.Pointer()})
 		return "Chat diubah", chat, err
+	}))
+}
+
+// Requests are the apps that want to connect. Approve and Deny return where the browser
+// goes next.
+type Requests interface {
+	Request(ctx context.Context, user, id uuid.UUID) (*connection.Request, error)
+	Approve(ctx context.Context, id uuid.UUID, existing *uuid.UUID, label string, access connection.Access) (string, error)
+	Deny(ctx context.Context, id uuid.UUID) (string, error)
+}
+
+type postApprove struct {
+	ConnectionID *uuid.UUID  `json:"connection_id"`
+	Label        string      `json:"label" validate:"max=100"`
+	Access       AccessInput `json:"access"`
+}
+
+// RegisterRequests registers the routes with which a user answers an app.
+func RegisterRequests(api fiber.Router, svc Requests, auth *authmw.Auth) {
+	manage := auth.Require(permission.MCPManage)
+	api.Get("/connection-requests/:id", manage, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
+		request, err := svc.Request(c.Context(), authmw.Identity(c).User.ID, p.Id)
+		return "Aplikasi yang meminta tersambung", request, err
+	}))
+	api.Post("/connection-requests/:id/approve", manage, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
+		var body postApprove
+		if err := c.Bind().Body(&body); err != nil {
+			return "", nil, err
+		}
+		address, err := svc.Approve(c.Context(), p.Id, body.ConnectionID, body.Label, body.Access.Access())
+		return "Aplikasi diizinkan", fiber.Map{"redirect_url": address}, err
+	}))
+	api.Post("/connection-requests/:id/deny", auth.Login(), types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
+		address, err := svc.Deny(c.Context(), p.Id)
+		return "Aplikasi ditolak", fiber.Map{"redirect_url": address}, err
 	}))
 }

@@ -134,18 +134,8 @@ func (s *Service) answer(redirectURI, state string, values url.Values) string {
 	return u.String()
 }
 
-// Request is what the user has to decide about.
-type Request struct {
-	ID            uuid.UUID                `json:"id"`
-	App           connection.App           `json:"app"`
-	CallbackHost  string                   `json:"callback_host"`
-	CallbackLocal bool                     `json:"callback_local"`
-	Existing      []*connection.Connection `json:"existing"`
-	ExpiresAt     time.Time                `json:"expires_at"`
-}
-
 // Request returns an open request. The first user who asks for it owns it.
-func (s *Service) Request(ctx context.Context, user, id uuid.UUID) (*Request, error) {
+func (s *Service) Request(ctx context.Context, user, id uuid.UUID) (*connection.Request, error) {
 	q, err := s.repo.claimRequest(ctx, id, user)
 	if err != nil {
 		return nil, err
@@ -155,7 +145,7 @@ func (s *Service) Request(ctx context.Context, user, id uuid.UUID) (*Request, er
 		return nil, err
 	}
 	u, local, _ := callback(q.RedirectURI)
-	return &Request{ID: q.ID, App: q.App, CallbackHost: u.Host, CallbackLocal: local, Existing: existing, ExpiresAt: q.ExpiresAt}, nil
+	return &connection.Request{ID: q.ID, App: q.App, CallbackHost: u.Host, CallbackLocal: local, Existing: existing, ExpiresAt: q.ExpiresAt}, nil
 }
 
 // Approve makes the connection in the name of the user in ctx and returns where the

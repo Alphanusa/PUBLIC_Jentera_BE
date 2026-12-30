@@ -41,7 +41,7 @@ type Deps struct {
 }
 
 // Modules are the services whose background work cmd/api starts. The Local workspace has
-// no Logins, Push, Apps, and Tasks.
+// no Logins, Push, and Apps.
 type Modules struct {
 	Audit      *audit.Service
 	Logins     *authservice.Service
@@ -86,10 +86,8 @@ func (m *Modules) Start(lifetime context.Context) error {
 	if err := m.AI.Start(lifetime); err != nil {
 		return err
 	}
-	if m.Tasks != nil {
-		if err := m.Tasks.Start(lifetime); err != nil {
-			return err
-		}
+	if err := m.Tasks.Start(lifetime); err != nil {
+		return err
 	}
 	return m.Servers.Start(lifetime)
 }

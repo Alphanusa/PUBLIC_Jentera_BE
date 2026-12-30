@@ -3,6 +3,8 @@
 package e2e
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -13,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/alphanusa/public_jentera_be/local"
 	"github.com/alphanusa/public_jentera_be/test/mock"
 )
@@ -21,8 +25,10 @@ import (
 // a server: same API, other database, no logins.
 func TestLocal(t *testing.T) {
 	dir := t.TempDir()
+	asked := make(chan string, 10)
 	jentera, err := local.Start(local.Options{Dir: dir, Key: "hanya-untuk-uji", Agent: os.DirFS(filepath.Join(os.TempDir(), "jentera-e2e", "agent")),
-		Name: "Laptop Déwi", User: "Dewi"})
+		Name: "Laptop Déwi", User: "Dewi",
+		AppCommand: "jentera mcp", Asked: func(path string) { asked <- path }, Notify: func(string, string, string) {}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +138,7 @@ func TestLocal(t *testing.T) {
 		t.Fatal(out)
 	}
 	testFiles(t, me, serverID, "/tmp/uji-lokal")
+	testLocalApps(t, me, jentera, asked, serverID)
 	if log := me.ok("GET", "/v1/audit?action=sudo.approve&size=100", nil).list(t); len(log) == 0 {
 		t.Error("the audit log has no approvals")
 	}
@@ -154,4 +161,76 @@ func TestLocal(t *testing.T) {
 	if err := jentera.Close(); err != nil {
 		t.Error(err)
 	}
+}
+
+// testLocalApps connects AI apps on the same computer, which have no login or token.
+func testLocalApps(t *testing.T, me *browser, jentera *local.Jentera, asked <-chan string, server string) {
+	start := func(name string) *app {
+		t.Helper()
+		here, there := net.Pipe()
+		go func() { _ = jentera.ServeApp(context.Background(), there) }()
+		session, err := mcp.NewClient(&mcp.Implementation{Name: name, Version: "1"}, nil).
+			Connect(t.Context(), &mcp.IOTransport{Reader: here, Writer: here}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+		return &app{t: t, mcp: session}
+	}
+	question := func() string {
+		t.Helper()
+		select {
+		case path := <-asked:
+			id := strings.TrimPrefix(path, "/koneksi/izinkan?request=")
+			if r := me.ok("GET", "/v1/connection-requests/"+id, nil).object(t); r["callback_local"] != true || len(r["existing"].([]any)) != 0 {
+				t.Errorf("request = %v", r)
+			}
+			return "/v1/connection-requests/" + id
+		case <-time.After(5 * time.Second):
+			t.Fatal("the user was not asked")
+			return ""
+		}
+	}
+
+	// Before the user answers, an app sees the tools and can use none.
+	stranger := start("program-lain")
+	if tools, err := stranger.mcp.ListTools(t.Context(), nil); err != nil || len(tools.Tools) < 30 {
+		t.Errorf("tools before the answer: %v, %v", tools, err)
+	}
+	stranger.fails("waiting_for_user", "list_servers", nil)
+	me.ok("POST", question()+"/deny", nil)
+	stranger.fails("denied_by_user", "list_servers", nil)
+
+	a := start("claude-code")
+	a.fails("waiting_for_user", "list_servers", nil)
+	if to := me.ok("POST", question()+"/approve", object{"access": fullAccess, "label": "Claude Code"}).object(t)["redirect_url"]; to != "/koneksi" {
+		t.Errorf("after the answer: %v", to)
+	}
+	if len(asked) != 0 {
+		t.Errorf("the user was asked again: %s", <-asked)
+	}
+	connections := me.ok("GET", "/v1/connections", nil).list(t)
+	if len(connections) != 1 || connections[0]["label"] != "Claude Code" || connections[0]["app"].(object)["name"] != "claude-code" {
+		t.Fatalf("connections = %v", connections)
+	}
+	chat := a.use("register_controller", object{"label": "Lokal", "project_name": "Toko"})["controller_id"].(string)
+	session := a.use("open_session", object{"controller_id": chat, "server_id": server, "name": "lewat stdio"})["session_id"].(string)
+	a.use("send_input", object{"controller_id": chat, "session_id": session, "text": "echo hasil-$((40+2))", "enter": true})
+	a.waits(session, "", "hasil-42")
+	a.use("close_session", object{"controller_id": chat, "session_id": session})
+
+	// The queue goes on by itself.
+	claude := ready(t, me, server, "claude")
+	task := func(title, check string, after ...string) object {
+		return object{"key": title, "title": title, "account_id": claude, "model": "sonnet", "server_id": server, "working_directory": "/tmp/uji-lokal",
+			"instructions": "TULIS " + title, "check_command": check, "depends_on": after}
+	}
+	list := a.use("create_tasks", object{"controller_id": chat, "title": "Uji lokal", "idempotency_key": "lokal",
+		"tasks": []object{task("satu", "test -f hasil.txt"), task("dua", "true", "satu")}})["task_list_id"].(string)
+	me.taskIs(list, "dua", "done")
+
+	// Without its connection an app is a stranger again.
+	me.ok("DELETE", "/v1/connections/"+connections[0]["id"].(string), nil)
+	a.fails("waiting_for_user", "list_servers", nil)
+	question()
 }
