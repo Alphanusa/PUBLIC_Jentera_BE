@@ -196,7 +196,6 @@ type Input struct {
 	Name, Host  string
 	Port        int
 	Username    string
-	Environment string
 	Tags        []string
 	Description string
 	Platform    string
@@ -214,7 +213,7 @@ type Created struct {
 // Create registers a server with keys of its own.
 func (s *Service) Create(ctx context.Context, in Input) (*Created, error) {
 	now := time.Now()
-	row := &Record{ID: core.NewID(), Name: in.Name, Host: in.Host, Port: in.Port, Username: in.Username, Environment: in.Environment, Platform: cmp.Or(in.Platform, PlatformLinux),
+	row := &Record{ID: core.NewID(), Name: in.Name, Host: in.Host, Port: in.Port, Username: in.Username, Environment: "development", Platform: cmp.Or(in.Platform, PlatformLinux),
 		Tags: append([]string{}, in.Tags...), Description: in.Description, Enabled: true, Sudo: "off", CreatedAt: now, UpdatedAt: now}
 	details := map[string]any{"host": in.Host}
 	if in.PublicKey != "" || in.Platform == PlatformWindows {
@@ -235,9 +234,6 @@ func (s *Service) Create(ctx context.Context, in Input) (*Created, error) {
 			row.Username = "jentera"
 		}
 		details["port"], details["username"] = row.Port, row.Username
-	}
-	if row.Environment == "" {
-		row.Environment = "development"
 	}
 	if by := core.Actor(ctx); by.ID != uuid.Nil {
 		row.CreatedByID, row.CreatedByName = &by.ID, &by.Name
@@ -351,7 +347,6 @@ func (s *Service) Program(name string) ([]byte, bool) { return s.agent.Program(n
 type Change struct {
 	Name, Host  *string
 	Port        *int
-	Environment *string
 	Tags        *[]string
 	Description *string
 	// ProjectFolder is for servers. A computer with an agent has its own setting.
@@ -369,7 +364,6 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, change Change) (*Ser
 	}
 	var fields []string
 	set(&fields, "name", &row.Name, change.Name)
-	set(&fields, "environment", &row.Environment, change.Environment)
 	set(&fields, "description", &row.Description, change.Description)
 	if change.Tags != nil && !slices.Equal(row.Tags, *change.Tags) {
 		row.Tags, fields = append([]string{}, *change.Tags...), append(fields, "tags")

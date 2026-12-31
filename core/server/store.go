@@ -9,13 +9,14 @@ import (
 
 // Record is a server that Jentera signs in to. The keys are encrypted Ed25519 seeds.
 type Record struct {
-	ID              uuid.UUID
-	Name            string
-	Platform        string
-	Agent           bool // the agent there connects to Jentera, and not the other way round
-	Host            string
-	Port            int
-	Username        string // with Agent the account it runs in, only to be shown
+	ID       uuid.UUID
+	Name     string
+	Platform string
+	Agent    bool // the agent there connects to Jentera, and not the other way round
+	Host     string
+	Port     int
+	Username string // with Agent the account it runs in, only to be shown
+	// shortcut: unused, but the Android app up to 0.1.3 rejects a server without it. Drop it with its column once nobody has that app.
 	Environment     string
 	Tags            []string `gorm:"serializer:json"`
 	Description     string

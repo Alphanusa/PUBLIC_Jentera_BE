@@ -17,7 +17,6 @@ type serverView struct {
 	ID             uuid.UUID `json:"id"`
 	Name           string    `json:"name"`
 	Description    string    `json:"description"`
-	Environment    string    `json:"environment,omitempty"`
 	Tags           []string  `json:"tags,omitempty"`
 	Platform       string    `json:"platform"`
 	Status         string    `json:"status"`
@@ -30,7 +29,7 @@ type serverView struct {
 }
 
 func (s *Server) viewServer(ctx context.Context, c *call, v *server.Server, full bool) serverView {
-	view := serverView{ID: v.ID, Name: v.Name, Description: v.Description, Environment: v.Environment, Tags: v.Tags, Platform: v.Platform, Status: v.Status,
+	view := serverView{ID: v.ID, Name: v.Name, Description: v.Description, Tags: v.Tags, Platform: v.Platform, Status: v.Status,
 		StatusReason: v.StatusReason, Username: v.Username, ProjectFolder: v.ProjectFolder, Sudo: v.Sudo, ActiveSessions: v.ActiveSessions}
 	view.Agents = s.agents(ctx, c, v.ID, full)
 	return view
