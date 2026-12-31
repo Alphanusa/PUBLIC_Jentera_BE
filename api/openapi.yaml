@@ -1417,6 +1417,7 @@ paths:
         - { name: step_id, in: query, schema: { type: string, format: uuid } }
         - { name: mcp_id, in: query, schema: { type: string, format: uuid } }
         - { name: notable, in: query, description: "`true`: hanya yang gagal, ditolak, menghapus, atau butuh izin", schema: { type: boolean } }
+        - { name: no_step, in: query, description: "`true`: hanya yang di luar langkah", schema: { type: boolean } }
       responses:
         "200":
           description: Daftar kejadian
@@ -1448,6 +1449,7 @@ paths:
         - { name: parent_id, in: query, description: Kegiatan agent yang dimulai dari kegiatan ini, schema: { type: string, format: uuid } }
         - { name: session_id, in: query, schema: { type: string, format: uuid } }
         - { name: task_id, in: query, schema: { type: string, format: uuid } }
+        - { name: top_level, in: query, description: "`true`: tanpa kegiatan agent yang dimulai dari kegiatan lain", schema: { type: boolean } }
       responses:
         "200":
           description: Daftar kegiatan, tanpa `steps`

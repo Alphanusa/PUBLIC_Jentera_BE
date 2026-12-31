@@ -100,6 +100,9 @@ func (r *Repository) Page(ctx context.Context, filter audit.Filter, params types
 	if filter.MCPID != uuid.Nil {
 		query = query.Where("details -> 'mcp' ->> 'id' = ?", filter.MCPID.String())
 	}
+	if filter.NoStep {
+		query = query.Where("step_id IS NULL")
+	}
 	if filter.Notable {
 		query = query.Where("notable = ?", true)
 	}

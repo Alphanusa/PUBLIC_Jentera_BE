@@ -336,8 +336,8 @@ func TestAgent(t *testing.T) {
 
 	tools, err := session.ListTools(context.Background(), nil)
 	f.must(err)
-	if len(tools.Tools) != 3 {
-		t.Errorf("%d tools", len(tools.Tools))
+	if len(tools.Tools) != 3 || tools.CacheScope != "private" {
+		t.Errorf("%d tools, %q", len(tools.Tools), tools.CacheScope)
 	}
 	if raw, _ := json.Marshal(tools.Tools[0].InputSchema); !strings.Contains(string(raw), `"required":["jentera_step"]`) || !strings.Contains(string(raw), `"fileId"`) {
 		t.Errorf("%s", raw)

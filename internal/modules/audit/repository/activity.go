@@ -74,6 +74,9 @@ func (r *Repository) ActivityPage(ctx context.Context, filter audit.ActivityFilt
 			query = query.Where(column+" = ?", id)
 		}
 	}
+	if filter.TopLevel {
+		query = query.Where("parent_id IS NULL")
+	}
 	return common.Paginate[audit.ActivityRecord](ctx, query, params)
 }
 

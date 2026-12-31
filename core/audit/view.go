@@ -11,6 +11,7 @@ import (
 // ActivityFilter narrows a list of activities; a zero field matches every one.
 type ActivityFilter struct {
 	ConnectionID, ChatID, ParentID, SessionID, TaskID uuid.UUID
+	TopLevel                                          bool // without those of agents that another activity started
 }
 
 // Activity is an activity as the API shows it. The purpose and the names of the steps are

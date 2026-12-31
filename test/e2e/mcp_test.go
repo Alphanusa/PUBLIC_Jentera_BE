@@ -328,7 +328,7 @@ func TestMCPAccess(t *testing.T) {
 	for _, step := range steps {
 		kinds += fmt.Sprint(" ", step["kind"], "/", step["status"])
 	}
-	if len(steps) != 5 || steps[len(steps)-1]["purpose"] != "mencatat" || steps[len(steps)-1]["kind"] != "file_write" {
+	if len(steps) != 7 || steps[len(steps)-1]["purpose"] != "mencatat" || steps[len(steps)-1]["kind"] != "file_write" {
 		t.Errorf("steps =%s", kinds)
 	}
 	if events := limited.use("get_audit_events", nil)["events"].([]any); len(events) == 0 {

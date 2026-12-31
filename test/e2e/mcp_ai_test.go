@@ -219,6 +219,7 @@ func ready(t *testing.T, admin *browser, server, provider string) string {
 		}
 		id := a["id"].(string)
 		admin.ok("PATCH", "/v1/ai/accounts/"+id, object{"models": []object{}, "max_sessions": 1})
+		eventually(t, "the end of what an earlier test ran", 20*time.Second, func() bool { return len(account(admin, id)["active"].([]any)) == 0 })
 		if a["servers"].([]any)[0].(object)["status"] != "logged_in" {
 			if end := loginOn(admin, id, server, "benar", true); end["status"] != "succeeded" {
 				t.Fatalf("login = %v", end)
@@ -374,8 +375,12 @@ func TestMCPTasks(t *testing.T) {
 		}
 	}
 	last := admin.tasks(list)["gabung"]
-	doing := admin.ok("GET", "/v1/activities?task_id="+last["id"].(string), nil).list(t)
-	if len(doing) != 1 || doing[0]["purpose"] != "gabung" || doing[0]["parent"].(object)["name"] != "Menguji" || doing[0]["ended_at"] == nil {
+	var doing []object
+	eventually(t, "the end of the activity", 10*time.Second, func() bool { // with the session, which ends after the task
+		doing = admin.ok("GET", "/v1/activities?task_id="+last["id"].(string), nil).list(t)
+		return len(doing) != 1 || doing[0]["ended_at"] != nil
+	})
+	if len(doing) != 1 || doing[0]["purpose"] != "gabung" || doing[0]["parent"].(object)["name"] != "Menguji" {
 		t.Errorf("activities of the last task = %v", doing)
 	}
 	if ran := admin.ok("GET", "/v1/audit?action=command.run&activity_id="+doing[0]["id"].(string), nil).list(t); len(ran) != 1 {
@@ -483,6 +488,7 @@ func TestMCPTasks(t *testing.T) {
 	in = create("lima", one("jalan", claude, "/tmp/kerja/a", "LAMA", "true"), one("antre", claude, "/tmp/kerja/a", "biasa", "true"))
 	list = a.use("create_tasks", in)["task_list_id"].(string)
 	admin.taskIs(list, "jalan", "running")
+	eventually(t, "the terminal of the task", 20*time.Second, func() bool { return admin.tasks(list)["jalan"]["session"] != nil })
 	admin.ok("DELETE", "/v1/connections/"+a.connection, nil)
 	if l := admin.ok("GET", "/v1/task-lists/"+list, nil).object(t); l["status"] != "paused" {
 		t.Errorf("the list of an ended connection is %v", l["status"])

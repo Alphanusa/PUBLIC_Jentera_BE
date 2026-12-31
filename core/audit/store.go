@@ -60,4 +60,5 @@ type Filter struct {
 	ActorID, ServerID, SessionID, ActivityID, StepID, MCPID uuid.UUID
 	Action, Outcome                                         string
 	Notable                                                 bool // only those
+	NoStep                                                  bool // only those outside the steps of an activity
 }

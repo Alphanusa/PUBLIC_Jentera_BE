@@ -25,6 +25,7 @@ type LogQuery struct {
 	StepID     uuid.UUID `query:"step_id"`
 	MCPID      uuid.UUID `query:"mcp_id"`
 	Notable    bool      `query:"notable"`
+	NoStep     bool      `query:"no_step"`
 }
 
 // ActivityQuery is the query of GET /v1/activities.
@@ -35,6 +36,7 @@ type ActivityQuery struct {
 	ParentID     uuid.UUID `query:"parent_id"`
 	SessionID    uuid.UUID `query:"session_id"`
 	TaskID       uuid.UUID `query:"task_id"`
+	TopLevel     bool      `query:"top_level"`
 }
 
 // Register registers the audit routes.
@@ -47,7 +49,7 @@ func Register(api fiber.Router, repo *repository.Repository, auth *authmw.Auth) 
 		filter := audit.Filter{
 			ActorID: query.ActorID, ServerID: query.ServerID, SessionID: query.SessionID,
 			Action: query.Action, Outcome: query.Outcome,
-			ActivityID: query.ActivityID, StepID: query.StepID, MCPID: query.MCPID, Notable: query.Notable,
+			ActivityID: query.ActivityID, StepID: query.StepID, MCPID: query.MCPID, Notable: query.Notable, NoStep: query.NoStep,
 		}
 		page, err := repo.Page(c.Context(), filter, &query.PaginationQuery)
 		if err != nil {
@@ -60,7 +62,7 @@ func Register(api fiber.Router, repo *repository.Repository, auth *authmw.Auth) 
 		if err := c.Bind().Query(&query); err != nil {
 			return err
 		}
-		filter := audit.ActivityFilter{ConnectionID: query.ConnectionID, ChatID: query.ChatID, ParentID: query.ParentID, SessionID: query.SessionID, TaskID: query.TaskID}
+		filter := audit.ActivityFilter{ConnectionID: query.ConnectionID, ChatID: query.ChatID, ParentID: query.ParentID, SessionID: query.SessionID, TaskID: query.TaskID, TopLevel: query.TopLevel}
 		page, err := repo.ActivityPage(c.Context(), filter, &query.PaginationQuery)
 		if err != nil {
 			return err

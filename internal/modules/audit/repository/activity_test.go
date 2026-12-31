@@ -68,6 +68,9 @@ func TestActivities(t *testing.T) {
 	if err != nil || len(p.Items) != 2 || p.Items[0].ID != id || p.Items[1].ID != leader {
 		t.Fatalf("activities = %+v (%v), want the agent and then the chat", p.Items, err)
 	}
+	if p, err := repo.ActivityPage(t.Context(), audit.ActivityFilter{ChatID: chat.ID, TopLevel: true}, &types.PaginationQuery{}); err != nil || len(p.Items) != 1 || p.Items[0].ID != leader {
+		t.Errorf("top level = %+v (%v), want only the chat", p.Items, err)
+	}
 	counts, err := repo.Counts(t.Context(), []uuid.UUID{id, leader})
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +98,7 @@ func TestActivities(t *testing.T) {
 	}
 
 	in := func(f audit.Filter) int { return page(t, repo, f, types.PaginationQuery{}).Meta.TotalCount }
-	if in(audit.Filter{ActivityID: id}) != 5 || in(audit.Filter{StepID: footer.ID}) != 1 || in(audit.Filter{ActivityID: id, MCPID: hub.ID}) != 4 || in(audit.Filter{ActivityID: id, Notable: true}) != 2 {
+	if in(audit.Filter{ActivityID: id}) != 5 || in(audit.Filter{StepID: footer.ID}) != 1 || in(audit.Filter{ActivityID: id, MCPID: hub.ID}) != 4 || in(audit.Filter{ActivityID: id, Notable: true}) != 2 || in(audit.Filter{ActivityID: id, NoStep: true}) != 0 || in(audit.Filter{ActivityID: leader, NoStep: true}) != 2 {
 		t.Error("the filters of the entries do not find them")
 	}
 	// A purpose ends the one before.

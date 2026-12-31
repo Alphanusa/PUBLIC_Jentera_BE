@@ -149,7 +149,8 @@ func (s *Service) serverFor(ctx context.Context, a *agent) *sdk.Server {
 		return func(own context.Context, method string, req sdk.Request) (sdk.Result, error) {
 			switch params := req.GetParams().(type) {
 			case *sdk.ListToolsParams:
-				return &sdk.ListToolsResult{Tools: s.fresh(ctx, a.mcp).forAgent()}, nil
+				// Claude Code refuses a list without a scope.
+				return &sdk.ListToolsResult{Cacheable: sdk.Cacheable{CacheScope: "private"}, Tools: s.fresh(ctx, a.mcp).forAgent()}, nil
 			case *sdk.CallToolParamsRaw:
 				result, err := s.byAgent(ctx, a, params.Name, params.Arguments)
 				if err != nil { // as a result, which the model reads

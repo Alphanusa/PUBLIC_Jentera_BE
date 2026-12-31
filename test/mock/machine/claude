@@ -12,11 +12,18 @@ status_line() {
 	event "{\"session_id\":\"percakapan-uji\",\"model\":{\"id\":\"claude-uji\"},\"cost\":{\"total_cost_usd\":0.0$calls,\"total_api_duration_ms\":${calls}00},\"context_window\":{\"current_usage\":{\"input_tokens\":100,\"output_tokens\":20,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":10}},\"rate_limits\":{\"five_hour\":{\"used_percentage\":81.5,\"resets_at\":$(($(date +%s) + 1800))}}}"
 }
 
+# mcp calls a tool of the first MCP server that Jentera gave it, as in {"name":"x","arguments":{}}.
+mcp() {
+	curl -sS --max-time 60 "$mcp_url" -H "Authorization: Bearer $JENTERA_MCP_TOKEN" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
+		-d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":$1}" | sed -n 's/^data: .*"text":"\(.*\)"}.*/Jawaban: \1/p'
+}
+
 turn() {
 	event '{"hook_event_name":"UserPromptSubmit"}'
 	printf '\n> %s\n' "$1"
 	sleep 1
 	case $1 in
+	"MCP "*) mcp "${1#MCP }" ;;
 	*LIMIT*)
 		event '{"hook_event_name":"StopFailure","error":"rate_limit","last_assistant_message":"Kena limit"}'
 		return ;;
@@ -68,6 +75,7 @@ case "$1 $2" in
 	prompt=
 	for arg; do
 		[ "$last" = -- ] && prompt=$arg
+		[ "$last" = --mcp-config ] && mcp_url=$(sed -n 's/.*"url":"\([^"]*\)".*/\1/p' "$arg")
 		last=$arg
 	done
 	echo "Claude Code tiruan di $(pwd)"
