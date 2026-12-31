@@ -186,6 +186,7 @@ func register(router fiber.Router, deps Deps, setup setup, auditLog *audit.Servi
 	servers.OnDeleted(terminals.ServerDeleted)
 	servers.OnLocalControl(terminals.LocalControl)
 	servers.OnConnected(agents.Connected)
+	servers.OnAgentChanged(agents.Connected)
 
 	serverFiles := files.New(servers, auditLog)
 	servercontroller.Register(router, servers, auth)
