@@ -46,6 +46,7 @@ type ChatRecord struct {
 	ConnectionLabel string  `gorm:"->"`
 	App             App     `gorm:"embedded;embeddedPrefix:app_;->"`
 	ProjectName     *string `gorm:"->"`
+	ProjectOriginal *string `gorm:"->"` // its name before a user corrected it
 	ActiveSessions  int     `gorm:"->"`
 }
 
@@ -115,6 +116,8 @@ type Repository interface {
 	SaveChat(ctx context.Context, chat *ChatRecord) error
 	FindChat(ctx context.Context, id uuid.UUID) (*ChatRecord, error)
 	Chats(ctx context.Context, filter ChatFilter) ([]ChatRecord, error)
+	// UpdateChat fails with core.ErrDuplicate when the connection has a chat with the same
+	// original names.
 	UpdateChat(ctx context.Context, chat *ChatRecord, columns ...string) error
 
 	// SaveProject creates the project, or sets it to the stored one of the same app and

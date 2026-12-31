@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -145,6 +146,7 @@ func (s *Service) ServeAgent(ctx context.Context, id uuid.UUID, conn net.Conn) e
 	s.mu.Unlock()
 	defer context.AfterFunc(linkCtx, func() { _ = client.Close() })()
 	go s.serveLocalControl(id, client.HandleChannelOpen("jentera-control@jentera"))
+	go s.serveChanged(linkCtx, l, id, client.HandleChannelOpen("jentera-changed@jentera"))
 
 	err = s.agentConnected(linkCtx, l, id, *row.HostKey)
 	if err == nil {
@@ -181,14 +183,46 @@ func (s *Service) agentConnected(ctx context.Context, l *link, id uuid.UUID, key
 	return nil
 }
 
+// accept opens a channel that only brings a message, and closes it.
+func accept(channel ssh.NewChannel) {
+	if ch, requests, err := channel.Accept(); err == nil {
+		go ssh.DiscardRequests(requests)
+		_ = ch.Close()
+	}
+}
+
+// OnAgentChanged registers what runs after an agent said that something on its computer
+// changed, and Jentera read again what it says about it. Call it before Start.
+func (s *Service) OnAgentChanged(f func(ctx context.Context, serverID uuid.UUID)) {
+	s.onAgentChanged = f
+}
+
+// serveChanged reads what an agent says about its computer again each time it asks.
+func (s *Service) serveChanged(ctx context.Context, l *link, id uuid.UUID, channels <-chan ssh.NewChannel) {
+	for channel := range channels {
+		accept(channel)
+		row, err := s.repo.Find(ctx, id)
+		if err == nil {
+			err = s.inspect(ctx, l, row)
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("Reading a computer again failed", "server_id", id, "error", err)
+			}
+			continue
+		}
+		s.publish(ctx, id)
+		if s.onAgentChanged != nil {
+			s.onAgentChanged(ctx, id)
+		}
+	}
+}
+
 func (s *Service) serveLocalControl(id uuid.UUID, channels <-chan ssh.NewChannel) {
 	for channel := range channels {
 		var c LocalControl
 		err := json.Unmarshal(channel.ExtraData(), &c)
-		if ch, requests, e := channel.Accept(); e == nil {
-			go ssh.DiscardRequests(requests)
-			_ = ch.Close()
-		}
+		accept(channel)
 		if err == nil && s.localControl != nil {
 			s.localControl(id, c)
 		}
@@ -203,16 +237,18 @@ func inspectPC(ctx context.Context, client *ssh.Client, row *Record) (clock time
 		return 0, err
 	}
 	var info struct {
-		AgentVersion string `json:"agent_version"`
-		Hostname     string
-		Username     string
-		Clock        int64
-		Tools        map[string]*string
+		AgentVersion  string `json:"agent_version"`
+		Hostname      string
+		Username      string
+		Home          string
+		ProjectFolder string `json:"project_folder"`
+		Clock         int64
+		Tools         map[string]*string
 	}
 	if err := json.Unmarshal([]byte(out), &info); err != nil {
 		return 0, err
 	}
-	readiness := Readiness{CheckedAt: start, Files: []FileCheck{}, Tools: []Tool{}}
+	readiness := Readiness{CheckedAt: start, Home: clip(info.Home, 4096), Files: []FileCheck{}, Tools: []Tool{}}
 	for _, name := range []string{"codex", "claude", "git"} {
 		readiness.Tools = append(readiness.Tools, Tool{name, info.Tools[name]})
 	}
@@ -220,6 +256,7 @@ func inspectPC(ctx context.Context, client *ssh.Client, row *Record) (clock time
 		return 0, err
 	}
 	row.Host, row.Username, row.AgentVersion = clip(info.Hostname, 253), clip(info.Username, 256), &info.AgentVersion
+	row.ProjectFolder = clip(info.ProjectFolder, 4096)
 	return time.Unix(info.Clock, 0).Sub(start).Round(time.Second), nil
 }
 

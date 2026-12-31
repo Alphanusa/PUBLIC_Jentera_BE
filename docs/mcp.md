@@ -16,7 +16,7 @@ Browser membuka Jentera. User memilih server, folder, akun AI, dan kemampuan (`t
 - Setiap persetujuan membuat satu koneksi dengan izinnya sendiri. Izin dibaca ulang pada setiap permintaan, jadi perubahan di "Atur akses" langsung berlaku.
 - Koneksi tidak pernah boleh lebih dari pemiliknya. Kalau pemiliknya kehilangan `mcp:manage`, koneksinya terblokir.
 - AI tidak bisa menyetujui sudo, mengubah izin, membaca secret, atau melihat terminal login akun AI, walaupun pemilik koneksinya admin.
-- **Batas folder** berlaku untuk tool file dan folder awal terminal, command, agent, dan tugas. Command di terminal tetap bisa membuka folder lain yang boleh dibaca user `jentera` di server itu. Kalau AI harus benar-benar dibatasi, jangan beri `terminal`.
+- **Batas folder** berlaku untuk tool file dan folder awal terminal, command, agent, dan tugas. Command di terminal tetap bisa membuka folder lain yang boleh dibaca user `jentera` di server itu. Kalau AI harus benar-benar dibatasi, jangan beri `terminal`. Batas "folder project" mengikuti folder project di setiap server, juga setelah diganti.
 - **Putuskan** langsung mencabut token dan menjeda tugasnya. Terminal yang sedang berjalan tidak dimatikan.
 
 ### Workspace Lokal di aplikasi desktop
@@ -41,6 +41,23 @@ Tool, izin, antrean tugas, dan halaman persetujuannya sama. Bedanya:
 3. Terminal yang dibuka AI dikendalikan chat itu. User bisa mengambil alih kapan saja, dan chat lain memintanya dengan `request_handover`.
 4. Command root ditulis `jentera-sudo ...`, dan menunggu persetujuan seperti biasa.
 5. Tool yang membuka, mengirim, atau menulis sesuatu punya `purpose` opsional, yaitu alasan singkat yang terlihat user.
+
+### Tempat AI menaruh pekerjaannya
+
+Setiap server dan komputer punya satu **folder project**, bawaannya `~/projects`. Untuk server, foldernya diatur di halaman server itu. Untuk komputer, di aplikasi Jentera di komputer itu.
+
+| Isi | Tempat |
+|---|---|
+| Repo | `<folder project>/<project>/<nama repo>` |
+| Catatan | `<folder project>/<project>/catatan`, di luar repo |
+| Docker compose | Di dalam repo-nya. Tanpa repo: `<folder project>/<project>/<layanan>` |
+| Chat tanpa project | `<folder project>/_tanpa-project/<tanggal>-<nama chat>` |
+
+- Kalau AI tidak menyebut `working_directory`, Jentera membuat folder chat itu dan memulai di sana. `list_servers` menyebut `project_folder`, dan `register_controller` menyebut `work_folder` di dalamnya.
+- Sisanya petunjuk, bukan pagar: Jentera mengirimnya ke AI saat tersambung, dan AI tetap bisa membuka folder lain lewat terminal.
+- Nama folder dibuat dari nama project yang disebut AI, dengan huruf kecil dan tanda hubung. Nama yang dikoreksi user di Jentera tidak memindahkan folder.
+- Chat tanpa project yang menjadi serius mendaftar lagi dengan `controller_id` dan `project_name`. Setelah itu `work_folder`-nya menunjuk ke folder project, dan AI memindahkan isinya.
+- Jentera tidak pernah menghapus atau memindahkan folder, juga saat folder project-nya diganti.
 
 Tool yang membuat sesuatu punya `idempotency_key`: panggilan ulang dengan kunci yang sama mengembalikan hasil pertama.
 

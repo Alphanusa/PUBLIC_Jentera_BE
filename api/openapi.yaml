@@ -2587,6 +2587,15 @@ components:
         environment: { $ref: "#/components/schemas/Environment" }
         tags: { type: array, maxItems: 20, items: { type: string, maxLength: 50 } }
         description: { type: string, maxLength: 2000, description: "Untuk apa server ini. Informasi untuk manusia dan AI, tidak menentukan izin." }
+        project_folder:
+          type: string
+          maxLength: 4096
+          description: |
+            Path lengkap, atau diawali `~/` untuk folder di dalam home. Kosong berarti `~/projects`. Kalau servernya
+            terhubung, foldernya langsung dibuat (`409 folder_not_made` kalau gagal). Isi folder lama tidak dipindah.
+            Folder home dan folder yang memuatnya ditolak dengan `400 bad_project_folder`. Dengan `agent` ditolak
+            dengan `409 unsupported`, karena setelannya ada di komputer itu.
+          examples: ["/srv/projects"]
         enabled: { type: boolean }
     HostKey:
       type: object
@@ -2623,7 +2632,7 @@ components:
       enum: [pending, connected, disconnected, host_key_changed, disabled]
     Server:
       type: object
-      required: [id, name, platform, agent, host, port, username, environment, tags, description, enabled, status, status_reason, host_key, enrollment, agent_version, latest_agent_version, sudo, sudo_held_reason, readiness, active_sessions, last_connected_at, created_at, updated_at]
+      required: [id, name, platform, agent, host, port, username, environment, tags, description, project_folder, enabled, status, status_reason, host_key, enrollment, agent_version, latest_agent_version, sudo, sudo_held_reason, readiness, active_sessions, last_connected_at, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -2639,6 +2648,12 @@ components:
         environment: { $ref: "#/components/schemas/Environment" }
         tags: { type: array, items: { type: string } }
         description: { type: string, description: Kosong berarti tanpa deskripsi }
+        project_folder:
+          type: string
+          description: |
+            Path lengkap folder tempat AI menaruh pekerjaannya, satu folder per project. Diawali `~/` selama folder
+            home-nya belum diketahui, yaitu sebelum terhubung pertama kali. Dengan `agent`, dipilih di komputer itu.
+          examples: ["/home/jentera/projects"]
         enabled: { type: boolean }
         status: { $ref: "#/components/schemas/ServerStatus" }
         status_reason:
@@ -2676,6 +2691,7 @@ components:
       required: [checked_at, tools, files]
       properties:
         checked_at: { type: string, format: date-time }
+        home: { type: string, description: "Folder home. Tidak ada di hasil pemeriksaan versi lama." }
         tools:
           type: array
           items:
@@ -2938,6 +2954,7 @@ components:
           description: |
             Folder yang boleh dipakai, berlaku di semua server yang dipilih. Kosong berarti tidak dibatasi.
             File dibatasi penuh. Command hanya dibatasi tempat mulainya, karena shell bisa membuka apa pun yang boleh dibuka user OS.
+            Selain path lengkap, isinya boleh `project_folder`, yaitu folder project di setiap server, juga kalau nanti diganti.
           items: { type: string, maxLength: 4096, examples: ["/srv"] }
         capabilities: { type: array, items: { $ref: "#/components/schemas/ConnectionCapability" } }
         all_accounts: { type: boolean, default: true, description: "Semua akun AI yang boleh dipakai user ini" }
@@ -2948,7 +2965,7 @@ components:
       properties:
         all_servers: { type: boolean }
         servers: { type: array, items: { $ref: "#/components/schemas/Ref" } }
-        folders: { type: array, items: { type: string } }
+        folders: { type: array, items: { type: string }, description: "`project_folder` berarti folder project di setiap server" }
         capabilities: { type: array, items: { $ref: "#/components/schemas/ConnectionCapability" } }
         all_accounts: { type: boolean }
         accounts: { type: array, items: { $ref: "#/components/schemas/Ref" } }

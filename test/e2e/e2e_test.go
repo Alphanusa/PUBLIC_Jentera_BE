@@ -380,6 +380,9 @@ func TestAddServer(t *testing.T) {
 	if server["status"] != "pending" {
 		t.Errorf("status = %v, want pending", server["status"])
 	}
+	if server["project_folder"] != "~/projects" {
+		t.Errorf("project folder = %v", server["project_folder"])
+	}
 	admin.refused(409, "name_taken", "POST", "/v1/servers", body)
 
 	command := made["enrollment"].(object)["command"].(string)
@@ -427,6 +430,24 @@ func TestAddServer(t *testing.T) {
 	}
 	viewer.ok("GET", "/v1/servers/"+serverID, nil)
 	viewer.refused(403, "forbidden", "DELETE", "/v1/servers/"+serverID, nil)
+
+	// The folder for the work of AI is made at once, or refused.
+	if server["project_folder"] != "/home/jentera/projects" {
+		t.Errorf("project folder = %v", server["project_folder"])
+	}
+	for folder, want := range map[string]string{"/tmp/kerja ai/": "/tmp/kerja ai", "~/kerja": "/home/jentera/kerja"} {
+		changed := admin.ok("PATCH", "/v1/servers/"+serverID, object{"project_folder": folder}).object(t)
+		if out, err := world.Machine("test -d '" + want + "'"); changed["project_folder"] != want || err != nil {
+			t.Errorf("%q became %v: %s %v", folder, changed["project_folder"], out, err)
+		}
+	}
+	for _, folder := range []string{"/home", "/", "projects"} {
+		admin.refused(400, "bad_project_folder", "PATCH", "/v1/servers/"+serverID, object{"project_folder": folder})
+	}
+	admin.refused(409, "folder_not_made", "PATCH", "/v1/servers/"+serverID, object{"project_folder": "/root/projects"})
+	if back := admin.ok("PATCH", "/v1/servers/"+serverID, object{"project_folder": ""}).object(t); back["project_folder"] != "/home/jentera/projects" {
+		t.Errorf("project folder = %v", back["project_folder"])
+	}
 }
 
 func TestTerminal(t *testing.T) {
@@ -1298,6 +1319,15 @@ func TestWindowsPC(t *testing.T) {
 		t.Errorf("server = %v", s)
 	}
 	admin.ok("POST", path+"/check", nil)
+	projects := func() any { return admin.ok("GET", path, nil).object(t)["project_folder"] }
+	if home, _ := os.UserHomeDir(); projects() != home+"/projects" {
+		t.Errorf("project folder = %v", projects())
+	}
+	if err := pc.SetProjectFolder("/D:/Kerja"); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the folder that the PC chose", 5*time.Second, func() bool { return projects() == "/D:/Kerja" })
+	admin.refused(409, "unsupported", "PATCH", path, object{"project_folder": "/tmp"})
 	testFiles(t, admin, pc.ServerID, t.TempDir())
 	upload(t, admin, pc.ServerID, t.TempDir()+"/unggahan", []byte("lewat PC"))
 

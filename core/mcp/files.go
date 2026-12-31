@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -26,8 +27,8 @@ func (s *Server) place(ctx context.Context, c *call, in pathIn) (id uuid.UUID, p
 	if err != nil {
 		return id, "", nil, err
 	}
-	p, err = c.Path(in.Path)
-	return server.ID, p, c.Connection.Access.Folders, err
+	p, err = c.Path(in.Path, server.ProjectFolder)
+	return server.ID, p, c.Folders(server.ProjectFolder), err
 }
 
 // logFile notes what a file tool did. The content of files is never kept.
@@ -152,6 +153,14 @@ func (s *Server) addFiles() {
 			if err != nil {
 				return nil, err
 			}
+			// The project folder may not be there yet, and a connection may be limited to it.
+			if project, err := s.Servers.ProjectFolder(ctx, id); err != nil {
+				return nil, err
+			} else if strings.HasPrefix(p, project+"/") {
+				if err := s.Servers.MakeFolder(ctx, id, project); err != nil {
+					return nil, err
+				}
+			}
 			file, err := s.Files.Mkdir(ctx, id, roots, p)
 			s.logFile(ctx, action.KindFileMkdir, id, p, "", err)
 			return file, err
@@ -170,7 +179,7 @@ func (s *Server) addFiles() {
 			if err != nil {
 				return nil, err
 			}
-			to, err := c.Path(in.To)
+			_, to, _, err := s.place(ctx, c, pathIn{in.ServerID, in.To})
 			if err != nil {
 				return nil, err
 			}

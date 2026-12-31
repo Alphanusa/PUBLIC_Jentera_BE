@@ -268,7 +268,7 @@ func (s *Server) addAgents() {
 		AccountID        string `json:"account_id,omitempty" jsonschema:"needed; from list_ai_accounts; also decides between Codex and Claude Code"`
 		Model            string `json:"model,omitempty" jsonschema:"needed; from list_models"`
 		Effort           string `json:"effort,omitempty" jsonschema:"from list_models"`
-		WorkingDirectory string `json:"working_directory" jsonschema:"full path of an existing folder"`
+		WorkingDirectory string `json:"working_directory,omitempty" jsonschema:"full path of an existing folder; empty is the work folder of this chat, which Jentera makes"`
 		Prompt           string `json:"prompt,omitempty" jsonschema:"the first task, complete: the agent knows nothing of this chat"`
 		Name             string `json:"name,omitempty" jsonschema:"short name of the session, for the user"`
 		Purpose          string `json:"purpose,omitempty" jsonschema:"what it is for, for the user"`
@@ -286,10 +286,10 @@ func (s *Server) addAgents() {
 			if err != nil {
 				return nil, err
 			}
-			if in.WorkingDirectory == "" || len(in.Prompt) > maxInput || len([]rune(in.Name)) > 100 {
-				return nil, bad("working_directory is needed, prompt may have %d characters, and name 100", maxInput)
+			if len(in.Prompt) > maxInput || len([]rune(in.Name)) > 100 {
+				return nil, bad("prompt may have %d characters, and name 100", maxInput)
 			}
-			folder, err := workFolder(c, in.WorkingDirectory)
+			folder, err := s.workFolder(ctx, c, server, in.WorkingDirectory)
 			if err != nil {
 				return nil, err
 			}

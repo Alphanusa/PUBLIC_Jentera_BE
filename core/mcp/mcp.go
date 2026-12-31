@@ -100,7 +100,14 @@ const instructions = `Jentera runs terminals, commands, and AI coding agents on 
 4. Write jentera-sudo instead of sudo for a command that needs root, and only where get_server says that sudo is active. It waits there until a person allows it in Jentera; list_approvals shows the state. Nothing here can approve it.
 5. A user can take control of a session at any time. Then wait, or use request_handover.
 6. Divide larger work into small tasks with create_tasks. You choose the account and model of each from list_ai_accounts and list_models; nothing is chosen or replaced for you. When an account hits a limit, decide yourself what to do.
-7. When a tool says that AI is stopped, stop, and tell the user.`
+7. When a tool says that AI is stopped, stop, and tell the user.
+8. Keep all work in one place, unless the user or existing work says otherwise. list_servers shows the project_folder of each server, and register_controller the work_folder of this chat inside it. Leave working_directory empty to start in that work folder; Jentera makes it.
+   - A git repository gets its own folder in the work folder: <work_folder>/<repository>. Before you clone, look whether it is there already, with get_work_context and in the work folder, and use that one.
+   - Notes go to <work_folder>/catatan, never into a repository that did not ask for them.
+   - Docker compose files stay in their repository. Without one they go to <work_folder>/<service>.
+   - A chat without a project has a folder of its own in _tanpa-project. When its work becomes something to keep, call register_controller again with the controller_id and a project_name, and move what is in the old folder to the new work_folder. Stop a compose project before moving it with docker compose down, never with -v, and keep its old project name with "name:" in its file: its named volumes belong to that name. Check that the data is there after the move.
+   - Never delete a folder in _tanpa-project unless the user asks for it.
+   - In the folders of your access, "project_folder" stands for the project folder of each server.`
 
 // Handler returns the HTTP handler of the MCP address. Every request brings its token, and
 // no state is kept between requests, so a restart of Jentera breaks no app.
@@ -155,6 +162,8 @@ func (s *Server) grant(ctx context.Context, req *sdk.CallToolRequest) (*connecti
 type call struct {
 	*connection.Grant
 	chat *core.Ref // nil when the tool was not told
+	// folder is where the chat works, below the project folder of a server.
+	folder string
 }
 
 // tool describes a tool. The hints are for the apps, which ask their user less about a
@@ -222,7 +231,7 @@ func (s *Server) run(ctx context.Context, t tool, c *call, in any, run func(cont
 		if err != nil {
 			return nil, err
 		}
-		c.chat = &core.Ref{ID: chat.ID, Name: chat.Label}
+		c.chat, c.folder = &core.Ref{ID: chat.ID, Name: chat.Label}, chat.WorkFolder()
 	}
 	// The owner answers for what their connection does, and the log says that it was AI.
 	ctx = core.WithActor(ctx, core.Ref{ID: c.Connection.OwnerID, Name: c.Connection.OwnerName})

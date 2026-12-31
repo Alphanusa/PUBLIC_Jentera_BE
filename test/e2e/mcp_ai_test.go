@@ -246,8 +246,12 @@ func TestMCPAgents(t *testing.T) {
 	if models := a.use("list_models", object{"account_id": claude})["models"].([]any); len(models) == 0 {
 		t.Error("no models")
 	}
-	start := object{"controller_id": chat, "server_id": server, "account_id": claude, "model": "sonnet", "working_directory": "/tmp", "prompt": "satu\ndua", "purpose": "uji", "idempotency_key": "a1"}
-	id := a.use("start_agent", start)["session_id"].(string)
+	start := object{"controller_id": chat, "server_id": server, "account_id": claude, "model": "sonnet", "prompt": "satu\ndua", "purpose": "uji", "idempotency_key": "a1"}
+	started := a.use("start_agent", start)
+	id := started["session_id"].(string)
+	if folder := started["working_directory"].(string); !strings.HasPrefix(folder, "/home/jentera/projects/_tanpa-project/") || !strings.HasSuffix(folder, "-pemimpin-agent") {
+		t.Errorf("the agent works in %s", folder)
+	}
 	if again := a.use("start_agent", start)["session_id"]; again != id {
 		t.Errorf("a repeated call started %v", again)
 	}
@@ -368,7 +372,7 @@ func TestMCPTasks(t *testing.T) {
 	}
 
 	// A failed check stops what waits for it. Without a command somebody has to look.
-	in = create("dua", one("gagal", claude, "/tmp/kerja/a", "salah", "echo rusak; exit 3"), one("lihat", codex, "/tmp/kerja/b", "biasa", ""), one("akhir", claude, "/tmp/kerja", "akhir", "true", "gagal", "lihat"))
+	in = create("dua", one("gagal", claude, "/tmp/kerja/a", "salah", "echo rusak; exit 3"), one("lihat", codex, "/tmp/kerja/b", "biasa", ""), one("akhir", claude, "", "akhir", "test \"$PWD\" = /home/jentera/projects/toko", "gagal", "lihat"))
 	list = a.use("create_tasks", in)["task_list_id"].(string)
 	failed := admin.taskIs(list, "gagal", "failed")
 	if failed["check"].(object)["exit_code"] != 3.0 || !strings.Contains(failed["error"].(string), "kode 3") {

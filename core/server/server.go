@@ -51,7 +51,8 @@ type Service struct {
 	install   InstallFunc // nil: servers fetch their script from publicURL
 	deleted   func(id uuid.UUID)
 
-	onConnected func(ctx context.Context, id uuid.UUID)
+	onConnected    func(ctx context.Context, id uuid.UUID)
+	onAgentChanged func(ctx context.Context, id uuid.UUID)
 
 	localControl func(serverID uuid.UUID, c LocalControl)
 
@@ -89,6 +90,7 @@ type Server struct {
 	Environment        string          `json:"environment"`
 	Tags               []string        `json:"tags"`
 	Description        string          `json:"description"`
+	ProjectFolder      string          `json:"project_folder"`
 	Enabled            bool            `json:"enabled"`
 	Status             string          `json:"status"`
 	StatusReason       *string         `json:"status_reason"`
@@ -124,7 +126,7 @@ type InstallFunc func(server *Record, script string, programs map[string][]byte)
 
 func (s *Service) view(row *Record) *Server {
 	v := &Server{ID: row.ID, Name: row.Name, Platform: row.Platform, Agent: row.Agent, Host: row.Host, Port: row.Port, Username: row.Username, Environment: row.Environment,
-		Tags: row.Tags, Description: row.Description, Enabled: row.Enabled, AgentVersion: row.AgentVersion, LatestAgentVersion: &s.agent.Version,
+		Tags: row.Tags, Description: row.Description, ProjectFolder: projectFolder(row), Enabled: row.Enabled, AgentVersion: row.AgentVersion, LatestAgentVersion: &s.agent.Version,
 		Sudo: row.Sudo, SudoHeldReason: row.SudoHeldReason, Readiness: row.Readiness, ActiveSessions: row.ActiveSessions,
 		LastConnectedAt: row.LastConnectedAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
 	if key := parseHostKey(row.HostKey); key != nil {
@@ -352,7 +354,9 @@ type Change struct {
 	Environment *string
 	Tags        *[]string
 	Description *string
-	Enabled     *bool
+	// ProjectFolder is for servers. A computer with an agent has its own setting.
+	ProjectFolder *string
+	Enabled       *bool
 }
 
 func (s *Service) Update(ctx context.Context, id uuid.UUID, change Change) (*Server, error) {
@@ -360,7 +364,7 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, change Change) (*Ser
 	if err != nil {
 		return nil, err
 	}
-	if row.Agent && (change.Host != nil || change.Port != nil) {
+	if row.Agent && (change.Host != nil || change.Port != nil || change.ProjectFolder != nil) {
 		return nil, errUnsupported
 	}
 	var fields []string
@@ -369,6 +373,20 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, change Change) (*Ser
 	set(&fields, "description", &row.Description, change.Description)
 	if change.Tags != nil && !slices.Equal(row.Tags, *change.Tags) {
 		row.Tags, fields = append([]string{}, *change.Tags...), append(fields, "tags")
+	}
+	if before := row.ProjectFolder; change.ProjectFolder != nil {
+		if err := setProjectFolder(row, *change.ProjectFolder); err != nil {
+			return nil, err
+		}
+		if row.ProjectFolder != before {
+			fields = append(fields, "project_folder")
+			// Now, while the person is there to choose another.
+			if s.Connected(id) {
+				if err := s.MakeFolder(ctx, id, projectFolder(row)); err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	plain := len(fields)
 	set(&fields, "host", &row.Host, change.Host)
