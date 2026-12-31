@@ -135,7 +135,7 @@ func (s *Service) look(ctx context.Context, serverID, accountID uuid.UUID) error
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	found, err := lookAt(ctx, conn)
+	found, err := lookAt(ctx, conn, conn.Platform)
 	if err != nil {
 		return err
 	}
@@ -143,7 +143,11 @@ func (s *Service) look(ctx context.Context, serverID, accountID uuid.UUID) error
 		return err
 	}
 	if accountID == uuid.Nil {
-		if err := s.discover(ctx, conn, serverID, found); err != nil {
+		managed, err := s.manage(ctx, conn, serverID)
+		if err == nil && !managed {
+			err = s.discover(ctx, conn, serverID, found)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -205,7 +209,7 @@ func (s *Service) checkInstall(ctx context.Context, conn *server.Conn, found *su
 			i.KeyLast4 = nil
 		}
 		columns := []string{}
-		if st.email != nil && (a.Email == "" || a.Kind == KindBuiltin) && a.Email != *st.email {
+		if st.email != nil && (a.Email == "" || a.MachineID != nil) && a.Email != *st.email {
 			a.Email, columns = *st.email, append(columns, "email")
 		}
 		if i.Status = LoggedIn; !a.matches(i) {
@@ -238,7 +242,7 @@ func (s *Service) ask(ctx context.Context, conn *server.Conn, found *survey, a *
 	if !ok {
 		return nil, nil
 	}
-	f, made := found.folders[a.ID.String()]
+	f, made := found.folders[a.folder()]
 	if a.Kind == KindBuiltin {
 		made = found.own[a.Provider]
 	}
@@ -278,7 +282,7 @@ func (s *Service) discover(ctx context.Context, conn *server.Conn, serverID uuid
 	}
 	for provider, p := range found.programs {
 		if !found.own[provider] || slices.ContainsFunc(accounts, func(a AccountRecord) bool {
-			return a.Provider == provider && a.MachineID != nil && *a.MachineID == serverID
+			return a.Provider == provider && a.Kind == KindBuiltin && *a.MachineID == serverID
 		}) {
 			continue
 		}
@@ -381,6 +385,9 @@ func (s *Service) may(ctx context.Context, v Viewer, id, serverID uuid.UUID) (*A
 	if err != nil {
 		return nil, nil, err
 	}
+	if account.ProfileID != nil {
+		return nil, nil, errManaged
+	}
 	if account.Kind == KindBuiltin {
 		return nil, nil, errBuiltin
 	}
@@ -421,12 +428,12 @@ func (s *Service) logout(ctx context.Context, account *AccountRecord, install *I
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	found, err := lookAt(ctx, conn)
+	found, err := lookAt(ctx, conn, conn.Platform)
 	if err != nil {
 		return failed("Logging out failed", install.ServerID, err)
 	}
 	if p, ok := found.programs[account.Provider]; ok {
-		if _, made := found.folders[account.ID.String()]; made {
+		if _, made := found.folders[account.folder()]; made {
 			if err := p.of(found.home, account).logout(ctx, conn); err != nil {
 				return failed("Logging out failed", install.ServerID, err)
 			}
@@ -443,7 +450,7 @@ func (s *Service) logout(ctx context.Context, account *AccountRecord, install *I
 	return nil
 }
 
-func (p program) logout(ctx context.Context, conn *server.Conn) error {
+func (p program) logout(ctx context.Context, conn Runner) error {
 	if p.provider == Codex {
 		_, err := p.ask(ctx, conn, nil, request{Method: "account/logout"})
 		return err
@@ -461,7 +468,7 @@ func (p program) logout(ctx context.Context, conn *server.Conn) error {
 	return nil
 }
 
-func (p program) removeSecrets(ctx context.Context, conn *server.Conn) error {
+func (p program) removeSecrets(ctx context.Context, conn Runner) error {
 	if p.platform == server.PlatformWindows {
 		return nil // neither is put on a PC
 	}
@@ -484,6 +491,9 @@ func (s *Service) keyAccount(ctx context.Context, v Viewer, id uuid.UUID) (*Acco
 	}
 	if !v.Permissions.Has(permission.SettingsManage) || account.OwnerID != nil && *account.OwnerID != v.ID {
 		return nil, errForbidden
+	}
+	if account.ProfileID != nil {
+		return nil, errManaged
 	}
 	if account.Kind == KindBuiltin {
 		return nil, errBuiltin
@@ -560,7 +570,7 @@ func (s *Service) installKey(ctx context.Context, account *AccountRecord, i *Ins
 		return err
 	}
 	defer func() { _ = conn.Close() }()
-	found, err := lookAt(ctx, conn)
+	found, err := lookAt(ctx, conn, conn.Platform)
 	if err != nil {
 		return failed("Installing an API key failed", i.ServerID, err)
 	}
@@ -582,7 +592,7 @@ func (s *Service) installKey(ctx context.Context, account *AccountRecord, i *Ins
 	return nil
 }
 
-func (p program) setKey(ctx context.Context, conn *server.Conn, key string) error {
+func (p program) setKey(ctx context.Context, conn Runner, key string) error {
 	if p.provider == Codex { // which keeps it itself; the key goes over stdin
 		if _, err := p.ask(ctx, conn, nil, request{"account/login/start", map[string]any{"type": "apiKey", "apiKey": key}}); err != nil {
 			return errors.New(strings.ReplaceAll(err.Error(), key, "(key)"))

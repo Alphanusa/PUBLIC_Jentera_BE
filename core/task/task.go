@@ -526,6 +526,9 @@ func person(ctx context.Context) bool { return core.ViaFrom(ctx).Connection.ID =
 func (s *Service) cancel(ctx context.Context, t *Record) error {
 	now := time.Now()
 	t.Status, t.WaitingFor, t.EndedAt = Cancelled, nil, &now
+	if err := s.unask(ctx, t); err != nil {
+		return err
+	}
 	s.close(ctx, t)
 	return s.Repo.SaveTask(ctx, t)
 }
@@ -699,6 +702,14 @@ func (s *Service) Retry(ctx context.Context, id uuid.UUID, again Again) (*Task, 
 			t.BackupAccountID, t.BackupAccountName = nil, nil
 		}
 		t.Provider, t.AccountID, t.AccountName = chosen.Provider, chosen.ID, chosen.Label
+		if err := s.unask(ctx, t); err != nil {
+			return err
+		}
+		// A person who tries it again says yes with that. An AI has to ask once more.
+		t.ApprovedAccountID = nil
+		if person(ctx) {
+			t.ApprovedAccountID = &chosen.ID
+		}
 		s.again(t, runs, again.Note)
 		s.record(ctx, "task.retry", l, t, map[string]any{"account_id": t.AccountID, "model": t.Model})
 		return nil

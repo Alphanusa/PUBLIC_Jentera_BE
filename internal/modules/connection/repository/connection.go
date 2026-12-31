@@ -174,6 +174,20 @@ func (r *Repository) DecideAccess(ctx context.Context, a *connection.AccessRecor
 	return result.RowsAffected == 1, result.Error
 }
 
+func (r *Repository) MoveAccess(ctx context.Context, id uuid.UUID, from, to string) (bool, error) {
+	result := r.db.WithContext(ctx).Exec("UPDATE connection.access_requests SET status = ? WHERE id = ? AND status = ?", to, id, from)
+	return result.RowsAffected == 1, result.Error
+}
+
+func (r *Repository) ApprovedAccess(ctx context.Context, like *connection.AccessRecord, since time.Time) (*connection.AccessRecord, error) {
+	var row connection.AccessRecord
+	query := r.access(ctx).Where("connection_id = ? AND kind = ? AND status = ? AND task_id IS NULL AND decided_at >= ?", like.ConnectionID, like.Kind, connection.StatusApproved, since)
+	for column, value := range map[string]any{"chat_id": like.ChatID, "object_id": like.ObjectID, "server_id": like.ServerID, "folder": like.Folder} {
+		query = query.Where(column+" = ?", value)
+	}
+	return &row, common.StoreError(query.Order("decided_at").Take(&row).Error)
+}
+
 func (r *Repository) Granted(ctx context.Context, connectionID uuid.UUID, kind string) ([]uuid.UUID, error) {
 	ids := []uuid.UUID{}
 	err := r.db.WithContext(ctx).Table("connection.access_requests").

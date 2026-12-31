@@ -78,6 +78,10 @@ type AccessRecord struct {
 	ObjectID      *uuid.UUID
 	ObjectName    *string
 	Folder        *string
+	ServerID      *uuid.UUID // of an account
+	ServerName    *string
+	TaskID        *uuid.UUID // that wants to use the account
+	TaskTitle     *string
 	Reason        string
 	Status        string
 	DecidedByID   *uuid.UUID
@@ -133,6 +137,11 @@ type Repository interface {
 	PendingAccess(ctx context.Context, owner *uuid.UUID) ([]AccessRecord, error)
 	// DecideAccess stores the answer unless there is one already.
 	DecideAccess(ctx context.Context, r *AccessRecord) (bool, error)
+	// MoveAccess changes the status of a request that still has the status from.
+	MoveAccess(ctx context.Context, id uuid.UUID, from, to string) (bool, error)
+	// ApprovedAccess returns the oldest request that asks for the same as like, for no
+	// task, and that a person approved since then.
+	ApprovedAccess(ctx context.Context, like *AccessRecord, since time.Time) (*AccessRecord, error)
 	// Granted returns the sessions and task lists that a person opened to a connection.
 	Granted(ctx context.Context, connectionID uuid.UUID, kind string) ([]uuid.UUID, error)
 }

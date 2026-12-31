@@ -105,6 +105,22 @@ Command non-interaktif, misalnya dari MCP. stdout, stderr, stdin, dan exit code 
 
 `script` menggantikan `argv` untuk menjalankan teks PowerShell, atau teks sh di Linux.
 
+### `jentera-ai-profiles`
+
+Profil Codex dan Claude Code yang boleh dipakai Jentera ini, dari prioritas tertinggi. Pemilik komputer mengaturnya di aplikasi Jentera, di halaman Komputer ini, terpisah untuk setiap Jentera. Yang tidak diizinkan tidak disebut.
+
+```json
+{ "profiles": [
+  { "id": "7f0c...", "provider": "claude", "name": "Claude kantor", "own": false, "note": "Jangan sering dipakai", "ask_first": true }
+] }
+```
+
+- `own` true adalah login yang sudah ada di komputer itu ("Bawaan"), yang dibaca CLI dari tempatnya sendiri. Jentera memakainya, dan tidak pernah mengubahnya.
+- Login profil lain ada di folder `.jentera/ai/ID` di home, yang dipakai sebagai `CODEX_HOME` atau `CLAUDE_CONFIG_DIR`. Folder itu dipakai bersama oleh semua Jentera yang diizinkan, jadi cukup login sekali.
+- Jentera membacanya setiap kali tersambung, setiap kali Agent mengabarkan perubahan, dan sekali lagi tepat sebelum memulai agent AI. Izin yang dicabut mencegah sesi baru; sesi yang berjalan tidak dihentikan.
+- Agent lama menjawab 127. Untuk itu Jentera tetap memakai cara lama: login yang sudah ada langsung muncul dan menyala.
+- Daftar ini mengatur apa yang dilakukan Jentera, bukan batas keamanan. AI yang boleh membuka terminal di komputer itu tetap bisa menjalankan CLI sendiri.
+
 ## Kendali dari PC
 
 Orang di depan PC bisa mengambil kendali terminal yang dibuka Jentera. Setiap kali ia mengambil, melepas, atau mengubah ukurannya, Agent membuka channel `jentera-control@jentera` dengan data tambahan:

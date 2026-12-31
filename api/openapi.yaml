@@ -1713,7 +1713,8 @@ paths:
       summary: Beri akses
       description: |
         Butuh `mcp:manage`. Untuk `server` dan `folder`, akses koneksi ditambah. Untuk `session` dan `task_list`,
-        hanya objek itu yang dibuka. Untuk `handover`, kendali sesi pindah dari user ke chat itu.
+        hanya objek itu yang dibuka. Untuk `handover`, kendali sesi pindah dari user ke chat itu. Untuk `account`, AI boleh
+        memakai akun itu satu kali dalam 24 jam, atau untuk satu tugas; izin koneksinya tidak berubah.
         `409 already_decided` kalau sudah dijawab.
       responses:
         "200": { $ref: "#/components/responses/AccessRequest" }
@@ -2019,6 +2020,8 @@ paths:
                 label: { type: string, minLength: 1, maxLength: 50 }
                 email: { type: string, maxLength: 254, description: Hanya penanda }
                 kind: { $ref: "#/components/schemas/AIAccountKind" }
+                note: { type: string, maxLength: 500, description: "Catatan pemakaian, misalnya \"jangan sering dipakai\"" }
+                ask_first: { type: boolean, default: false }
                 max_sessions: { type: integer, minimum: 1, maximum: 20, default: 1 }
                 server_ids: { type: array, items: { type: string, format: uuid } }
       responses:
@@ -2043,7 +2046,7 @@ paths:
       summary: Ubah akun
       description: |
         Pemilik akun, atau `settings:manage`. Field yang tidak dikirim tidak berubah. Mematikan model atau server hanya mencegah
-        sesi baru; sesi yang berjalan tidak dihentikan dan akunnya tidak diganti.
+        sesi baru; sesi yang berjalan tidak dihentikan dan akunnya tidak diganti. Untuk akun dengan `managed` lihat `AIAccount`.
       requestBody:
         required: true
         content:
@@ -2053,6 +2056,8 @@ paths:
               properties:
                 label: { type: string, minLength: 1, maxLength: 50 }
                 email: { type: string, maxLength: 254 }
+                note: { type: string, maxLength: 500 }
+                ask_first: { type: boolean }
                 max_sessions: { type: integer, minimum: 1, maximum: 20 }
                 server_ids: { type: array, description: Server yang boleh memakai akun ini. Mengganti daftar lama., items: { type: string, format: uuid } }
                 models:
@@ -2270,6 +2275,7 @@ paths:
         Butuh `settings:manage`, atau pemilik dari setiap akun yang diubah. Mematikan akun hanya mencegah sesi baru.
         Urutan `account_ids` adalah prioritas di server ini. Akun pertama dari setiap provider menjadi pilihan awal saat user memulai
         sesi. Leader mendapat urutan ini lewat MCP sebagai data, dan tetap memilih sendiri. Sesi yang berjalan tidak pernah berpindah akun.
+        `409 managed_by_computer` kalau akun dengan `managed` ditambah, dihapus, dipindah, atau tidak di depan.
       requestBody:
         required: true
         content:
@@ -2284,6 +2290,7 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /v1/servers/{id}/ai/install:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -2990,18 +2997,28 @@ components:
         expires_at: { type: string, format: date-time }
     AccessRequest:
       type: object
-      required: [id, connection, chat, kind, server, folder, session, task_list, reason, status, decided_by, decided_at, created_at]
+      required: [id, connection, chat, kind, server, folder, session, task_list, account, task, reason, status, decided_by, decided_at, created_at]
       properties:
         id: { type: string, format: uuid }
         connection: { $ref: "#/components/schemas/Ref" }
         chat: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
-        kind: { type: string, enum: [server, folder, session, task_list, handover] }
+        kind:
+          type: string
+          enum: [server, folder, session, task_list, handover, account]
+          description: |
+            `account` berarti AI mau memakai `account` sekali, di `server` dan `folder`, untuk `task` kalau ada. Permintaan ini
+            muncul untuk akun dengan `ask_first`.
         server: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         folder: { type: [string, "null"] }
         session: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         task_list: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        account: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        task: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         reason: { type: string, description: "Pernyataan AI, bukan bukti" }
-        status: { type: string, enum: [pending, approved, denied] }
+        status:
+          type: string
+          enum: [pending, approved, denied, used, withdrawn]
+          description: "`used` izin sekali pakai yang sudah dipakai, `withdrawn` permintaan yang tidak perlu dijawab lagi"
         decided_by: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         decided_at: { type: [string, "null"], format: date-time }
         created_at: { type: string, format: date-time }
@@ -3108,8 +3125,9 @@ components:
           type: [string, "null"]
           description: |
             Hanya untuk `queued`: `tasks` menunggu tugas lain, `account` akun penuh, `parallel` batas paralel tercapai,
-            `server` server terputus, `paused` daftar dijeda, `stopped` AI sedang dihentikan, `access` akses koneksi berubah.
-          enum: [tasks, account, parallel, server, paused, stopped, access, null]
+            `server` server terputus, `paused` daftar dijeda, `stopped` AI sedang dihentikan, `access` akses koneksi berubah,
+            `approval` menunggu user mengizinkan akun yang harus ditanyakan dulu (lihat `ask_first` di `AIAccount`).
+          enum: [tasks, account, parallel, server, paused, stopped, access, approval, null]
         attempt: { type: integer, description: "0 sebelum mulai, 1 untuk percobaan pertama" }
         session:
           description: Terminal percobaan terakhir. Ditutup sendiri setelah agent selesai.
@@ -3164,7 +3182,8 @@ components:
         `subscription` langganan pribadi, `team` akun dari paket tim, `api_key` API key perusahaan. `builtin` login Codex atau
         Claude Code yang sudah ada di mesin itu ("Bawaan"). Jentera membuatnya sendiri saat menemukannya, tidak bisa dibuat lewat API,
         hanya bisa dipakai di `machine`, dan hanya oleh pemiliknya. Login dan pengaturannya tidak pernah diubah Jentera, jadi login,
-        logout, API key, dan hapus dijawab `409 builtin_account`. Mematikannya lewat `PUT /v1/servers/{id}/ai`.
+        logout, API key, dan hapus dijawab `409 builtin_account`. Mematikannya lewat `PUT /v1/servers/{id}/ai`. Di komputer dengan
+        aplikasi Jentera yang mengatur profilnya sendiri, login ini baru muncul setelah diizinkan di sana (lihat `managed` di `AIAccount`).
     AILoginStatus:
       type: string
       enum: [logged_in, other_account, logged_out, expired, cli_missing, disconnected, unknown]
@@ -3176,9 +3195,10 @@ components:
         (`PATCH` akun dengan `email` dari server itu). Sesi yang berjalan tidak dihentikan.
     AIAccountServer:
       type: object
-      required: [server, status, email, method, expires_at, key_last4, installed_by, installed_at, checked_at, token_command]
+      required: [server, priority, status, email, method, expires_at, key_last4, installed_by, installed_at, checked_at, token_command]
       properties:
         server: { $ref: "#/components/schemas/Ref" }
+        priority: { type: integer, description: "Urutan akun ini di server itu, mulai dari 1" }
         status: { $ref: "#/components/schemas/AILoginStatus" }
         email: { type: [string, "null"], description: "Email yang login menurut CLI resmi. null berarti CLI tidak menyebutnya, jadi kecocokannya tidak bisa dicek." }
         method:
@@ -3220,16 +3240,25 @@ components:
         measured_at: { type: string, format: date-time }
     AIAccount:
       type: object
-      required: [id, provider, label, email, kind, machine, plan, owner, can_manage, can_use, max_sessions, models, default_model, servers, active, queued, chat_connections, limits, today, created_at]
+      required: [id, provider, label, email, kind, note, ask_first, machine, managed, plan, owner, can_manage, can_use, max_sessions, models, default_model, servers, active, queued, chat_connections, limits, today, created_at]
       properties:
         id: { type: string, format: uuid }
         provider: { $ref: "#/components/schemas/AIProvider" }
         label: { type: string }
         email: { type: string, description: Bisa kosong }
         kind: { $ref: "#/components/schemas/AIAccountKind" }
+        note: { type: string, description: "Catatan pemakaian dari pemiliknya, untuk orang dan untuk AI ketua. Berlaku di semua server. Kosong kalau tidak ada." }
+        ask_first: { type: boolean, description: "AI harus meminta izin user setiap kali mau memakai akun ini. Sesi yang dimulai user sendiri tidak ditanya." }
         machine:
-          description: Mesin tempat login `builtin` ditemukan. null untuk jenis lain.
+          description: Satu-satunya mesin tempat akun ini bisa dipakai, untuk `builtin` dan `managed`. null untuk yang lain.
           oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        managed:
+          type: boolean
+          description: |
+            Profil ini diatur di aplikasi Jentera di `machine`, di halaman Komputer ini. Nama, catatan, `ask_first`, urutan, izin,
+            dan loginnya hanya bisa diubah di sana; dari sini dijawab `409 managed_by_computer`. Yang tetap bisa diubah
+            adalah `max_sessions`, `models`, dan `default_model`. Akun yang izinnya dicabut di sana tetap ada tanpa `servers`,
+            dan baru saat itu bisa dihapus.
         plan: { type: [string, "null"], description: "Paket menurut CLI, misalnya `max` atau `plus`. null kalau CLI tidak menyebutnya." }
         owner:
           description: null untuk `api_key`, yang dipakai bersama, dan untuk `builtin` di server yang pendaftarnya tidak diketahui
@@ -3322,15 +3351,18 @@ components:
           type: array
           description: |
             Semua akun yang bisa dipakai di server ini, dengan `enabled`. Yang aktif lebih dulu, sesuai urutan prioritas server ini.
-            Tidak ada urutan prioritas global.
+            Tidak ada urutan prioritas global. Akun dengan `managed` selalu di depan, sesuai urutan di komputernya.
           items:
             type: object
-            required: [id, provider, label, kind, enabled, can_manage, can_use, status]
+            required: [id, provider, label, kind, note, ask_first, managed, enabled, can_manage, can_use, status]
             properties:
               id: { type: string, format: uuid }
               provider: { $ref: "#/components/schemas/AIProvider" }
               label: { type: string }
               kind: { $ref: "#/components/schemas/AIAccountKind" }
+              note: { type: string }
+              ask_first: { type: boolean }
+              managed: { type: boolean }
               enabled: { type: boolean }
               can_manage: { type: boolean }
               can_use: { type: boolean }

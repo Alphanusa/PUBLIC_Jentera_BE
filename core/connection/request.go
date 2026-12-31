@@ -2,6 +2,7 @@ package connection
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -19,13 +20,21 @@ const (
 	KindSession  = "session"
 	KindTaskList = "task_list"
 	KindHandover = "handover" // a session that a user is typing in
+	KindAccount  = "account"  // one use of an AI account that has to be asked for
 )
 
 const (
 	StatusPending  = "pending"
 	StatusApproved = "approved"
 	StatusDenied   = "denied"
+	// StatusUsed is after the one use that a person allowed.
+	StatusUsed = "used"
+	// StatusWithdrawn is when the answer does not matter any more.
+	StatusWithdrawn = "withdrawn"
 )
+
+// keepApproval is how long a person's yes to one use of an account waits for that use.
+const keepApproval = 24 * time.Hour
 
 // maxPending is per connection, so a loop cannot bury the real requests.
 const maxPending = 20
@@ -40,6 +49,8 @@ type AccessRequest struct {
 	Folder     *string    `json:"folder"`
 	Session    *core.Ref  `json:"session"`
 	TaskList   *core.Ref  `json:"task_list"`
+	Account    *core.Ref  `json:"account"`
+	Task       *core.Ref  `json:"task"` // that wants to use the account
 	Reason     string     `json:"reason"`
 	Status     string     `json:"status"`
 	DecidedBy  *core.Ref  `json:"decided_by"`
@@ -49,7 +60,8 @@ type AccessRequest struct {
 
 func viewAccess(r *AccessRecord) *AccessRequest {
 	v := &AccessRequest{ID: r.ID, Connection: core.Ref{ID: r.ConnectionID, Name: r.ConnectionLabel}, Chat: core.RefOf(r.ChatID, r.ChatLabel), Kind: r.Kind,
-		Folder: r.Folder, Reason: r.Reason, Status: r.Status, DecidedBy: core.RefOf(r.DecidedByID, r.DecidedByName), DecidedAt: r.DecidedAt, CreatedAt: r.CreatedAt}
+		Folder: r.Folder, Reason: r.Reason, Status: r.Status, DecidedBy: core.RefOf(r.DecidedByID, r.DecidedByName), DecidedAt: r.DecidedAt, CreatedAt: r.CreatedAt,
+		Server: core.RefOf(r.ServerID, r.ServerName), Task: core.RefOf(r.TaskID, r.TaskTitle)}
 	object := core.RefOf(r.ObjectID, r.ObjectName)
 	switch r.Kind {
 	case KindServer:
@@ -58,33 +70,61 @@ func viewAccess(r *AccessRecord) *AccessRequest {
 		v.Session = object
 	case KindTaskList:
 		v.TaskList = object
+	case KindAccount:
+		v.Account = object
 	}
 	return v
 }
 
 func same[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
 
+// Ask is what an AI asks for.
+type Ask struct {
+	Kind   string
+	Object *core.Ref
+	Folder *string
+	Server *core.Ref // where it wants to use an account
+	Task   *core.Ref // for which it does
+	Reason string
+}
+
+func (a Ask) record(connectionID uuid.UUID, chat *core.Ref) *AccessRecord {
+	row := &AccessRecord{ID: core.NewID(), ConnectionID: connectionID, Kind: a.Kind, Folder: a.Folder, Reason: a.Reason, Status: StatusPending, CreatedAt: time.Now()}
+	if chat != nil {
+		row.ChatID = &chat.ID
+	}
+	if a.Object != nil {
+		row.ObjectID, row.ObjectName = &a.Object.ID, &a.Object.Name
+	}
+	if a.Server != nil {
+		row.ServerID, row.ServerName = &a.Server.ID, &a.Server.Name
+	}
+	if a.Task != nil {
+		row.TaskID, row.TaskTitle = &a.Task.ID, &a.Task.Name
+	}
+	return row
+}
+
+func (r *AccessRecord) asks(other *AccessRecord) bool {
+	return r.Kind == other.Kind && same(r.ObjectID, other.ObjectID) && same(r.Folder, other.Folder) && same(r.ChatID, other.ChatID) &&
+		same(r.ServerID, other.ServerID) && same(r.TaskID, other.TaskID)
+}
+
 // RequestAccess asks the owner of the connection for more. The same request twice is
 // one. The caller has checked that the object exists.
-func (s *Service) RequestAccess(ctx context.Context, g *Grant, chat *core.Ref, kind string, object *core.Ref, folder *string, reason string) (*AccessRequest, error) {
+func (s *Service) RequestAccess(ctx context.Context, g *Grant, chat *core.Ref, ask Ask) (*AccessRequest, error) {
 	open, err := s.repo.PendingAccess(ctx, &g.Connection.OwnerID)
 	if err != nil {
 		return nil, err
 	}
-	row := &AccessRecord{ID: core.NewID(), ConnectionID: g.Connection.ID, Kind: kind, Folder: folder, Reason: reason, Status: StatusPending, CreatedAt: time.Now()}
-	if chat != nil {
-		row.ChatID = &chat.ID
-	}
-	if object != nil {
-		row.ObjectID, row.ObjectName = &object.ID, &object.Name
-	}
+	row := ask.record(g.Connection.ID, chat)
 	mine := 0
 	for i := range open {
 		if open[i].ConnectionID != g.Connection.ID {
 			continue
 		}
 		mine++
-		if open[i].Kind == kind && same(open[i].ObjectID, row.ObjectID) && same(open[i].Folder, folder) && same(open[i].ChatID, row.ChatID) {
+		if open[i].asks(row) {
 			return viewAccess(&open[i]), nil
 		}
 	}
@@ -94,13 +134,8 @@ func (s *Service) RequestAccess(ctx context.Context, g *Grant, chat *core.Ref, k
 	if err := s.repo.CreateAccess(ctx, row); err != nil {
 		return nil, err
 	}
-	details := map[string]any{"kind": kind, "reason": reason}
-	if object != nil {
-		details["object"] = object
-	}
-	if folder != nil {
-		details["folder"] = *folder
-	}
+	details := row.details()
+	details["reason"] = ask.Reason
 	s.audit.Record(ctx, audit.Entry{Action: "access.request", Details: details})
 	s.changed("access_request.updated", row.ID)
 	if row, err = s.repo.FindAccess(ctx, row.ID); err != nil {
@@ -111,6 +146,55 @@ func (s *Service) RequestAccess(ctx context.Context, g *Grant, chat *core.Ref, k
 		s.asked(ctx, row.OwnerID, request)
 	}
 	return request, nil
+}
+
+func (r *AccessRecord) details() map[string]any {
+	details := map[string]any{"kind": r.Kind}
+	if object := core.RefOf(r.ObjectID, r.ObjectName); object != nil {
+		details["object"] = object
+	}
+	if r.Folder != nil {
+		details["folder"] = *r.Folder
+	}
+	if server := core.RefOf(r.ServerID, r.ServerName); server != nil {
+		details["server"] = server
+	}
+	if task := core.RefOf(r.TaskID, r.TaskTitle); task != nil {
+		details["task"] = task
+	}
+	return details
+}
+
+// Use uses up the approval for one use of an account, or returns uuid.Nil without one.
+func (s *Service) Use(ctx context.Context, g *Grant, chat *core.Ref, ask Ask) (uuid.UUID, error) {
+	for {
+		row, err := s.repo.ApprovedAccess(ctx, ask.record(g.Connection.ID, chat), time.Now().Add(-keepApproval))
+		if errors.Is(err, core.ErrNotFound) {
+			return uuid.Nil, nil
+		}
+		if err != nil {
+			return uuid.Nil, err
+		}
+		// Another call may have taken it since.
+		if ok, err := s.repo.MoveAccess(ctx, row.ID, StatusApproved, StatusUsed); ok || err != nil {
+			return row.ID, err
+		}
+	}
+}
+
+// Unused gives an approval back that Use took, when nothing came of the use.
+func (s *Service) Unused(ctx context.Context, id uuid.UUID) error {
+	_, err := s.repo.MoveAccess(ctx, id, StatusUsed, StatusApproved)
+	return err
+}
+
+// Withdraw takes back a request whose answer does not matter any more.
+func (s *Service) Withdraw(ctx context.Context, id uuid.UUID) error {
+	ok, err := s.repo.MoveAccess(ctx, id, StatusPending, StatusWithdrawn)
+	if ok {
+		s.changed("access_request.updated", id)
+	}
+	return err
 }
 
 // AccessStatus returns a request of the connection.
@@ -187,13 +271,8 @@ func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, appro
 		}
 		s.changed("connection.updated", row.ConnectionID)
 	}
-	details := map[string]any{"kind": row.Kind, "connection": core.Ref{ID: row.ConnectionID, Name: row.ConnectionLabel}}
-	if object := core.RefOf(row.ObjectID, row.ObjectName); object != nil {
-		details["object"] = object
-	}
-	if row.Folder != nil {
-		details["folder"] = *row.Folder
-	}
+	details := row.details()
+	details["connection"] = core.Ref{ID: row.ConnectionID, Name: row.ConnectionLabel}
 	s.audit.Record(ctx, audit.Entry{Action: action, Outcome: outcome, Details: details})
 	s.changed("access_request.updated", id)
 	return viewAccess(row), nil

@@ -77,7 +77,7 @@ func (s *Service) loop() {
 				var e core.Event
 				select {
 				case e, open = <-events:
-					if kind, _, _ := strings.Cut(e.Type, "."); kind == "session" || kind == "ai_account" || kind == "server" || kind == "emergency" || kind == "connection" {
+					if kind, _, _ := strings.Cut(e.Type, "."); kind == "session" || kind == "ai_account" || kind == "server" || kind == "emergency" || kind == "connection" || kind == "access_request" {
 						s.Kick()
 					}
 				case <-s.ctx.Done():
@@ -174,6 +174,7 @@ func (s *Service) advance(ctx context.Context, l *ListRecord) error {
 		if t.Status != Queued {
 			continue
 		}
+		asked := t.ApprovalID
 		account, why, err := s.waits(ctx, l, t, grant, done, busy, stopped)
 		if err != nil {
 			return err
@@ -191,7 +192,13 @@ func (s *Service) advance(ctx context.Context, l *ListRecord) error {
 			if err := store(t, Queued); err != nil {
 				return err
 			}
-		} else if t.WaitingFor == nil || *t.WaitingFor != why {
+		} else if why == Failed {
+			t.WaitingFor = nil
+			t.fail("Pemakaian profil " + t.AccountName + " untuk tugas ini ditolak")
+			if err := store(t, Queued); err != nil {
+				return err
+			}
+		} else if t.WaitingFor == nil || *t.WaitingFor != why || !same(t.ApprovalID, asked) {
 			t.WaitingFor = &why
 			if err := store(t, Queued); err != nil {
 				return err
@@ -210,7 +217,7 @@ func (s *Service) advance(ctx context.Context, l *ListRecord) error {
 	return nil
 }
 
-func same(a, b *string) bool { return a == b || a != nil && b != nil && *a == *b }
+func same[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
 
 func (s *Service) notify(ctx context.Context, l *ListRecord, t *Record) {
 	if t != nil && t.Status != WaitingInput && t.Status != WaitingLogin && t.Status != Failed && t.Status != Review {
@@ -219,6 +226,55 @@ func (s *Service) notify(ctx context.Context, l *ListRecord, t *Record) {
 	if grant, err := s.Connections.Look(ctx, l.ConnectionID); err == nil {
 		s.Notify(ctx, grant.Connection.OwnerID, l, t)
 	}
+}
+
+// mayUse tells what an account that has to be asked for makes the task wait for: "" for
+// nothing, and Failed when a person said no.
+func (s *Service) mayUse(ctx context.Context, l *ListRecord, t *Record, g *connection.Grant, account *ai.AccountRecord) (why string, err error) {
+	if !account.AskFirst || t.ApprovedAccountID != nil && *t.ApprovedAccountID == account.ID {
+		return "", nil
+	}
+	if t.ApprovalID != nil {
+		r, err := s.Connections.AccessStatus(ctx, g, *t.ApprovalID)
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			return "", err
+		}
+		if err == nil && r.Account != nil && r.Account.ID == account.ID {
+			switch r.Status {
+			case connection.StatusPending:
+				return ForApproval, nil
+			case connection.StatusApproved:
+				t.ApprovalID, t.ApprovedAccountID = nil, &account.ID
+				return "", nil
+			case connection.StatusDenied:
+				return Failed, nil
+			}
+		}
+		if err := s.unask(ctx, t); err != nil { // it was about the other account
+			return "", err
+		}
+	}
+	r, err := s.Connections.RequestAccess(acting(ctx, l, g), g, &core.Ref{ID: l.ChatID, Name: l.ChatLabel}, connection.Ask{Kind: connection.KindAccount,
+		Object: &core.Ref{ID: account.ID, Name: account.Label}, Server: &core.Ref{ID: t.ServerID, Name: t.ServerName}, Folder: &t.WorkingDirectory,
+		Task: &core.Ref{ID: t.ID, Name: t.Title}, Reason: t.AccountReason})
+	if core.ErrorCode(err) == "too_many_requests" {
+		return ForApproval, nil // the next look tries again
+	}
+	if err != nil {
+		return "", err
+	}
+	t.ApprovalID = &r.ID
+	return ForApproval, nil
+}
+
+// unask takes back the open question of a task. The caller stores the task.
+func (s *Service) unask(ctx context.Context, t *Record) error {
+	if t.ApprovalID == nil {
+		return nil
+	}
+	id := *t.ApprovalID
+	t.ApprovalID = nil
+	return s.Connections.Withdraw(ctx, id)
 }
 
 // waits tells why a queued task cannot start now, or with which account it can.
@@ -237,12 +293,17 @@ func (s *Service) waits(ctx context.Context, l *ListRecord, t *Record, g *connec
 	if g == nil {
 		return account, ForAccess, nil
 	}
-	if _, err := s.allowed(ctx, g, t, t.AccountID); err != nil {
+	chosen, err := s.allowed(ctx, g, t, t.AccountID)
+	if err != nil {
 		var known *core.APIError
 		if errors.As(err, &known) {
 			return account, ForAccess, nil
 		}
 		return account, "", err
+	}
+	// As early as possible: the person who has to answer may be away later.
+	if why, err := s.mayUse(ctx, l, t, g, chosen); err != nil || why != "" {
+		return account, why, err
 	}
 	switch {
 	case !s.Servers.Connected(t.ServerID):
@@ -263,13 +324,19 @@ func (s *Service) waits(ctx context.Context, l *ListRecord, t *Record, g *connec
 		return t.AccountID, "", err
 	}
 	if t.BackupAccountID != nil {
-		if _, err := s.allowed(ctx, g, t, *t.BackupAccountID); err == nil {
+		if backup, err := s.allowed(ctx, g, t, *t.BackupAccountID); err == nil {
 			full, err := s.full(ctx, *t.BackupAccountID)
 			if err != nil {
 				return account, "", err
 			}
 			if ready, err := s.AI.Ready(ctx, *t.BackupAccountID, t.ServerID, nil); err == nil && ready && !full {
-				return *t.BackupAccountID, "", nil
+				why, err := s.mayUse(ctx, l, t, g, backup)
+				if err != nil || why == ForApproval {
+					return account, why, err
+				}
+				if why == "" {
+					return *t.BackupAccountID, "", nil
+				}
 			}
 		}
 	}
@@ -319,6 +386,9 @@ func (t *Record) prompt() string {
 
 // begin starts the agent of a task. The caller holds mu and stores the list.
 func (s *Service) begin(ctx context.Context, l *ListRecord, t *Record, g *connection.Grant, account uuid.UUID) error {
+	if err := s.unask(ctx, t); err != nil { // about an account that it does not need now
+		return err
+	}
 	now := time.Now()
 	t.Status, t.WaitingFor, t.Error, t.TriedAt = Running, nil, nil, &now
 	t.Attempt++
@@ -340,7 +410,8 @@ func (s *Service) start(ctx context.Context, t Record, v ai.Viewer, account uuid
 		effort = *t.Effort
 	}
 	session, err := s.AI.Run(ctx, v, ai.StartInput{ServerID: t.ServerID, AccountID: account, Model: t.Model, Effort: effort, Name: t.Title, Purpose: "Tugas: " + t.Title,
-		Folder: t.WorkingDirectory, Prompt: t.prompt(), Cols: 120, Rows: 40, Task: &core.Ref{ID: t.ID, Name: t.Title}, Resume: t.Conversation})
+		Folder: t.WorkingDirectory, Prompt: t.prompt(), Cols: 120, Rows: 40, Task: &core.Ref{ID: t.ID, Name: t.Title}, Resume: t.Conversation,
+		Approved: t.ApprovedAccountID != nil && *t.ApprovedAccountID == account})
 	entry := action.Entry{Kind: action.KindPrompt, Server: &core.Ref{ID: t.ServerID, Name: t.ServerName}, Content: t.prompt(), Purpose: "Tugas: " + t.Title}
 	if session != nil {
 		entry.Session = &core.Ref{ID: session.ID, Name: session.Name}
@@ -385,7 +456,7 @@ func (s *Service) refused(t *Record, err error) {
 	case "account_logged_out", "other_account":
 		t.Status, t.Error = WaitingLogin, &known.Message
 		t.Attempt--
-	case "account_full", "server_not_connected":
+	case "account_full", "server_not_connected", ai.CodeAskFirst: // the next look asks
 		t.Status = Queued
 		t.Attempt--
 	case "too_many_sessions":

@@ -138,7 +138,7 @@ func TestAccessRequests(t *testing.T) {
 	viewer := connection.Viewer{ID: f.user.ID}
 	ask := func(kind string, object *core.Ref, folder *string) *connection.AccessRequest {
 		t.Helper()
-		r, err := f.svc.RequestAccess(f.ctx, g, ref, kind, object, folder, "butuh")
+		r, err := f.svc.RequestAccess(f.ctx, g, ref, connection.Ask{Kind: kind, Object: object, Folder: folder, Reason: "butuh"})
 		f.must(err)
 		return r
 	}
@@ -221,10 +221,58 @@ func TestAccessRequests(t *testing.T) {
 		t.Errorf("a request of another connection: %v", err)
 	}
 	for range 30 {
-		_, err = f.svc.RequestAccess(f.ctx, other, nil, connection.KindFolder, nil, ptr("/"+core.NewID().String()), "x")
+		_, err = f.svc.RequestAccess(f.ctx, other, nil, connection.Ask{Kind: connection.KindFolder, Folder: ptr("/" + core.NewID().String()), Reason: "x"})
 	}
 	if core.ErrorCode(err) != "too_many_requests" {
 		t.Errorf("a loop of requests: %v", err)
+	}
+}
+
+// TestAccountApproval gives one use of an AI account at a time.
+func TestAccountApproval(t *testing.T) {
+	f := setup(t)
+	g := f.connect(connection.App{Name: "Codex"}, connection.Access{AllServers: true})
+	chat := f.chat(g, "", "Tugas")
+	ref, viewer := &core.Ref{ID: chat.ID, Name: chat.Label}, connection.Viewer{ID: f.user.ID}
+	ask := connection.Ask{Kind: connection.KindAccount, Object: &core.Ref{ID: core.NewID(), Name: "Kantor"}, Server: &f.server, Folder: ptr("/srv/app"), Reason: "berat"}
+	forTask := ask
+	forTask.Task = &core.Ref{ID: core.NewID(), Name: "Uji"}
+	use := func(ask connection.Ask) uuid.UUID {
+		t.Helper()
+		id, err := f.svc.Use(f.ctx, g, ref, ask)
+		f.must(err)
+		return id
+	}
+	for _, ask := range []connection.Ask{forTask, ask} { // that of a task counts for nothing else
+		r, err := f.svc.RequestAccess(f.ctx, g, ref, ask)
+		f.must(err)
+		if r.Account == nil || r.Account.Name != "Kantor" || r.Server == nil || (r.Task != nil) != (ask.Task != nil) {
+			t.Errorf("%+v", r)
+		}
+		if id := use(ask); id != uuid.Nil {
+			t.Error("a question is no answer")
+		}
+		_, err = f.svc.Decide(f.ctx, viewer, r.ID, true)
+		f.must(err)
+	}
+	elsewhere := ask
+	elsewhere.Folder = ptr("/srv/lain")
+	if id := use(elsewhere); id != uuid.Nil {
+		t.Error("an approval counts in another folder")
+	}
+	id := use(ask)
+	if id == uuid.Nil || use(ask) != uuid.Nil {
+		t.Error("an approval is good for one use")
+	}
+	f.must(f.svc.Unused(f.ctx, id))
+	if use(ask) != id {
+		t.Error("an approval that was given back is gone")
+	}
+	r, err := f.svc.RequestAccess(f.ctx, g, ref, elsewhere)
+	f.must(err)
+	f.must(f.svc.Withdraw(f.ctx, r.ID))
+	if _, err := f.svc.Decide(f.ctx, viewer, r.ID, true); core.ErrorCode(err) != "already_decided" {
+		t.Errorf("a withdrawn request: %v", err)
 	}
 }
 

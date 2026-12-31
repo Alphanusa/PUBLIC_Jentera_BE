@@ -257,6 +257,11 @@ func accessNotification(ownerID uuid.UUID, r *connection.AccessRequest) pushserv
 	switch {
 	case r.Kind == connection.KindHandover && r.Session != nil:
 		title, body = " meminta kendali", "Sesi "+brief(r.Session.Name)
+	case r.Kind == connection.KindAccount && r.Account != nil && r.Server != nil:
+		title, body = " mau memakai profil AI", brief(r.Account.Name)+" di "+brief(r.Server.Name)
+		if r.Task != nil {
+			body += " untuk tugas " + brief(r.Task.Name)
+		}
 	case r.Session != nil:
 		body = "Sesi " + brief(r.Session.Name)
 	case r.Server != nil:

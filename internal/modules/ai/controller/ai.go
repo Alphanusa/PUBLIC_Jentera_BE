@@ -16,6 +16,8 @@ type createAccount struct {
 	Label       string      `json:"label" validate:"required,max=50"`
 	Email       string      `json:"email" validate:"omitempty,email,max=254"`
 	Kind        string      `json:"kind" validate:"omitempty,oneof=subscription team api_key"`
+	Note        string      `json:"note" validate:"max=500"`
+	AskFirst    bool        `json:"ask_first"`
 	MaxSessions int         `json:"max_sessions" validate:"omitempty,min=1,max=20"`
 	ServerIDs   []uuid.UUID `json:"server_ids" validate:"max=1000"`
 }
@@ -28,6 +30,8 @@ type model struct {
 type patchAccount struct {
 	Label        *string              `json:"label" validate:"omitempty,max=50"`
 	Email        *string              `json:"email" validate:"omitempty,email,max=254"`
+	Note         *string              `json:"note" validate:"omitempty,max=500"`
+	AskFirst     *bool                `json:"ask_first"`
 	MaxSessions  *int                 `json:"max_sessions" validate:"omitempty,min=1,max=20"`
 	ServerIDs    *[]uuid.UUID         `json:"server_ids" validate:"omitempty,max=1000"`
 	Models       *[]model             `json:"models" validate:"omitempty,max=100,dive"`
@@ -107,7 +111,7 @@ func Register(api fiber.Router, svc *ai.Service, repo *repository.Repository, au
 		if err := c.Bind().Body(&body); err != nil {
 			return err
 		}
-		account, err := svc.Create(c.Context(), viewer(c), ai.AccountInput{Provider: body.Provider, Label: body.Label, Email: body.Email, Kind: body.Kind, MaxSessions: body.MaxSessions, ServerIDs: body.ServerIDs})
+		account, err := svc.Create(c.Context(), viewer(c), ai.AccountInput{Provider: body.Provider, Label: body.Label, Email: body.Email, Kind: body.Kind, Note: body.Note, AskFirst: body.AskFirst, MaxSessions: body.MaxSessions, ServerIDs: body.ServerIDs})
 		if err != nil {
 			return err
 		}
@@ -122,7 +126,7 @@ func Register(api fiber.Router, svc *ai.Service, repo *repository.Repository, au
 		if err := c.Bind().Body(&body); err != nil {
 			return "", nil, err
 		}
-		change := ai.AccountChange{Label: body.Label, Email: body.Email, MaxSessions: body.MaxSessions, ServerIDs: body.ServerIDs, DefaultModel: body.DefaultModel.Pointer()}
+		change := ai.AccountChange{Label: body.Label, Email: body.Email, Note: body.Note, AskFirst: body.AskFirst, MaxSessions: body.MaxSessions, ServerIDs: body.ServerIDs, DefaultModel: body.DefaultModel.Pointer()}
 		if body.Models != nil {
 			models := make([]ai.Model, len(*body.Models))
 			for i, m := range *body.Models {

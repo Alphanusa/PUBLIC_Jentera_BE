@@ -140,7 +140,7 @@ func (s *Server) task(ctx context.Context, c *call, text string, own bool) (*tas
 func (s *Server) addTasks() {
 	add(s, tool{name: "create_tasks", title: "Create tasks", about: "Divides work into tasks, each done by a new Codex or Claude Code. Jentera starts a task when those in its depends_on are done, also after this chat has ended. " +
 		"Make tasks small: one clear result that can be checked, and no two that change the same files at the same time. Tasks that change code in parallel need a git worktree and branch each; make those first with exec_command. " +
-		"You choose the account and model for every task from list_ai_accounts and list_models; Jentera never replaces them. With check_command a task is done when that command succeeds. Without one it waits for your record_task_update, and so do the tasks after it.", destroys: true},
+		"You choose the account and model for every task from list_ai_accounts and list_models; Jentera never replaces them. A task with an account that has ask_first waits until the user allows it; Jentera asks them. With check_command a task is done when that command succeeds. Without one it waits for your record_task_update, and so do the tasks after it.", destroys: true},
 		func(ctx context.Context, c *call, in struct {
 			controller
 			IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"any unique text; repeating the call with the same key returns the first list instead of making another"`
