@@ -159,7 +159,7 @@ func (c *Conn) Exec(ctx context.Context, in ExecInput, stdout, stderr io.Writer)
 		// processes when the channel closes.
 		if session.Signal(ssh.SIGTERM) == nil && !c.Agent {
 			select {
-			case <-done:
+			case <-done: //nolint:errcheck // The caller gets ctx.Err() below, however the command ended.
 			case <-time.After(killWait):
 				_ = session.Signal(ssh.SIGKILL)
 			}

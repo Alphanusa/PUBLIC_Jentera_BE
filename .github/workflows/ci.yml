@@ -84,15 +84,25 @@ jobs:
 
   docker:
     name: Docker image
+    # The main branch publishes the image, so only after everything else passed.
+    needs: [test, lint, e2e, openapi]
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/alphanusa/jentera-backend
     steps:
       - uses: actions/checkout@v7
       - name: Build
-        run: docker build -t jentera:ci .
+        # The label gives this repository control of the package.
+        run: >-
+          docker build -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA"
+          --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
       - name: Runs as the unprivileged app user, with the agent files
         run: |
-          test "$(docker run --rm --entrypoint id jentera:ci -un)" = app
-          docker run --rm --entrypoint cat jentera:ci agent/versi
+          test "$(docker run --rm --entrypoint id "$IMAGE" -un)" = app
+          docker run --rm --entrypoint cat "$IMAGE" agent/versi
       - name: Starts with docker compose and stops cleanly
         env:
           COMPOSE_FILE: docker-compose.example.yml
@@ -100,14 +110,20 @@ jobs:
           cp .env.example .env
           sed -i -e "s|^SECRET_KEY=.*|SECRET_KEY=$(openssl rand -base64 48)|" -e 's|^OIDC_ISSUER=.*|OIDC_ISSUER=https://login.example.com/oidc|' \
             -e 's/^OIDC_CLIENT_ID=.*/OIDC_CLIENT_ID=ci/' -e 's/^OIDC_CLIENT_SECRET=.*/OIDC_CLIENT_SECRET=ci/' .env
-          docker compose up -d --build
-          for i in $(seq 1 60); do curl -sf http://127.0.0.1:8080/readyz && break; sleep 1; done
-          curl -fsS http://127.0.0.1:8080/readyz
+          docker compose up -d --wait app
+          docker compose exec -T app wget -qO- http://127.0.0.1:8080/readyz
           docker compose stop app
           test "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq app)")" = 0
       - name: Logs
         if: failure()
         run: docker compose -f docker-compose.example.yml logs
+      - name: Push to ghcr.io
+        if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push --all-tags "$IMAGE"
 
   openapi:
     name: OpenAPI spec

@@ -1,9 +1,16 @@
 services:
-  app:
-    build: .
+  # The pages, which also passes API paths to app (PUBLIC_Jentera_FE).
+  web:
+    image: ghcr.io/alphanusa/jentera-frontend:latest
     ports:
-      # Only for the reverse proxy on this host.
+      # Only for the reverse proxy on this host, which adds HTTPS.
       - "127.0.0.1:8080:8080"
+    depends_on:
+      - app
+    restart: unless-stopped
+
+  app:
+    image: ghcr.io/alphanusa/jentera-backend:latest
     depends_on:
       postgres:
         condition: service_healthy

@@ -248,7 +248,10 @@ func output(ctx context.Context, conn Runner, in server.ExecInput) (string, erro
 	var stdout bytes.Buffer
 	var stderr tail
 	code, err := conn.Exec(ctx, in, &stdout, &stderr)
-	if err == nil && code != 0 {
+	if err != nil {
+		return "", err // a command that ctx cut off may still be writing to stdout
+	}
+	if code != 0 {
 		err = fmt.Errorf("exit code %d: %s", code, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), err
