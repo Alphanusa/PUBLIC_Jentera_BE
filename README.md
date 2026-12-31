@@ -83,8 +83,16 @@ Penyedia lain bisa dipakai kalau access token-nya berupa JWT dengan `aud` berisi
 cp .env.example .env
 openssl rand -base64 48      # untuk SECRET_KEY
 cp docker-compose.example.yml docker-compose.yml
-docker compose up -d --build
+docker compose up -d
 ```
+
+Compose mengambil image jadi dari GitHub Container Registry: `ghcr.io/alphanusa/jentera-backend` dan `ghcr.io/alphanusa/jentera-frontend`, keduanya untuk linux/amd64. Server hanya butuh `docker-compose.yml` dan `.env`, tanpa clone repo. CI membuat image baru setiap ada perubahan di branch utama. Untuk memperbarui:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+Setiap image juga punya tag berupa SHA commit-nya. Untuk memakai versi tertentu, ganti `latest` dengan SHA itu.
 
 - **Simpan salinan `SECRET_KEY`.** Kunci SSH semua server dienkripsi dengannya. Kalau hilang atau diganti, semua server harus dipasang ulang.
 - **Jalankan satu Jentera saja untuk satu database.** Koneksi SSH dan terminal ada di dalam prosesnya.
@@ -92,26 +100,28 @@ docker compose up -d --build
 
 ### 3. Reverse proxy
 
-Web dan API memakai satu alamat, yaitu `PUBLIC_URL`. Proxy mengirim `/v1`, `/s`, `/agent`, `/mcp`, `/oauth`, dan `/.well-known/oauth-*` ke API, dan sisanya ke frontend. `/v1/events`, `/v1/sessions/{id}/terminal`, dan `/v1/agent/connect` memakai WebSocket. Contoh nginx:
+Proxy menerima HTTPS untuk `PUBLIC_URL` dan mengirim semuanya ke `127.0.0.1:8080`, yaitu service `web`. Service itu menyajikan halaman web dan meneruskan path API (`/v1`, `/s`, `/agent`, `/mcp`, `/oauth`, dan `/.well-known/oauth-*`) ke backend. `/v1/events`, `/v1/sessions/{id}/terminal`, dan `/v1/agent/connect` memakai WebSocket. Contoh nginx:
 
 ```nginx
-location ~ ^/((v1|s|agent|oauth)/|mcp$|\.well-known/oauth-) {
+location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
+    proxy_set_header Host $host;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_upgrade;  # dari map $http_upgrade
     # Timpa, jangan tambahkan: API memercayai header ini sebagai IP client.
     proxy_set_header X-Real-IP $remote_addr;
     proxy_read_timeout 120s;                          # ping dikirim setiap 30 detik
+    client_max_body_size 5m;
 }
 ```
 
 ```bash
 TRUSTED_PROXY_HEADER=X-Real-IP
-TRUSTED_PROXIES=172.16.0.0/12   # IP atau CIDR proxy, dipisah koma
+TRUSTED_PROXIES=172.16.0.0/12   # jaringan Docker, tempat service web; dipisah koma
 ```
 
-Tanpa `TRUSTED_PROXIES`, siapa pun yang bisa membuka port API langsung bisa memalsukan IP-nya. Jangan membuka port API dan `METRICS_PORT` ke internet. Pasang HSTS di proxy.
+Tanpa `TRUSTED_PROXIES`, siapa pun yang bisa membuka port API langsung bisa memalsukan IP-nya. Jangan membuka port `web`, port API, dan `METRICS_PORT` langsung ke internet. Pasang HSTS di proxy.
 
 ChatGPT dan Claude di web harus bisa membuka `/mcp`, `/oauth/token`, `/oauth/register`, `/oauth/revoke`, dan `/.well-known/oauth-*` dari internet. Halaman lain, termasuk login dan persetujuan koneksi, dibuka dari browser user, jadi boleh tetap di VPN.
 
