@@ -3,7 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
-	"fmt"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +13,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/action"
 	"github.com/alphanusa/public_jentera_be/core/connection"
+	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 )
 
@@ -239,7 +240,7 @@ func (s *Server) addSessions() {
 		ServerID         string `json:"server_id"`
 		Name             string `json:"name" jsonschema:"short name of the terminal, for the user"`
 		Purpose          string `json:"purpose,omitempty" jsonschema:"what you will do in it, for the user"`
-		WorkingDirectory string `json:"working_directory,omitempty" jsonschema:"full path of an existing folder; empty is the home folder"`
+		WorkingDirectory string `json:"working_directory,omitempty" jsonschema:"full path of an existing folder; empty is the work folder of this chat, which Jentera makes"`
 		Cols             int    `json:"cols,omitempty" jsonschema:"default 120"`
 		Rows             int    `json:"rows,omitempty" jsonschema:"default 40"`
 	}
@@ -255,7 +256,7 @@ func (s *Server) addSessions() {
 			if in.Name = strings.TrimSpace(in.Name); in.Name == "" || len([]rune(in.Name)) > 100 {
 				return nil, bad("name is needed, with at most 100 characters")
 			}
-			folder, err := workFolder(c, in.WorkingDirectory)
+			folder, err := s.workFolder(ctx, c, server, in.WorkingDirectory)
 			if err != nil {
 				return nil, err
 			}
@@ -534,17 +535,18 @@ func (s *Server) look(ctx context.Context, t *terminal.Terminal, from string, sc
 	return result, nil
 }
 
-// workFolder checks the folder that a terminal or command starts in. The shell can leave
-// it, so folders of a connection only bind the file tools; the page where the user sets
-// them says so.
-func workFolder(c *call, folder string) (string, error) {
-	if folder == "" {
-		if folders := c.Connection.Access.Folders; len(folders) > 0 {
-			return "", core.NewError(400, "working_directory_required", fmt.Sprintf("This connection works in these folders only, so name one: %s", strings.Join(folders, ", ")))
-		}
-		return "", nil
+// workFolder returns the folder that a terminal, command, or agent starts in: the one that
+// the model named, or else the one of the chat, which it makes. The shell can leave it, so
+// folders of a connection only bind the file tools; the page where the user sets them says so.
+func (s *Server) workFolder(ctx context.Context, c *call, on *server.Server, folder string) (string, error) {
+	if folder != "" {
+		return c.Path(folder, on.ProjectFolder)
 	}
-	return c.Path(folder)
+	folder = path.Join(on.ProjectFolder, c.folder)
+	if _, err := c.Path(folder, on.ProjectFolder); errors.Is(err, connection.ErrFolder) {
+		return "", core.NewError(400, "working_directory_required", "This connection works in these folders only, so name one: "+strings.Join(c.Folders(on.ProjectFolder), ", "))
+	}
+	return folder, s.Servers.MakeFolder(ctx, on.ID, folder)
 }
 
 func size(cols, rows int) (int, int, error) {

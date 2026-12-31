@@ -19,6 +19,9 @@ const (
 	Agent    = "agent"    // run Codex and Claude Code; needs Terminal
 )
 
+// ProjectFolder among the folders of an Access is the project folder of each server.
+const ProjectFolder = "project_folder"
+
 // Access is what the owner gave a connection.
 type Access struct {
 	AllServers   bool        `json:"all_servers"`
@@ -39,12 +42,15 @@ func (a Access) clean() (Access, error) {
 	}
 	folders := []string{}
 	for _, folder := range a.Folders {
-		folder, ok := cleanPath(folder)
+		plain, ok := cleanPath(folder)
+		if folder == ProjectFolder {
+			plain, ok = folder, true
+		}
 		if !ok {
 			return a, core.NewError(http.StatusBadRequest, "bad_folder", "Folder harus berupa path lengkap, seperti /srv/proyek")
 		}
-		if !slices.Contains(folders, folder) {
-			folders = append(folders, folder)
+		if !slices.Contains(folders, plain) {
+			folders = append(folders, plain)
 		}
 	}
 	a.Folders = folders
@@ -96,6 +102,9 @@ func cutDrive(p string) (drive, rest string, ok bool) {
 }
 
 func within(p, folder string) bool {
+	if folder == "" { // a project folder that is not known
+		return false
+	}
 	if _, _, ok := cutDrive(folder); ok { // Windows does not tell case apart
 		p, folder = strings.ToLower(p), strings.ToLower(folder)
 	}
@@ -145,14 +154,24 @@ func (g *Grant) Server(id uuid.UUID) bool {
 	return g.Owner.Has(permission.ServerRead) && (a.AllServers || slices.Contains(a.ServerIDs, id))
 }
 
-// Path returns p in its plain form if it lies in a folder of the connection. Links on
-// the server are for the caller to look at.
-func (g *Grant) Path(p string) (string, error) {
+// Folders returns the folders that the connection may use on a server with this project
+// folder. None means all.
+func (g *Grant) Folders(project string) []string {
+	folders := slices.Clone(g.Connection.Access.Folders)
+	if at := slices.Index(folders, ProjectFolder); at >= 0 {
+		folders[at] = project
+	}
+	return folders
+}
+
+// Path returns p in its plain form if it lies in a folder of the connection on a server
+// with this project folder. Links on the server are for the caller to look at.
+func (g *Grant) Path(p, project string) (string, error) {
 	p, err := CleanPath(p)
 	if err != nil {
 		return "", err
 	}
-	folders := g.Connection.Access.Folders
+	folders := g.Folders(project)
 	if len(folders) > 0 && !slices.ContainsFunc(folders, func(folder string) bool { return within(p, folder) }) {
 		return "", ErrFolder
 	}

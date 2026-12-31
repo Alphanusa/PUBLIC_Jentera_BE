@@ -280,7 +280,7 @@ func (s *Service) inspect(ctx context.Context, l *link, row *Record) error {
 			return err
 		}
 		s.set(l, row.ID, func() { l.clock = clock })
-		return s.repo.Update(ctx, row, "readiness", "agent_version", "host", "username")
+		return s.repo.Update(ctx, row, "readiness", "agent_version", "host", "username", "project_folder")
 	}
 	permit, err := s.permitKey(row)
 	if err != nil {
@@ -290,9 +290,9 @@ func (s *Service) inspect(ctx context.Context, l *link, row *Record) error {
 	if err != nil {
 		return err
 	}
-	if !open && c.home != "" {
+	if !open && c.Home != "" {
 		// The folder exists on every server that ran the install script.
-		listener, err := client.ListenUnix(c.home + "/.jentera/" + s.ID().String() + ".sock")
+		listener, err := client.ListenUnix(c.Home + "/.jentera/" + s.ID().String() + ".sock")
 		if err == nil {
 			s.set(l, row.ID, func() { l.socket = true })
 			go s.serveSudo(ref(row), row.Username, l, listener, down)

@@ -235,6 +235,41 @@ func TestMCPAccess(t *testing.T) {
 		t.Error("a link leads out of the folder")
 	}
 
+	// Another only gets the project folder of each server, which need not be there yet.
+	if out, err := world.Machine("rm -rf /home/jentera/projects"); err != nil {
+		t.Fatal(out)
+	}
+	projects := connect(t, "admin", "Folder project", object{"server_ids": []string{server}, "folders": []string{"project_folder"}, "capabilities": []string{"files", "terminal"}})
+	mine := projects.use("register_controller", object{"label": "Catatan", "project_name": "Toko Online"})
+	if mine["work_folder"] != "toko-online" {
+		t.Errorf("registered = %v", mine)
+	}
+	root := projects.use("list_servers", nil)["servers"].([]any)[0].(object)["project_folder"].(string)
+	in := func(more object) object {
+		all := object{"controller_id": mine["controller_id"], "server_id": server}
+		for k, v := range more {
+			all[k] = v
+		}
+		return all
+	}
+	projects.use("mkdir", in(object{"path": root + "/toko-online"}))
+	projects.use("write_file", in(object{"path": root + "/toko-online/a.md", "content": "a"}))
+	projects.use("rename_file", in(object{"from": root + "/toko-online/a.md", "to": root + "/toko-online/b.md"}))
+	projects.fails("folder_not_allowed", "rename_file", in(object{"from": root + "/toko-online/b.md", "to": "/tmp/b.md"}))
+	projects.fails("folder_not_allowed", "list_directory", object{"server_id": server, "path": "/home/jentera"})
+	projects.fails("folder_not_allowed", "exec_command", in(object{"command": "ls", "working_directory": "/tmp"}))
+	if o := projects.use("exec_command", in(object{"command": "ls"})); o["stdout"] != "b.md\n" || o["working_directory"] != root+"/toko-online" {
+		t.Errorf("in the work folder: %v", o)
+	}
+	if o := projects.use("open_session", in(object{"name": "kerja"})); o["working_directory"] != root+"/toko-online" {
+		t.Errorf("session = %v", o)
+	} else {
+		admin.ok("POST", "/v1/sessions/"+o["session_id"].(string)+"/terminate", nil)
+	}
+	limited.fails("capability_not_allowed", "open_session", object{"controller_id": chat, "server_id": server, "name": "x"})
+	elsewhere := connect(t, "admin", "Folder lain", object{"server_ids": []string{server}, "folders": []string{"/tmp/proyek"}, "capabilities": []string{"terminal"}})
+	elsewhere.fails("working_directory_required", "exec_command", object{"controller_id": elsewhere.use("register_controller", object{"label": "x"})["controller_id"], "server_id": server, "command": "ls"})
+
 	// The user opens another server on request.
 	key := admin.ok("GET", "/v1/push", nil).object(t)["public_key"].(string)
 	phones := map[string]*mock.Phone{"admin": must(mock.NewPhone(key)), "penyetuju": must(mock.NewPhone(key))}
@@ -395,6 +430,17 @@ func TestMCPCommands(t *testing.T) {
 		return a.use("exec_command", in)
 	}
 	if o := run("cat; pwd; echo salah >&2; exit 3", object{"stdin": "masuk\n", "working_directory": "/tmp"}); o["status"] != "failed" || o["exit_code"] != 3.0 || o["stdout"] != "masuk\n/tmp\n" || o["stderr"] != "salah\n" {
+		t.Errorf("result = %v", o)
+	}
+	// Without a folder it runs in that of the chat, which moves with its project.
+	folder := "/home/jentera/projects/_tanpa-project/" + time.Now().Format(time.DateOnly) + "-chat"
+	if o := run("pwd; echo isi >catatan.md", nil); o["stdout"] != folder+"\n" || o["working_directory"] != folder {
+		t.Errorf("result = %v", o)
+	}
+	if o := a.use("register_controller", object{"controller_id": chat, "project_name": "Jadi Serius"}); o["work_folder"] != "jadi-serius" || o["project"] != "Jadi Serius" {
+		t.Errorf("with a project: %v", o)
+	}
+	if o := run("mv '"+folder+"'/* .; cat catatan.md; pwd", nil); o["stdout"] != "isi\n/home/jentera/projects/jadi-serius\n" {
 		t.Errorf("result = %v", o)
 	}
 	if o := run("sleep 30", object{"timeout_seconds": 1}); o["status"] != "timed_out" {

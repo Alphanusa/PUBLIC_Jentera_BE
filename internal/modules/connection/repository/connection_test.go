@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -114,9 +115,32 @@ func TestChats(t *testing.T) {
 		t.Error("the chat went back to its project")
 	}
 
+	// A chat without a project gets one later, once, and works in its folder from then on.
+	loose := f.chat(g, "", "Coba-coba")
+	if folder := loose.WorkFolder(); !strings.HasPrefix(folder, "_tanpa-project/") || !strings.HasSuffix(folder, "-coba-coba") {
+		t.Errorf("work folder = %s", folder)
+	}
+	join := func(chat *connection.ChatRecord, project string) (*connection.ChatRecord, error) {
+		return f.svc.Register(f.ctx, g, connection.Registration{ID: &chat.ID, Project: project})
+	}
+	joined, err := join(loose, "Jentera")
+	f.must(err)
+	if joined.ID != loose.ID || *joined.ProjectID != *second.ProjectID || joined.WorkFolder() != "jentera" {
+		t.Errorf("after joining: %+v", joined)
+	}
+	if again, err := join(loose, "Lain"); err != nil || *again.ProjectID != *second.ProjectID {
+		t.Errorf("the project changed: %+v %v", again, err)
+	}
+	if again := f.chat(g, "Jentera", "Coba-coba"); again.ID != loose.ID {
+		t.Error("the chat is not found by its new project")
+	}
+	if again, err := join(first, "Jentera"); err != nil || again.ProjectID != nil {
+		t.Errorf("the chat went back to its project: %+v %v", again, err)
+	}
+
 	p, err := f.svc.Project(f.ctx, *second.ProjectID)
 	f.must(err)
-	if p.Name != "Jentera BE" || p.OriginalName != "Jentera" || len(p.Chats) != 1 || p.Chats[0].ID != second.ID {
+	if p.Name != "Jentera BE" || p.OriginalName != "Jentera" || len(p.Chats) != 2 {
 		t.Errorf("%+v", p)
 	}
 	if _, err := f.svc.RenameProject(f.ctx, core.NewID(), "x"); !errors.Is(err, core.ErrNotFound) {
@@ -124,8 +148,12 @@ func TestChats(t *testing.T) {
 	}
 	c, err := f.svc.Get(f.ctx, connection.Viewer{ID: f.user.ID}, g.Connection.ID)
 	f.must(err)
-	if c.Chats != 1 || c.Status != "active" {
+	if c.Chats != 2 || c.Status != "active" {
 		t.Errorf("%+v", c)
+	}
+	// The last step, because a refused change ends the transaction of the test.
+	if _, err := join(f.chat(g, "", "Coba-coba"), "Jentera"); core.ErrorCode(err) != "chat_exists" {
+		t.Errorf("two chats with one name: %v", err)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 // Readiness is what a check found on a server.
 type Readiness struct {
 	CheckedAt time.Time   `json:"checked_at"`
+	Home      string      `json:"home"`
 	Tools     []Tool      `json:"tools"`
 	Files     []FileCheck `json:"files"`
 }
@@ -34,7 +35,6 @@ type FileCheck struct {
 // checked is a Readiness with what else Jentera needs to know about the server.
 type checked struct {
 	Readiness
-	home       string
 	version    string
 	clock      time.Duration // the server's clock minus ours
 	sudo       string
@@ -105,7 +105,7 @@ func parseCheck(out, filePermit, serverID, permitKey string, now time.Time) chec
 			values[parts[0]] = parts[2]
 		}
 	}
-	c.home, c.version = values["home"], values["version"]
+	c.Home, c.version = values["home"], values["version"]
 	if clock, err := strconv.ParseInt(values["clock"], 10, 64); err == nil {
 		c.clock = time.Unix(clock, 0).Sub(now).Round(time.Second)
 	}

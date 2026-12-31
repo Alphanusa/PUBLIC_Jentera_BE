@@ -19,6 +19,7 @@ type Record struct {
 	Environment     string
 	Tags            []string `gorm:"serializer:json"`
 	Description     string
+	ProjectFolder   string // as chosen, "" for the default; with Agent as the computer says
 	Enabled         bool
 	LoginKey        []byte
 	PermitKey       []byte

@@ -31,6 +31,7 @@ type PC struct {
 	Key                     ssh.Signer
 
 	mu        sync.Mutex
+	folder    string // for the work of AI
 	conn      *ssh.ServerConn
 	socket    *websocket.Conn
 	terminals map[string]*pcTerminal
@@ -130,6 +131,19 @@ func (p *PC) TakeLocal(id string, local bool, cols, rows uint16) error {
 	p.mu.Unlock()
 	raw, _ := json.Marshal(map[string]any{"id": id, "local": local, "cols": cols, "rows": rows})
 	channel, _, err := conn.OpenChannel("jentera-control@jentera", raw)
+	if err == nil {
+		_ = channel.Close()
+	}
+	return err
+}
+
+// SetProjectFolder is a person at the PC who chooses where the work of AI goes.
+func (p *PC) SetProjectFolder(folder string) error {
+	p.mu.Lock()
+	p.folder = folder
+	conn := p.conn
+	p.mu.Unlock()
+	channel, _, err := conn.OpenChannel("jentera-changed@jentera", nil)
 	if err == nil {
 		_ = channel.Close()
 	}
@@ -242,7 +256,9 @@ func (p *PC) run(ctx context.Context, channel ssh.Channel, text string, cols, ro
 	switch name {
 	case "jentera-info":
 		home, _ := os.UserHomeDir()
-		_ = json.NewEncoder(channel).Encode(map[string]any{"agent_version": "0.0.1", "hostname": "PC-UJI", "username": `PC-UJI\uji`, "home": home,
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		_ = json.NewEncoder(channel).Encode(map[string]any{"agent_version": "0.0.1", "hostname": "PC-UJI", "username": `PC-UJI\uji`, "home": home, "project_folder": p.folder,
 			"clock": time.Now().Unix(), "boot_id": "uji", "tools": map[string]any{"codex": nil, "claude": nil, "git": `C:\git.exe`}})
 		return 0
 	case "jentera-terminal-list":

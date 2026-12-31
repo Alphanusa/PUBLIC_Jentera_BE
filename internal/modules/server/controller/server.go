@@ -34,7 +34,9 @@ type patchServer struct {
 	Environment *string   `json:"environment" validate:"omitnil,oneof=development staging production"`
 	Tags        *[]string `json:"tags" validate:"omitnil,max=20,dive,required,max=50"`
 	Description *string   `json:"description" validate:"omitnil,max=2000"`
-	Enabled     *bool     `json:"enabled"`
+	// ProjectFolder "" goes back to the default.
+	ProjectFolder *string `json:"project_folder" validate:"omitnil,max=4096"`
+	Enabled       *bool   `json:"enabled"`
 }
 
 type postConnect struct {

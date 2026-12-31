@@ -56,8 +56,11 @@ Command `exec` berbentuk `NAMA` atau `NAMA JSON`. Nama yang tidak dikenal keluar
 
 ```json
 { "agent_version": "0.1.0", "hostname": "PC-RUMAH", "username": "PC-RUMAH\\nama", "home": "/C:/Users/nama",
+  "project_folder": "/C:/Users/nama/projects",
   "clock": 1798655734, "boot_id": "...", "tools": { "codex": "C:\\...\\codex.cmd", "claude": null, "git": "C:\\..." } }
 ```
+
+`project_folder` adalah folder tempat AI menaruh pekerjaannya, yang dipilih orang di komputer itu. Agent lama tidak mengirimnya, dan Jentera lalu memakai `projects` di dalam `home`.
 
 `boot_id` berubah setiap Agent mulai dari awal, karena sejak saat itu semua terminal lama sudah tidak ada.
 
@@ -114,6 +117,10 @@ Orang di depan PC bisa mengambil kendali terminal yang dibuka Jentera. Setiap ka
 ```
 
 Jentera menerima lalu langsung menutup channel itu, dan melepas pemegang kendali di Jentera. Selama `local` true, Agent membuang input dan `window-change` dari Jentera.
+
+## Setelan yang berubah di PC
+
+Kalau orang di komputer itu mengganti sesuatu yang dilaporkan `jentera-info`, misalnya folder project, Agent membuka channel `jentera-changed@jentera` tanpa data. Jentera menerima lalu langsung menutup channel itu, dan menjalankan `jentera-info` lagi.
 
 ## Terminal yang dibuka di PC
 
