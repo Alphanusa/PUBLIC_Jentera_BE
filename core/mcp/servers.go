@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"time"
 
@@ -69,6 +70,34 @@ func (s *Server) serverNamed(ctx context.Context, id, name string) (core.Ref, er
 	return core.Ref{}, core.ErrNotFound
 }
 
+var sudoRefused = regexp.MustCompile(server.SudoRefused)
+
+// rootAdvice says how a command gets root on a server.
+func (s *Server) rootAdvice(v *server.Server) string {
+	page := ""
+	if s.URL != "" {
+		page = s.URL + "/server/" + v.ID.String()
+	}
+	advice := v.RootAdvice(page)
+	if !v.Agent && v.Sudo != "active" {
+		advice += " When the user says that it is done, call test_connection, and then get_server for the new state."
+	}
+	return advice
+}
+
+// sudoAdvice is rootAdvice when a text of programs on the server shows that sudo refused
+// something, and else "".
+func (s *Server) sudoAdvice(ctx context.Context, serverID uuid.UUID, text string) string {
+	if !sudoRefused.MatchString(text) {
+		return ""
+	}
+	v, err := s.Servers.Get(ctx, serverID)
+	if err != nil {
+		return "" // the text itself is what was asked for
+	}
+	return s.rootAdvice(v)
+}
+
 type serverIn struct {
 	ServerID string `json:"server_id" jsonschema:"from list_servers"`
 }
@@ -89,7 +118,7 @@ func (s *Server) addServers() {
 			return map[string]any{"servers": servers}, nil
 		})
 
-	add(s, tool{name: "get_server", title: "Server", about: "One server with what Jentera found installed there, and its AI accounts with their login status.", reads: true},
+	add(s, tool{name: "get_server", title: "Server", about: "One server with what Jentera found installed there, its AI accounts with their login status, and how a command gets root there (sudo_advice).", reads: true},
 		func(ctx context.Context, c *call, in serverIn) (any, error) {
 			v, err := s.server(ctx, c, in.ServerID)
 			if err != nil {
@@ -97,8 +126,9 @@ func (s *Server) addServers() {
 			}
 			return struct {
 				serverView
-				Readiness any `json:"readiness"`
-			}{s.viewServer(ctx, c, v, true), v.Readiness}, nil
+				SudoAdvice string `json:"sudo_advice"`
+				Readiness  any    `json:"readiness"`
+			}{s.viewServer(ctx, c, v, true), s.rootAdvice(v), v.Readiness}, nil
 		})
 
 	add(s, tool{name: "test_connection", title: "Test the connection", about: "Checks now whether a server answers, and how fast.", reads: true},

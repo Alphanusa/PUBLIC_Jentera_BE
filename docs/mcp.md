@@ -39,11 +39,31 @@ Tool, izin, antrean tugas, dan halaman persetujuannya sama. Bedanya:
 1. `register_controller` mendaftarkan chat dengan sebuah nama, dan nama project kalau ada. Semua tool lain memakai `controller_id` yang dikembalikan. Chat baru menemukan pekerjaan lama lewat `get_work_context`.
 2. `list_servers` memperlihatkan server beserta deskripsi tujuannya. Yang belum diizinkan diminta dengan `request_access`, dan user yang menjawab.
 3. Terminal yang dibuka AI dikendalikan chat itu. User bisa mengambil alih kapan saja, dan chat lain memintanya dengan `request_handover`.
-4. Command root ditulis `jentera-sudo ...`, dan menunggu persetujuan seperti biasa.
+4. Command root ditulis `jentera-sudo ...`, dan menunggu persetujuan seperti biasa. `sudo` biasa ditolak server, dan [jawabannya memberi saran](#kalau-sudo-ditolak).
 5. Sebelum mengubah sesuatu, AI wajib menyebut tujuannya, lewat `purpose` di `register_controller` atau lewat `set_purpose`. Tanpa itu tool menjawab `purpose_required`. Semua tindakan setelahnya, dari command sampai panggilan MCP, dikelompokkan di bawah tujuan itu di halaman Audit. `set_purpose` dengan `step` menandai bagian pekerjaan, misalnya "Bikin navbar". Tujuan berakhir setelah 4 jam tanpa tindakan.
 6. `purpose` di tool lain tetap opsional, yaitu alasan singkat untuk satu tindakan.
 
 Yang tidak membutuhkan tujuan: tool yang hanya membaca data Jentera, dan tool yang menghentikan sesuatu (`interrupt_session`, `close_session`, `cancel_command`, `pause_tasks`, `cancel_tasks`). Aplikasi yang tersambung sebelum `set_purpose` ada mungkin perlu disegarkan supaya melihat tool itu.
+
+### Kalau sudo ditolak
+
+Jentera tidak mengalihkan `sudo` ke `jentera-sudo`, jadi persetujuan tidak pernah terlewati. Kalau keluaran command atau terminal memperlihatkan bahwa `sudo` ditolak atau meminta password, jawaban tool berisi `sudo_advice`. `get_server` selalu menyebutnya. Isinya mengikuti keadaan server:
+
+| Keadaan | Saran untuk AI |
+|---|---|
+| Sudo aktif | Tulis `jentera-sudo COMMAND`, lalu tunggu persetujuan paling lama 10 menit |
+| Sudo off | Kerjakan tanpa root, atau beri user langkah untuk mengaktifkannya |
+| Sudo ditahan | Sampaikan alasannya, dan langkah pasang ulang |
+| Komputer dengan aplikasi Jentera | Tulis `jentera-admin COMMAND`, yang bertanya di layar komputer itu |
+
+Untuk mengaktifkan sudo yang off:
+
+1. Buka halaman server di Jentera. Di bagian Jentera Agent, tekan **Pasang ulang** (atau **Perbarui**), lalu **Buat perintah baru**.
+2. Jalankan perintahnya di tempat yang disebut halaman itu.
+3. Jawab `y` pada "Aktifkan sudo lewat persetujuan?". Enter saja berarti tidak.
+4. Tekan **Cek ulang** di halaman server. AI juga bisa melakukannya dengan `test_connection`.
+
+Codex dan Claude Code yang dijalankan Jentera di server Linux menerima saran yang sama lewat hook, tepat setelah command-nya ditolak. Sarannya mengikuti keadaan server saat agent itu dimulai.
 
 ### Tempat AI menaruh pekerjaannya
 
