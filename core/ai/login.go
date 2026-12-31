@@ -273,8 +273,10 @@ func (p program) claudeLogin(ctx context.Context, conn Runner, email string, inp
 		return "", problem != ""
 	})
 	if err != nil && problem == "" {
-		// "Paste code here if prompted > Couldn't log in: That code wasn't accepted. ..."
-		if _, why, ok := strings.Cut(last, "Couldn't log in: "); ok {
+		// "Paste code here if prompted > Couldn't log in: That code wasn't accepted. ...", or
+		// without the question where the error output is apart.
+		if _, why, ok := strings.Cut(last+"\n"+err.Error(), "Couldn't log in: "); ok {
+			why, _, _ = strings.Cut(why, "\n")
 			problem = "Claude Code: " + why
 		}
 	}

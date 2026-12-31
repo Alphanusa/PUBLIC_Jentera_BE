@@ -54,7 +54,7 @@ case "$1 $2" in
 	printf 'Paste code here if prompted > '
 	read -r code
 	if [ "$code" = salah ]; then
-		echo "Couldn't log in: That code wasn't accepted. Sign in again to get a new code."
+		echo "Couldn't log in: That code wasn't accepted. Sign in again to get a new code." >&2
 		exit 1
 	fi
 	mkdir -p "$home"

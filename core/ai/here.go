@@ -3,9 +3,9 @@ package ai
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sync"
 
-	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/server"
 )
 
@@ -15,6 +15,8 @@ type Here struct {
 	Run      Runner
 	Platform string // server.PlatformLinux or server.PlatformWindows
 }
+
+var errNotHere = errors.New("program resminya belum terpasang di komputer ini")
 
 // Place is where a program keeps a login: in the folder of a profile, or with "" where it
 // does so by itself.
@@ -81,7 +83,7 @@ func (h Here) state(ctx context.Context, found *survey, at Place) LoginState {
 
 func (h Here) program(ctx context.Context, at Place) (program, error) {
 	if at.Folder == "" {
-		return program{}, errBuiltin
+		return program{}, errors.New("login bawaan komputer ini tidak diubah oleh Jentera")
 	}
 	found, err := lookAt(ctx, h.Run, h.Platform)
 	if err != nil {
@@ -89,7 +91,7 @@ func (h Here) program(ctx context.Context, at Place) (program, error) {
 	}
 	p, ok := found.programs[at.Provider]
 	if !ok {
-		return program{}, errMissing
+		return program{}, errNotHere
 	}
 	return p.at(found.home, at.Folder), nil
 }
@@ -115,15 +117,18 @@ func (h Here) Login(ctx context.Context, at Place, code <-chan string, show func
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case problem != "":
-		return core.Conflict("login_failed", problem)
+		return errors.New(problem)
+	case err != nil:
+		slog.Warn("A login of an AI program failed", "provider", at.Provider, "error", err)
+		return errors.New("programnya berhenti sebelum login selesai")
 	}
-	return err
+	return nil
 }
 
 // Logout removes the login of a profile from this computer.
 func (h Here) Logout(ctx context.Context, at Place) error {
 	p, err := h.program(ctx, at)
-	if errors.Is(err, errMissing) {
+	if errors.Is(err, errNotHere) {
 		return nil // so there is nothing that could use it
 	}
 	if err != nil {
