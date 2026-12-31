@@ -222,6 +222,8 @@ type output struct {
 	Missed bool   `json:"missed,omitempty"`
 	Status string `json:"status"`
 	Agent  any    `json:"agent,omitempty"`
+
+	SudoAdvice string `json:"sudo_advice,omitempty"`
 }
 
 func read(t *terminal.Terminal, offset uint64, tail bool) output {
@@ -538,15 +540,15 @@ func (s *Server) look(ctx context.Context, t *terminal.Terminal, from string, sc
 	result := read(t, offset, from == "")
 	if screen {
 		text, err := s.Terminals.Screen(ctx, t)
-		if errors.Is(err, terminal.ErrNoScreen) {
-			return result, nil // the output has to do
-		}
-		if err != nil {
+		switch {
+		case err == nil:
+			_, _, end := t.Output(0, 0)
+			result.Text, result.Cursor, result.More, result.Missed = strings.TrimRight(text, "\n "), cursor(t, end), false, false
+		case !errors.Is(err, terminal.ErrNoScreen): // without a screen the output has to do
 			return output{}, err
 		}
-		_, _, end := t.Output(0, 0)
-		result.Text, result.Cursor, result.More, result.Missed = strings.TrimRight(text, "\n "), cursor(t, end), false, false
 	}
+	result.SudoAdvice = s.sudoAdvice(ctx, t.Record().ServerID, result.Text)
 	return result, nil
 }
 

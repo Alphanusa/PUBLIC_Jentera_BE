@@ -357,7 +357,12 @@ func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (context.Con
 		}
 	}
 	p := found.programs[account.Provider].of(found.home, account)
-	command, env, err := p.command(ctx, conn, found.home, found.folders[account.folder()].key, run, in, token)
+	on, err := s.servers.Get(ctx, in.ServerID)
+	if err != nil {
+		undo()
+		return ctx, nil, err
+	}
+	command, env, err := p.command(ctx, conn, found.home, found.folders[account.folder()].key, run, in, token, on.RootAdvice("")+inSandbox)
 	if err != nil {
 		undo()
 		return ctx, nil, failed("Preparing a run failed", in.ServerID, err)
@@ -436,13 +441,25 @@ func failed(what string, serverID uuid.UUID, err error) error {
 }
 
 // hook is what the programs run for every event: it adds the event to a file that Jentera
-// reads. The programs give it on stdin.
-const hook = `line=$(tr -d '\n'); printf '%s\n' "$line" >> "$JENTERA_EVENTS"`
+// reads. The programs give it on stdin. After a command that plain sudo refused it answers
+// with what to do instead, which the program shows to its model.
+const hook = `line=$(tr -d '\n'); printf '%s\n' "$line" >> "$JENTERA_EVENTS"
+case $line in
+*'"hook_event_name":"PostToolUse"'*) name=PostToolUse ;;
+*'"hook_event_name":"PostToolUseFailure"'*) name=PostToolUseFailure ;;
+*) exit 0 ;;
+esac
+case $line in *'"tool_name":"Bash"'*) ;; *) exit 0 ;; esac
+printf %s "$line" | grep -Eq '` + server.SudoRefused + `' || exit 0
+printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":%s}}\n' "$name" "$JENTERA_SUDO_ADVICE"`
+
+// inSandbox is for an agent with a sandbox of its own, in which no program gets root.
+const inSandbox = " jentera-sudo and jentera-admin only work outside your own sandbox, so ask to run them there."
 
 // The events that say what the agent is doing.
 var hookEvents = map[string][]string{
 	Codex:  {"SessionStart", "UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop", "Interrupt", "PostModelRequest"},
-	Claude: {"SessionStart", "UserPromptSubmit", "PermissionRequest", "Notification", "PostToolUse", "Stop", "StopFailure", "Interrupt"},
+	Claude: {"SessionStart", "UserPromptSubmit", "PermissionRequest", "Notification", "PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "Interrupt"},
 }
 
 // codexHooks returns the options that set the hooks for one run, without a change to the
@@ -477,8 +494,8 @@ func (p program) codexHooks(ctx context.Context, conn Runner, folder string) []s
 }
 
 // command writes the files of a run to the server and returns what the terminal runs. token
-// opens the MCP servers of the run.
-func (p program) command(ctx context.Context, conn Runner, home string, key bool, run *RunRecord, in StartInput, token string) (command []string, env map[string]string, err error) {
+// opens the MCP servers of the run, and sudoAdvice is for when plain sudo is refused.
+func (p program) command(ctx context.Context, conn Runner, home string, key bool, run *RunRecord, in StartInput, token, sudoAdvice string) (command []string, env map[string]string, err error) {
 	windows := p.platform == server.PlatformWindows
 	args, prompt := []string{}, in.Prompt
 	if p.provider == Codex {
@@ -535,7 +552,12 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 			args = append(args, "--mcp-config", dir+"/mcp.json")
 		}
 	}
-	start := "#!/bin/sh\n" + p.shell() + "JENTERA_EVENTS=" + server.Quote(dir+"/events") + "; export JENTERA_EVENTS\n"
+	advice, err := json.Marshal(sudoAdvice)
+	if err != nil {
+		return nil, nil, err
+	}
+	start := "#!/bin/sh\n" + p.shell() + "JENTERA_EVENTS=" + server.Quote(dir+"/events") + "; export JENTERA_EVENTS\n" +
+		"JENTERA_SUDO_ADVICE=" + server.Quote(string(advice)) + "; export JENTERA_SUDO_ADVICE\n"
 	if p.provider == Claude && run.ConnectionID != nil { // no connectors of the account for what an AI starts
 		start += "ENABLE_CLAUDEAI_MCP_SERVERS=false; export ENABLE_CLAUDEAI_MCP_SERVERS\n"
 	}
@@ -708,7 +730,7 @@ func (r *RunRecord) apply(e *event, f *follower, now time.Time) {
 		if e.Kind != "idle_prompt" && e.Kind != "auth_success" && r.State != Idle {
 			state(WaitingInput)
 		}
-	case "PostToolUse":
+	case "PostToolUse", "PostToolUseFailure":
 		state(Working)
 	case "Stop":
 		state(Idle)

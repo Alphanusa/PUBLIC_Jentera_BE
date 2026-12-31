@@ -472,6 +472,48 @@ func TestMCPCommands(t *testing.T) {
 	}
 	connect(t, "admin", "Lain lagi", fullAccess).fails("command_gone", "get_command", object{"command_id": long["command_id"]})
 
+	// Plain sudo is refused, asks nobody, and the answer says what to do instead.
+	if o := run("echo biasa", nil); o["sudo_advice"] != nil {
+		t.Errorf("advice without sudo: %v", o)
+	}
+	refused := func(sudo string, has ...string) {
+		t.Helper()
+		if o := a.use("test_connection", object{"server_id": server}); o["status"] != "connected" {
+			t.Errorf("connection = %v", o)
+		}
+		on, o := a.use("get_server", object{"server_id": server}), run("sudo id -u", nil)
+		if on["sudo"] != sudo || o["status"] != "failed" || o["stdout"] != "" || o["sudo_advice"] != on["sudo_advice"] {
+			t.Errorf("with sudo %s: %v on %v", sudo, o, on)
+		}
+		for _, text := range has {
+			if !strings.Contains(on["sudo_advice"].(string), text) {
+				t.Errorf("with sudo %s the advice has no %q: %v", sudo, text, on["sudo_advice"])
+			}
+		}
+	}
+	refused("active", "jentera-sudo COMMAND")
+	id := a.use("open_session", object{"controller_id": chat, "server_id": server, "name": "sudo"})["session_id"].(string)
+	cursor := a.use("send_input", object{"controller_id": chat, "session_id": id, "text": "sudo id -u"})["cursor"]
+	if o := a.use("wait_for_session", object{"session_id": id, "cursor": cursor}); o["sudo_advice"] == nil {
+		t.Errorf("a question for the password: %v", o)
+	}
+	a.use("close_session", object{"controller_id": chat, "session_id": id})
+	if _, err := world.Machine("for f in /etc/jentera/*/izin.pub; do mv $f $f.simpan; done"); err != nil {
+		t.Fatal(err)
+	}
+	refused("off", base+"/server/"+server, "Pasang ulang", "Aktifkan sudo lewat persetujuan?")
+	if _, err := world.Machine("for f in /etc/jentera/*/izin.pub.simpan; do chown jentera $f; mv $f ${f%.simpan}; done"); err != nil {
+		t.Fatal(err)
+	}
+	refused("held", "izin.pub", base+"/server/"+server)
+	if _, err := world.Machine("chown root /etc/jentera/*/izin.pub"); err != nil {
+		t.Fatal(err)
+	}
+	refused("active")
+	if list := a.use("list_approvals", nil)["approvals"].([]any); len(list) != 0 {
+		t.Errorf("plain sudo asked for approval: %v", list)
+	}
+
 	// sudo waits for a person, who sees which chat asks, and the AI cannot answer.
 	started := a.use("exec_command", object{"controller_id": chat, "server_id": server, "command": "jentera-sudo id -u", "idempotency_key": "sudo", "timeout_seconds": 60, "purpose": "uji sudo"})
 	var pending object
