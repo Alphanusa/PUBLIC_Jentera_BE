@@ -1,15 +1,20 @@
 services:
-  # The pages, which also passes API paths to app (PUBLIC_Jentera_FE).
+  # The pages, which also passes API paths to jentera-api (PUBLIC_Jentera_FE).
   web:
     image: ghcr.io/alphanusa/jentera-frontend:latest
     ports:
       # Only for the reverse proxy on this host, which adds HTTPS.
       - "127.0.0.1:8080:8080"
+    environment:
+      # The jentera-api service below. The image itself defaults to http://app:8080.
+      API_URL: http://jentera-api:8080
     depends_on:
-      - app
+      - jentera-api
     restart: unless-stopped
 
-  app:
+  # Not a general name such as app: Dokploy and similar tools put web on a network shared
+  # with other projects, where that name can lead to someone else's container.
+  jentera-api:
     image: ghcr.io/alphanusa/jentera-backend:latest
     depends_on:
       postgres:

@@ -110,10 +110,10 @@ jobs:
           cp .env.example .env
           sed -i -e "s|^SECRET_KEY=.*|SECRET_KEY=$(openssl rand -base64 48)|" -e 's|^OIDC_ISSUER=.*|OIDC_ISSUER=https://login.example.com/oidc|' \
             -e 's/^OIDC_CLIENT_ID=.*/OIDC_CLIENT_ID=ci/' -e 's/^OIDC_CLIENT_SECRET=.*/OIDC_CLIENT_SECRET=ci/' .env
-          docker compose up -d --wait app
-          docker compose exec -T app wget -qO- http://127.0.0.1:8080/readyz
-          docker compose stop app
-          test "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq app)")" = 0
+          docker compose up -d --wait jentera-api
+          docker compose exec -T jentera-api wget -qO- http://127.0.0.1:8080/readyz
+          docker compose stop jentera-api
+          test "$(docker inspect -f '{{.State.ExitCode}}' "$(docker compose ps -aq jentera-api)")" = 0
       - name: Logs
         if: failure()
         run: docker compose -f docker-compose.example.yml logs

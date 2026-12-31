@@ -73,7 +73,7 @@ Perubahan role berlaku paling lama sekitar `PERMISSION_CHECK_MINUTES` (bawaan 15
 
 **Verifikasi ulang sebelum izin sudo** bisa dinyalakan di pengaturan Jentera, dengan dua tingkat: metode apa pun (`basic`) atau passkey/2FA (`mfa`). Fitur ini butuh penyedia login yang mendukung `acr_values` dan `max_age`. Saat dinyalakan, Jentera langsung mencobanya, dan sakelarnya tidak menyala kalau penyedia login tidak mendukung.
 
-Alur login diuji dengan penyedia tiruan, belum dengan Logto sungguhan.
+Login sudah berjalan dengan Logto sungguhan. Tes otomatisnya memakai penyedia tiruan, dan verifikasi ulang belum dicoba dengan Logto sungguhan.
 
 Penyedia lain bisa dipakai kalau access token-nya berupa JWT dengan `aud` berisi `OIDC_RESOURCE` dan permission di claim `scope`.
 
@@ -97,6 +97,17 @@ Setiap image juga punya tag berupa SHA commit-nya. Untuk memakai versi tertentu,
 - **Simpan salinan `SECRET_KEY`.** Kunci SSH semua server dienkripsi dengannya. Kalau hilang atau diganti, semua server harus dipasang ulang.
 - **Jalankan satu Jentera saja untuk satu database.** Koneksi SSH dan terminal ada di dalam prosesnya.
 - Migration berjalan sendiri saat API mulai.
+- **Jangan menamai service backend dengan nama umum seperti `app`.** Dokploy dan alat sejenis memasukkan `web` ke jaringan yang dipakai bersama project lain. Di sana nama umum bisa mengarah ke container project lain, dan semua path API menjawab 502. Kalau namanya diganti, sesuaikan juga `API_URL` di service `web`.
+
+**Pindah dari compose lama yang memakai nama `app`.** Compose lama tetap jalan, jadi pindah hanya perlu kalau namanya bentrok. Hentikan yang lama sebelum mengganti `docker-compose.yml`:
+
+```bash
+docker compose down          # tanpa -v, supaya database tidak ikut terhapus
+# ganti docker-compose.yml dengan yang baru, lalu:
+docker compose up -d
+```
+
+Kalau file langsung diganti lalu `docker compose up -d` dijalankan, container `app` yang lama tetap hidup di samping `jentera-api`, dan dua backend memakai database yang sama. Di Dokploy, hentikan dulu compose-nya, lalu pastikan container `app` milik Jentera sudah tidak ada setelah deploy.
 
 ### 3. Reverse proxy
 
