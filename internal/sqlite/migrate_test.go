@@ -81,9 +81,11 @@ func TestFailedMigrationLeavesTheDataAsItWas(t *testing.T) {
 // and its hash here once an app is released with it.
 func TestReleasedMigrationsStay(t *testing.T) {
 	for name, want := range map[string]string{
-		"00001_start.sql": "6d47344d16f1999244a6e85f3d8436ba7589e9dc43d579b388191e69ed55278e",
-		"00002_ai.sql":    "0ab4917495d49e398e1a473d185b0efa63f67e224d1e83e8e025a80750723933",
-		"00003_task.sql":  "3a2d24ba62064be8cbec82e5db893d4c116922c4b10424fa997a3f6f683ffddb",
+		"00001_start.sql":          "6d47344d16f1999244a6e85f3d8436ba7589e9dc43d579b388191e69ed55278e",
+		"00002_ai.sql":             "0ab4917495d49e398e1a473d185b0efa63f67e224d1e83e8e025a80750723933",
+		"00003_task.sql":           "3a2d24ba62064be8cbec82e5db893d4c116922c4b10424fa997a3f6f683ffddb",
+		"00004_project_folder.sql": "c06cec5f052cbb7af19ebe85d1977d770e27ef074d41a7e24b8d9026002009a1",
+		"00005_profiles.sql":       "983d66c0701b9cb468766f9c6ab36d762985514f0b3b5cf63ea2548fb0b75e6a",
 	} {
 		content, err := migrations.ReadFile("migrations/" + name)
 		if err != nil {
