@@ -242,8 +242,36 @@ func testLocalApps(t *testing.T, me *browser, jentera *local.Jentera, asked, tol
 		"tasks": []object{task("satu", "test -f hasil.txt"), task("dua", "true", "satu")}})["task_list_id"].(string)
 	me.taskIs(list, "dua", "done")
 
+	// The user opens a server and a folder on request.
+	connection := "/v1/connections/" + connections[0]["id"].(string)
+	me.ok("PATCH", connection, object{"access": object{"server_ids": []string{}, "folders": []string{"/tmp/lain"}, "all_accounts": true, "capabilities": []string{"files"}}})
+	a.fails("server_not_allowed", "list_directory", object{"server_id": server, "path": "/tmp/uji-lokal"})
+	for _, ask := range []object{{"kind": "server", "server_name": "web-1"}, {"kind": "folder", "folder": "/tmp/uji-lokal"}} {
+		ask["controller_id"], ask["reason"] = chat, "melanjutkan tugas"
+		id := a.use("request_access", ask)["id"].(string)
+		me.ok("POST", "/v1/access-requests/"+id+"/approve", nil)
+	}
+	a.use("list_directory", object{"server_id": server, "path": "/tmp/uji-lokal"})
+
+	// SQLite understands the query of every list.
+	projects := me.ok("GET", "/v1/projects", nil).list(t)
+	if len(projects) == 0 || projects[0]["name"] != "Toko" || len(projects[0]["folders"].([]any)) == 0 {
+		t.Errorf("projects = %v", projects)
+	}
+	for _, path := range []string{"sessions?active=false&origin=ai&chat_id=" + chat, "approvals", "approval-rules", "settings", "emergency", "audit?server_id=" + server, "access-requests",
+		"ai-actions?chat_id=" + chat, "task-lists?active=false&chat_id=" + chat, "ai/accounts", "ai/runs?active=false&server_id=" + server, "servers/" + server + "/ai", "projects/" + projects[0]["id"].(string)} {
+		me.ok("GET", "/v1/"+path, nil)
+	}
+	for _, tool := range []string{"list_projects", "list_servers", "list_sessions", "list_tasks", "list_approvals", "list_ai_accounts"} {
+		a.use(tool, nil)
+	}
+	a.use("get_work_context", object{"controller_id": chat})
+	if events := a.use("get_audit_events", nil)["events"].([]any); len(events) == 0 {
+		t.Error("the app sees none of its own audit entries")
+	}
+
 	// Without its connection an app is a stranger again.
-	me.ok("DELETE", "/v1/connections/"+connections[0]["id"].(string), nil)
+	me.ok("DELETE", connection, nil)
 	a.fails("waiting_for_user", "list_servers", nil)
 	question()
 }

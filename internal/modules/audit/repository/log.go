@@ -49,7 +49,7 @@ func (r *Repository) DeleteBefore(ctx context.Context, before time.Time, batch i
 // OfConnection returns the last entries of an AI connection, newest first.
 func (r *Repository) OfConnection(ctx context.Context, connectionID uuid.UUID, limit int) ([]audit.Log, error) {
 	var logs []audit.Log
-	err := r.db.WithContext(ctx).Table("audit.logs").Where("details @> ?::jsonb", `{"connection":{"id":"`+connectionID.String()+`"}}`).
+	err := r.db.WithContext(ctx).Table("audit.logs").Where("details -> 'connection' ->> 'id' = ?", connectionID.String()).
 		Order("created_at DESC").Limit(limit).Find(&logs).Error
 	return logs, err
 }

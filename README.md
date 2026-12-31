@@ -171,7 +171,7 @@ Aturan `core/`:
 - Pelakunya datang dari context (`core.WithActor`). Pengecekan permission dilakukan pemanggil, sebelum memanggil inti.
 - Tabel inti menyimpan ID dan nama pelaku, tanpa foreign key ke tabel user.
 
-Workspace Lokal memakai controller dan repository yang sama dengan server. SQL-nya tetap ditulis untuk PostgreSQL, tetapi harus bisa jalan di SQLite: tanpa `DISTINCT ON`, `FOR UPDATE`, atau operator JSON. Kalau `db/migrations` mengubah tabel inti, tambahkan migrasi yang sama di `internal/sqlite/migrations`. Tes di `internal/sqlite` gagal kalau tabelnya berbeda.
+Workspace Lokal memakai controller dan repository yang sama dengan server. SQL-nya tetap ditulis untuk PostgreSQL, tetapi harus bisa jalan di SQLite: tanpa `DISTINCT ON`, `FOR UPDATE`, atau operator JSON selain `->` dan `->>`. Kalau `db/migrations` mengubah tabel inti, tambahkan migrasi yang sama di `internal/sqlite/migrations`. Tes di `internal/sqlite` gagal kalau tabelnya berbeda.
 
 ## Keamanan
 
