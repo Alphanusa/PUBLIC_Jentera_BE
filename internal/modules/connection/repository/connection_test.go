@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -142,10 +143,21 @@ func TestAccessRequests(t *testing.T) {
 		return r
 	}
 
+	told := []uuid.UUID{}
+	f.svc.OnAsked(func(_ context.Context, ownerID uuid.UUID, r *connection.AccessRequest) {
+		if ownerID != f.user.ID || r.Chat == nil || r.Chat.Name != "Tugas" {
+			t.Errorf("%v was told about %+v", ownerID, r)
+		}
+		told = append(told, r.ID)
+	})
 	server := ask(connection.KindServer, &f.server, nil)
 	if again := ask(connection.KindServer, &f.server, nil); again.ID != server.ID {
 		t.Error("the same request twice")
 	}
+	if !slices.Equal(told, []uuid.UUID{server.ID}) {
+		t.Errorf("told about %v", told)
+	}
+	f.svc.OnAsked(nil)
 	folder := ask(connection.KindFolder, nil, ptr("/srv/other"))
 	session := core.Ref{ID: core.NewID(), Name: "milik chat lain"}
 	opened := ask(connection.KindSession, &session, nil)

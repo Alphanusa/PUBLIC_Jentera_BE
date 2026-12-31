@@ -3,7 +3,9 @@ package router
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
@@ -111,6 +113,9 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 	connections.Accounts(m.AI.Name)
 	connections.OnRenamed(func(ctx context.Context) { m.Terminals.Refresh(ctx, nil) })
 	connections.OnHandover(m.Terminals.Handover)
+	connections.OnAsked(func(ctx context.Context, ownerID uuid.UUID, r *connection.AccessRequest) {
+		setup.notify(ctx, accessNotification(ownerID, r))
+	})
 	m.Tasks = task.New(task.Deps{Repo: taskrepo.New(deps.DB), AI: m.AI, Terminals: m.Terminals, Servers: m.Servers, Actions: m.Actions, Connections: connections,
 		Emergency: m.Emergency, Audit: m.Audit, Events: m.hub, Notify: func(ctx context.Context, ownerID uuid.UUID, l *task.ListRecord, t *task.Record) {
 			setup.notify(ctx, taskNotification(ownerID, l, t))
@@ -242,6 +247,39 @@ func taskNotification(ownerID uuid.UUID, l *task.ListRecord, t *task.Record) pus
 		n.Title = "Tugas menunggu pemeriksaan"
 	}
 	return n
+}
+
+// accessNotification tells the owner of a connection that an AI asks for more. What the AI
+// gives as its reason stays out: it is free text, and a locked screen shows it without
+// the rest of the request.
+func accessNotification(ownerID uuid.UUID, r *connection.AccessRequest) pushservice.Notification {
+	title, body := " meminta akses", ""
+	switch {
+	case r.Kind == connection.KindHandover && r.Session != nil:
+		title, body = " meminta kendali", "Sesi "+brief(r.Session.Name)
+	case r.Session != nil:
+		body = "Sesi " + brief(r.Session.Name)
+	case r.Server != nil:
+		body = "Server " + brief(r.Server.Name)
+	case r.TaskList != nil:
+		body = "Daftar tugas " + brief(r.TaskList.Name)
+	case r.Folder != nil:
+		body = "Folder " + brief(*r.Folder)
+	}
+	if r.Chat != nil {
+		body += ", diminta dari chat " + brief(r.Chat.Name)
+	}
+	return pushservice.Notification{UserID: ownerID, Permission: permission.MCPManage, Kind: pushservice.KindApproval, ID: r.ID,
+		Title: brief(r.Connection.Name) + title, Body: body, Path: "/izin"}
+}
+
+// brief is a name that an AI may have chosen, on one line and not too long.
+func brief(name string) string {
+	runes := []rune(strings.Join(strings.FieldsFunc(name, func(r rune) bool { return r != ' ' && !unicode.IsPrint(r) }), " "))
+	if len(runes) > 80 {
+		return string(runes[:79]) + "…"
+	}
+	return string(runes)
 }
 
 // origins finds the session or command that asks for sudo.

@@ -42,6 +42,7 @@ Isi notifikasi, setelah didekripsi:
 ```
 
 - `type` sama dengan `PushKind`. Percobaan memakai `test`.
-- `id` adalah ID permintaan izin, sesi, atau task. `path` adalah halaman di web: `/izin?id=ID`, `/sesi/ID`, `/tugas/ID`, atau `/akun-ai`. Keduanya, dan `expires_at`, bisa kosong atau tidak ada.
-- Command tidak pernah ikut, karena notifikasi bisa terlihat di layar terkunci. Notifikasi bukan tempat menyetujui.
+- `approval` dipakai untuk dua hal. Untuk permintaan sudo, `path`-nya `/izin?id=ID`. Untuk AI yang meminta akses atau kendali sesi, `path`-nya `/izin`, dan `id`-nya ada di `GET /v1/access-requests`.
+- `id` adalah ID permintaan izin, sesi, atau task. `path` adalah halaman di web: `/izin?id=ID`, `/izin`, `/sesi/ID`, `/tugas/ID`, atau `/akun-ai`. Keduanya, dan `expires_at`, bisa kosong atau tidak ada.
+- Command dan alasan dari AI tidak pernah ikut, karena notifikasi bisa terlihat di layar terkunci. Notifikasi bukan tempat menyetujui.
 - Endpoint harus https dan punya alamat publik. Server push di jaringan lokal hanya diterima saat `APP_ENV=development`.
