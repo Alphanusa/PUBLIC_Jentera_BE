@@ -1731,6 +1731,9 @@ func TestDisableAndDeleteServer(t *testing.T) {
 	}
 	id := newSession(admin, "nonaktif", nil)
 	x := admin.terminal(id, "")
+	// Until tmux runs, a lost connection takes the terminal with it.
+	x.types("echo siap-$((1+1))\r")
+	x.shows("siap-2")
 	if s := admin.ok("PATCH", "/v1/servers/"+serverID, object{"enabled": false, "description": "istirahat"}).object(t); s["status"] != "disabled" || s["description"] != "istirahat" {
 		t.Errorf("server = %v, want disabled", s)
 	}
