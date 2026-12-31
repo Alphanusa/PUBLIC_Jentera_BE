@@ -25,10 +25,10 @@ import (
 // a server: same API, other database, no logins.
 func TestLocal(t *testing.T) {
 	dir := t.TempDir()
-	asked := make(chan string, 10)
+	asked, told := make(chan string, 10), make(chan string, 100)
 	jentera, err := local.Start(local.Options{Dir: dir, Key: "hanya-untuk-uji", Agent: os.DirFS(filepath.Join(os.TempDir(), "jentera-e2e", "agent")),
 		Name: "Laptop Déwi", User: "Dewi",
-		AppCommand: "jentera mcp", Asked: func(path string) { asked <- path }, Notify: func(string, string, string) {}})
+		AppCommand: "jentera mcp", Asked: func(path string) { asked <- path }, Notify: func(title, body, path string) { told <- title + ": " + body + " " + path }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestLocal(t *testing.T) {
 		t.Fatal(out)
 	}
 	testFiles(t, me, serverID, "/tmp/uji-lokal")
-	testLocalApps(t, me, jentera, asked, serverID)
+	testLocalApps(t, me, jentera, asked, told, serverID)
 	if log := me.ok("GET", "/v1/audit?action=sudo.approve&size=100", nil).list(t); len(log) == 0 {
 		t.Error("the audit log has no approvals")
 	}
@@ -164,7 +164,7 @@ func TestLocal(t *testing.T) {
 }
 
 // testLocalApps connects AI apps on the same computer, which have no login or token.
-func testLocalApps(t *testing.T, me *browser, jentera *local.Jentera, asked <-chan string, server string) {
+func testLocalApps(t *testing.T, me *browser, jentera *local.Jentera, asked, told <-chan string, server string) {
 	start := func(name string) *app {
 		t.Helper()
 		here, there := net.Pipe()
@@ -218,6 +218,19 @@ func testLocalApps(t *testing.T, me *browser, jentera *local.Jentera, asked <-ch
 	a.use("send_input", object{"controller_id": chat, "session_id": session, "text": "echo hasil-$((40+2))", "enter": true})
 	a.waits(session, "", "hasil-42")
 	a.use("close_session", object{"controller_id": chat, "session_id": session})
+
+	// The desktop app asks about sudo itself, so this is the first that Jentera tells.
+	mine := newSession(me, "punyaku", object{"server_id": server})
+	a.use("request_access", object{"controller_id": chat, "kind": "session", "id": mine, "reason": "membaca hasil"})
+	select {
+	case text := <-told:
+		if text != "Claude Code meminta akses: Sesi punyaku, diminta dari chat Lokal /izin" {
+			t.Errorf("told %q", text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the user was not told about the request")
+	}
+	me.ok("POST", "/v1/sessions/"+mine+"/terminate", nil)
 
 	// The queue goes on by itself.
 	claude := ready(t, me, server, "claude")

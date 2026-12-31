@@ -73,7 +73,7 @@ func RouterLocal(app *fiber.App, deps Deps, local Local) (*Modules, *mcp.Server)
 		return c.JSON(types.Response{Message: "Perangkat yang sedang masuk", Data: []any{}})
 	})
 	setup := setup{name: local.Name, maxSessions: local.MaxSessions, notify: func(_ context.Context, n pushservice.Notification) {
-		if n.Kind != pushservice.KindApproval {
+		if n.Permission != permission.SudoApprove { // the desktop app asks about sudo itself
 			local.Notify(n.Title, n.Body, n.Path)
 		}
 	}}

@@ -38,6 +38,7 @@ type Service struct {
 	revoked  []func(ctx context.Context, id uuid.UUID)
 	renamed  []func(ctx context.Context)
 	handover func(ctx context.Context, sessionID, chatID uuid.UUID) error
+	asked    func(ctx context.Context, ownerID uuid.UUID, r *AccessRequest)
 }
 
 func New(repo Repository, owners Owners, servers NameFunc, audit *audit.Service, events *core.Events) *Service {
@@ -60,6 +61,11 @@ func (s *Service) OnRenamed(f func(ctx context.Context)) { s.renamed = append(s.
 // OnHandover registers what gives a session that a user holds to a chat.
 func (s *Service) OnHandover(f func(ctx context.Context, sessionID, chatID uuid.UUID) error) {
 	s.handover = f
+}
+
+// OnAsked registers what tells the owner of a connection about a new access request.
+func (s *Service) OnAsked(f func(ctx context.Context, ownerID uuid.UUID, r *AccessRequest)) {
+	s.asked = f
 }
 
 // AccessView is an Access with names.

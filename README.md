@@ -8,7 +8,7 @@ API Jentera, ditulis dengan Go, [Fiber](https://gofiber.io/) v3, dan PostgreSQL.
 - **Komputer Windows dan Linux** yang menghubungi Jentera sendiri lewat aplikasi desktop, tanpa port terbuka.
 - **File** di server lewat SFTP: lihat, cari, ubah, unggah sampai 10 GiB, dan unduh.
 - **Rekaman terminal**, terenkripsi, bawaan disimpan 7 hari. Yang direkam hanya output, bukan ketikan.
-- **Notifikasi** ke HP dan browser saat ada izin sudo yang menunggu.
+- **Notifikasi** ke HP dan browser saat ada izin sudo atau permintaan akses AI yang menunggu.
 - **Stop darurat** untuk semua AI dan semua izin sudo.
 - **Izin sudo**: setiap command root menunggu persetujuan, dan persetujuan ditandatangani untuk command itu saja.
 - **MCP** untuk ChatGPT, Claude, Codex, dan Claude Code: server, terminal, command, file, dan tugas. Jentera mengurus sendiri login koneksinya, dan setiap koneksi punya izin sendiri. Panduannya di [`docs/mcp.md`](docs/mcp.md).

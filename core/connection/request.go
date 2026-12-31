@@ -106,7 +106,11 @@ func (s *Service) RequestAccess(ctx context.Context, g *Grant, chat *core.Ref, k
 	if row, err = s.repo.FindAccess(ctx, row.ID); err != nil {
 		return nil, err
 	}
-	return viewAccess(row), nil
+	request := viewAccess(row)
+	if s.asked != nil {
+		s.asked(ctx, row.OwnerID, request)
+	}
+	return request, nil
 }
 
 // AccessStatus returns a request of the connection.

@@ -18,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/test/mock"
 )
 
 var aiServer string
@@ -235,7 +236,34 @@ func TestMCPAccess(t *testing.T) {
 	}
 
 	// The user opens another server on request.
-	asked := limited.use("request_access", object{"controller_id": chat, "kind": "server", "server_name": "MCP-tertutup", "reason": "perlu baca log"})
+	key := admin.ok("GET", "/v1/push", nil).object(t)["public_key"].(string)
+	phones := map[string]*mock.Phone{"admin": must(mock.NewPhone(key)), "penyetuju": must(mock.NewPhone(key))}
+	for name, phone := range phones {
+		defer phone.Close()
+		endpoint, keys := phone.Subscription()
+		open(t, name).ok("POST", "/v1/push/subscriptions", object{"endpoint": endpoint, "keys": keys, "name": "HP", "kinds": []string{"approval"}})
+	}
+	ask := object{"controller_id": chat, "kind": "server", "server_name": "MCP-tertutup", "reason": "perlu baca log"}
+	asked := limited.use("request_access", ask)
+	if again := limited.use("request_access", ask); again["id"] != asked["id"] {
+		t.Errorf("asking twice made %v", again)
+	}
+	select {
+	case m := <-phones["admin"].Received:
+		if m["type"] != "approval" || m["id"] != asked["id"] || m["path"] != "/izin" || !strings.Contains(m["body"].(string), "Server mcp-tertutup") || strings.Contains(fmt.Sprint(m), "perlu baca log") {
+			t.Errorf("message = %v", m)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the owner was not told about the request")
+	}
+	// Once, and nobody else.
+	select {
+	case m := <-phones["admin"].Received:
+		t.Errorf("the owner also got %v", m)
+	case m := <-phones["penyetuju"].Received:
+		t.Errorf("somebody else got %v", m)
+	case <-time.After(time.Second):
+	}
 	admin.ok("POST", "/v1/access-requests/"+asked["id"].(string)+"/approve", nil)
 	if state := limited.use("get_access_request", object{"request_id": asked["id"]}); state["status"] != "approved" {
 		t.Errorf("request = %v", state)
