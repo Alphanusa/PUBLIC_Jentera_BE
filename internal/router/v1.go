@@ -21,6 +21,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/emergency"
 	"github.com/alphanusa/public_jentera_be/core/files"
 	"github.com/alphanusa/public_jentera_be/core/mcp"
+	"github.com/alphanusa/public_jentera_be/core/mcphub"
 	"github.com/alphanusa/public_jentera_be/core/permission"
 	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
@@ -46,6 +47,8 @@ import (
 	emergencyrepo "github.com/alphanusa/public_jentera_be/internal/modules/emergency/repository"
 	"github.com/alphanusa/public_jentera_be/internal/modules/events"
 	filescontroller "github.com/alphanusa/public_jentera_be/internal/modules/files/controller"
+	mcphubcontroller "github.com/alphanusa/public_jentera_be/internal/modules/mcphub/controller"
+	mcphubrepo "github.com/alphanusa/public_jentera_be/internal/modules/mcphub/repository"
 	"github.com/alphanusa/public_jentera_be/internal/modules/oauth"
 	pushcontroller "github.com/alphanusa/public_jentera_be/internal/modules/push/controller"
 	pushrepo "github.com/alphanusa/public_jentera_be/internal/modules/push/repository"
@@ -103,6 +106,7 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	app.Post("/mcp", handler)
 	app.Get("/mcp", handler)
 	app.Delete("/mcp", handler)
+	app.Post(mcphub.AgentPath+":id", adaptor.HTTPHandler(modules.MCPs.AgentHandler()))
 	return modules
 }
 
@@ -116,8 +120,30 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 	connections.OnAsked(func(ctx context.Context, ownerID uuid.UUID, r *connection.AccessRequest) {
 		setup.notify(ctx, accessNotification(ownerID, r))
 	})
+	m.MCPs = mcphub.New(mcphub.Deps{Repo: mcphubrepo.New(deps.DB), Vault: deps.Vault, Connections: connections, AI: m.AI, Emergency: m.Emergency, Audit: m.Audit, Events: m.hub,
+		Version: api.Version(), URL: setup.publicURL, Local: setup.publicURL == "" || common.IsDevelopment(),
+		Notify: func(ctx context.Context, userID, id uuid.UUID, title, body, page string) {
+			setup.notify(ctx, pushservice.Notification{UserID: userID, Kind: pushservice.KindAgentWaiting, ID: id, Title: title, Body: brief(body), Path: page})
+		}})
+	connections.MCPs(m.MCPs.Name)
+	connections.OnMCPAnswered(func(ctx context.Context, r *connection.AccessRequest, always bool) error {
+		switch {
+		case always:
+			return m.MCPs.Always(ctx, r.MCP.ID, *r.Tool)
+		case r.Kind == connection.KindMCPPause && r.Status == connection.StatusDenied && r.Session != nil:
+			if _, err := m.Terminals.Terminate(ctx, r.Session.ID); err != nil && core.ErrorCode(err) != "session_ended" {
+				return err
+			}
+		}
+		return nil
+	})
+	m.AI.OnRun(func(ctx context.Context, r *ai.RunRecord) {
+		if r.EndedAt != nil {
+			m.MCPs.Ended(ctx, r)
+		}
+	})
 	m.Tasks = task.New(task.Deps{Repo: taskrepo.New(deps.DB), AI: m.AI, Terminals: m.Terminals, Servers: m.Servers, Actions: m.Actions, Connections: connections,
-		Emergency: m.Emergency, Audit: m.Audit, Events: m.hub, Notify: func(ctx context.Context, ownerID uuid.UUID, l *task.ListRecord, t *task.Record) {
+		Emergency: m.Emergency, Audit: m.Audit, Events: m.hub, MCPs: m.MCPs.ForAgent, Notify: func(ctx context.Context, ownerID uuid.UUID, l *task.ListRecord, t *task.Record) {
 			setup.notify(ctx, taskNotification(ownerID, l, t))
 		}})
 	m.AI.Queued(taskrepo.New(deps.DB).Queued)
@@ -129,6 +155,7 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 	m.AI.Chats(connectionRepo.ChatAccounts)
 
 	connectioncontroller.Register(router, connections, auth)
+	mcphubcontroller.Register(router, m.MCPs, auth)
 	actioncontroller.Register(router, actionrepo.New(deps.DB), auth)
 	taskcontroller.Register(router, m.Tasks, taskrepo.New(deps.DB), auth)
 	return connections
@@ -137,8 +164,8 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 // toolDeps returns what the MCP tools need, except what knows the apps.
 func toolDeps(deps Deps, setup setup, m *Modules, connections *connection.Service) mcp.Deps {
 	return mcp.Deps{Files: m.files, Connections: connections, Servers: m.Servers, Terminals: m.Terminals, Sessions: terminalrepo.New(deps.DB).Recent,
-		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, Tasks: m.Tasks, AuditLog: auditrepo.New(deps.DB).OfConnection,
-		Name: setup.name, Version: api.Version(), URL: setup.publicURL,
+		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, Tasks: m.Tasks, MCPs: m.MCPs, AuditLog: auditrepo.New(deps.DB).OfConnection,
+		Audit: m.Audit, Name: setup.name, Version: api.Version(), URL: setup.publicURL,
 		LoginWanted: func(ctx context.Context, userID, accountID uuid.UUID, what, page string) {
 			setup.notify(ctx, pushservice.Notification{UserID: userID, Kind: pushservice.KindAILogin, ID: accountID, Title: "AI meminta login akun", Body: what, Path: page})
 		}}
@@ -163,7 +190,8 @@ func register(router fiber.Router, deps Deps, setup setup, auditLog *audit.Servi
 	approvalRepo := approvalrepo.New(deps.DB)
 	stop := emergency.New(emergencyrepo.New(deps.DB), auditLog, hub)
 	actions := action.New(actionrepo.New(deps.DB), servers, auditLog)
-	approvals := approval.New(approvalRepo, servers, origins{terminals, actions}, stop, auditLog, hub)
+	origins := &origins{terminals: terminals, actions: actions, audit: auditLog}
+	approvals := approval.New(approvalRepo, servers, origins, stop, auditLog, hub)
 	stop.OnStop(approvals)
 	stop.OnStop(terminals)
 	stop.OnStop(actions)
@@ -178,6 +206,7 @@ func register(router fiber.Router, deps Deps, setup setup, auditLog *audit.Servi
 	})
 
 	agents := ai.New(airepo.New(deps.DB), servers, terminals, auditLog, hub)
+	origins.agents = agents
 	terminals.OnAgents(agents.Agents)
 	terminals.OnEnded(agents.SessionEnded)
 	agents.OnRun(func(ctx context.Context, r *ai.RunRecord) { notifyRun(ctx, setup, r) })
@@ -255,7 +284,17 @@ func taskNotification(ownerID uuid.UUID, l *task.ListRecord, t *task.Record) pus
 // the rest of the request.
 func accessNotification(ownerID uuid.UUID, r *connection.AccessRequest) pushservice.Notification {
 	title, body := " meminta akses", ""
+	who := ""
+	if r.Session != nil {
+		who = ", dari sesi " + brief(r.Session.Name)
+	}
 	switch {
+	case r.Kind == connection.KindMCPCall && r.MCP != nil && r.Tool != nil:
+		title, body = " mau memakai tool", brief(*r.Tool)+" di "+brief(r.MCP.Name)+who
+	case r.Kind == connection.KindMCPPause && r.MCP != nil:
+		title, body = " dijeda: lanjut atau hentikan?", brief(r.Reason)+", di "+brief(r.MCP.Name)+who
+	case r.MCP != nil:
+		body = "MCP " + brief(r.MCP.Name)
 	case r.Kind == connection.KindHandover && r.Session != nil:
 		title, body = " meminta kendali", "Sesi "+brief(r.Session.Name)
 	case r.Kind == connection.KindAccount && r.Account != nil && r.Server != nil:
@@ -292,11 +331,19 @@ func brief(name string) string {
 type origins struct {
 	terminals *terminal.Service
 	actions   *action.Service
+	agents    *ai.Service
+	audit     *audit.Service
 }
 
-func (o origins) Origin(ctx context.Context, serverID uuid.UUID, sessionID, loginID string) approval.Origin {
+func (o *origins) Origin(ctx context.Context, serverID uuid.UUID, sessionID, loginID string) approval.Origin {
 	if via, ok := o.actions.Origin(serverID, sessionID); ok {
 		return approval.Origin{Check: "unknown", Via: via}
 	}
-	return o.terminals.Origin(ctx, serverID, sessionID, loginID)
+	origin := o.terminals.Origin(ctx, serverID, sessionID, loginID)
+	if origin.Session != nil && origin.Via.Chat != nil {
+		if run, err := o.agents.OfSession(ctx, origin.Session.ID); err == nil {
+			origin.Via = o.audit.At(ctx, origin.Via, run.ActivityID)
+		}
+	}
+	return origin
 }

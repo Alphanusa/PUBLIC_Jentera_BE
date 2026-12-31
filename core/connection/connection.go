@@ -26,12 +26,21 @@ type Owners interface {
 // NameFunc returns the name of an object, or core.ErrNotFound.
 type NameFunc func(ctx context.Context, id uuid.UUID) (string, error)
 
+// OwnNameFunc is a NameFunc for objects that belong to one user, and are not there for
+// others.
+type OwnNameFunc func(ctx context.Context, ownerID, id uuid.UUID) (string, error)
+
+func (f OwnNameFunc) of(ownerID uuid.UUID) NameFunc {
+	return func(ctx context.Context, id uuid.UUID) (string, error) { return f(ctx, ownerID, id) }
+}
+
 // Service keeps the connections.
 type Service struct {
 	repo     Repository
 	owners   Owners
 	servers  NameFunc
 	accounts NameFunc
+	mcps     OwnNameFunc
 	audit    *audit.Service
 	events   *core.Events
 
@@ -39,16 +48,21 @@ type Service struct {
 	renamed  []func(ctx context.Context)
 	handover func(ctx context.Context, sessionID, chatID uuid.UUID) error
 	asked    func(ctx context.Context, ownerID uuid.UUID, r *AccessRequest)
+	answered func(ctx context.Context, r *AccessRequest, always bool) error
 }
 
 func New(repo Repository, owners Owners, servers NameFunc, audit *audit.Service, events *core.Events) *Service {
 	return &Service{repo: repo, owners: owners, servers: servers, audit: audit, events: events,
-		accounts: func(context.Context, uuid.UUID) (string, error) { return "", core.ErrNotFound }}
+		accounts: func(context.Context, uuid.UUID) (string, error) { return "", core.ErrNotFound },
+		mcps:     func(context.Context, uuid.UUID, uuid.UUID) (string, error) { return "", core.ErrNotFound }}
 }
 
 // Accounts sets where the names of AI accounts come from. Like every On function below,
 // it is called before serving requests.
 func (s *Service) Accounts(name NameFunc) { s.accounts = name }
+
+// MCPs sets where the names of the MCP servers of the hub come from.
+func (s *Service) MCPs(name OwnNameFunc) { s.mcps = name }
 
 // OnRevoked registers f for connections that a user or the app itself ended.
 func (s *Service) OnRevoked(f func(ctx context.Context, id uuid.UUID)) {
@@ -68,6 +82,13 @@ func (s *Service) OnAsked(f func(ctx context.Context, ownerID uuid.UUID, r *Acce
 	s.asked = f
 }
 
+// OnMCPAnswered registers what acts on the answer to a question about a tool of an MCP
+// server (KindMCPCall, KindMCPPause). With always, the user wants no more questions about
+// that tool.
+func (s *Service) OnMCPAnswered(f func(ctx context.Context, r *AccessRequest, always bool) error) {
+	s.answered = f
+}
+
 // AccessView is an Access with names.
 type AccessView struct {
 	AllServers   bool       `json:"all_servers"`
@@ -76,6 +97,8 @@ type AccessView struct {
 	Capabilities []string   `json:"capabilities"`
 	AllAccounts  bool       `json:"all_accounts"`
 	Accounts     []core.Ref `json:"accounts"`
+	AllMCPs      bool       `json:"all_mcps"`
+	MCPs         []core.Ref `json:"mcps"`
 }
 
 // Connection is a connection as the API shows it.
@@ -123,7 +146,7 @@ func named(ctx context.Context, name NameFunc, ids []uuid.UUID) ([]core.Ref, err
 
 func (s *Service) view(ctx context.Context, row *Record) (*Connection, error) {
 	v := &Connection{ID: row.ID, App: row.App, Label: row.Label, Owner: core.Ref{ID: row.OwnerID, Name: row.OwnerName}, Status: "active",
-		Access: AccessView{AllServers: row.Access.AllServers, Folders: row.Access.Folders, Capabilities: row.Access.Capabilities, AllAccounts: row.Access.AllAccounts},
+		Access: AccessView{AllServers: row.Access.AllServers, Folders: row.Access.Folders, Capabilities: row.Access.Capabilities, AllAccounts: row.Access.AllAccounts, AllMCPs: row.Access.AllMCPs},
 		Chats:  row.Chats, ActiveSessions: row.ActiveSessions, LastUsedAt: row.LastUsedAt, CreatedAt: row.CreatedAt}
 	perms, err := s.owners.Permissions(ctx, row.OwnerID)
 	if err != nil {
@@ -136,6 +159,9 @@ func (s *Service) view(ctx context.Context, row *Record) (*Connection, error) {
 		return nil, err
 	}
 	if v.Access.Accounts, err = named(ctx, s.accounts, row.Access.AccountIDs); err != nil {
+		return nil, err
+	}
+	if v.Access.MCPs, err = named(ctx, s.mcps.of(row.OwnerID), row.Access.MCPIDs); err != nil {
 		return nil, err
 	}
 	if row.ChatAccountID != nil {
@@ -223,7 +249,7 @@ func (s *Service) Existing(ctx context.Context, userID uuid.UUID, app App) ([]*C
 	return s.views(ctx, same)
 }
 
-func (s *Service) checked(ctx context.Context, access Access) (Access, error) {
+func (s *Service) checked(ctx context.Context, ownerID uuid.UUID, access Access) (Access, error) {
 	access, err := access.clean()
 	if err != nil {
 		return access, err
@@ -231,13 +257,13 @@ func (s *Service) checked(ctx context.Context, access Access) (Access, error) {
 	for _, list := range []struct {
 		name NameFunc
 		ids  []uuid.UUID
-	}{{s.servers, access.ServerIDs}, {s.accounts, access.AccountIDs}} {
+	}{{s.servers, access.ServerIDs}, {s.accounts, access.AccountIDs}, {s.mcps.of(ownerID), access.MCPIDs}} {
 		refs, err := named(ctx, list.name, list.ids)
 		if err != nil {
 			return access, err
 		}
 		if len(refs) != len(list.ids) {
-			return access, core.NewError(http.StatusBadRequest, "unknown_choice", "Server atau akun AI yang dipilih sudah tidak ada")
+			return access, core.NewError(http.StatusBadRequest, "unknown_choice", "Server, akun AI, atau MCP yang dipilih sudah tidak ada")
 		}
 	}
 	return access, nil
@@ -246,11 +272,11 @@ func (s *Service) checked(ctx context.Context, access Access) (Access, error) {
 // Approve makes a connection for the app in the name of the user in ctx, or gives an
 // existing one of theirs a new access and client.
 func (s *Service) Approve(ctx context.Context, clientID string, app App, existing *uuid.UUID, label string, access Access) (*Record, error) {
-	access, err := s.checked(ctx, access)
+	user := core.Actor(ctx)
+	access, err := s.checked(ctx, user.ID, access)
 	if err != nil {
 		return nil, err
 	}
-	user := core.Actor(ctx)
 	if existing != nil {
 		row, err := s.repo.Find(ctx, *existing)
 		if err != nil {
@@ -309,7 +335,7 @@ func (s *Service) Update(ctx context.Context, viewer Viewer, id uuid.UUID, chang
 		row.Label, renamed, columns = *change.Label, true, append(columns, "label")
 	}
 	if change.Access != nil {
-		if row.Access, err = s.checked(ctx, *change.Access); err != nil {
+		if row.Access, err = s.checked(ctx, row.OwnerID, *change.Access); err != nil {
 			return nil, err
 		}
 		details["access"], columns = row.Access, append(columns, "access")

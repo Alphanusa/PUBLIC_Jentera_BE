@@ -356,7 +356,7 @@ func (s *Service) full(ctx context.Context, account uuid.UUID) (bool, error) {
 // acting is a context for what Jentera does for the chat that made the list.
 func acting(ctx context.Context, l *ListRecord, g *connection.Grant) context.Context {
 	ctx = core.WithActor(ctx, core.Ref{ID: g.Connection.OwnerID, Name: g.Connection.OwnerName})
-	return core.WithVia(ctx, core.Via{Connection: g.Ref(), Chat: &core.Ref{ID: l.ChatID, Name: l.ChatLabel}})
+	return core.WithVia(ctx, core.Via{Connection: g.Ref(), Chat: &core.Ref{ID: l.ChatID, Name: l.ChatLabel}, Activity: l.ActivityID})
 }
 
 // prompt is what the agent of the next attempt reads. A conversation that goes on knows
@@ -400,18 +400,26 @@ func (s *Service) begin(ctx context.Context, l *ListRecord, t *Record, g *connec
 	}
 	s.starting[t.ID] = account
 	list, task := *l, *t
-	core.Background.Go("Starting a task failed", func() { s.start(acting(s.ctx, &list, g), task, viewer(g), account) })
+	core.Background.Go("Starting a task failed", func() { s.start(acting(s.ctx, &list, g), task, g, account) })
 	return nil
 }
 
-func (s *Service) start(ctx context.Context, t Record, v ai.Viewer, account uuid.UUID) {
+func (s *Service) start(ctx context.Context, t Record, g *connection.Grant, account uuid.UUID) {
 	effort := ""
 	if t.Effort != nil {
 		effort = *t.Effort
 	}
-	session, err := s.AI.Run(ctx, v, ai.StartInput{ServerID: t.ServerID, AccountID: account, Model: t.Model, Effort: effort, Name: t.Title, Purpose: "Tugas: " + t.Title,
-		Folder: t.WorkingDirectory, Prompt: t.prompt(), Cols: 120, Rows: 40, Task: &core.Ref{ID: t.ID, Name: t.Title}, Resume: t.Conversation,
-		Approved: t.ApprovedAccountID != nil && *t.ApprovedAccountID == account})
+	ids := make([]uuid.UUID, len(t.MCPs))
+	for i, m := range t.MCPs {
+		ids[i] = m.ID
+	}
+	var session *terminal.Session
+	mcps, err := s.MCPs(ctx, g, ids)
+	if err == nil {
+		session, err = s.AI.Run(ctx, viewer(g), ai.StartInput{ServerID: t.ServerID, AccountID: account, Model: t.Model, Effort: effort, Name: t.Title, Purpose: "Tugas: " + t.Title,
+			Folder: t.WorkingDirectory, Prompt: t.prompt(), Cols: 120, Rows: 40, Task: &core.Ref{ID: t.ID, Name: t.Title}, Resume: t.Conversation,
+			Approved: t.ApprovedAccountID != nil && *t.ApprovedAccountID == account, MCPs: mcps})
+	}
 	entry := action.Entry{Kind: action.KindPrompt, Server: &core.Ref{ID: t.ServerID, Name: t.ServerName}, Content: t.prompt(), Purpose: "Tugas: " + t.Title}
 	if session != nil {
 		entry.Session = &core.Ref{ID: session.ID, Name: session.Name}
@@ -496,6 +504,7 @@ func (s *Service) follow(ctx context.Context, l *ListRecord, t *Record, g *conne
 
 	if g != nil {
 		ctx = acting(ctx, l, g)
+		ctx = core.WithVia(ctx, s.Audit.At(ctx, core.ViaFrom(ctx), r.ActivityID))
 	}
 	wait := func(why string) { t.Status, t.Error = WaitingInput, text(why) }
 	switch {

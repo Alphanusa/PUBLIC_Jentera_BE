@@ -19,6 +19,7 @@ import (
 type fakeRepo struct {
 	Repository
 	entries   []Log
+	counts    []Count
 	ctxErrs   []error
 	deadlines []time.Duration // left on each write's context
 	err       error
@@ -35,7 +36,10 @@ func (f *fakeRepo) DeleteBefore(_ context.Context, before time.Time, batch int) 
 	return 3, f.err
 }
 
-func (f *fakeRepo) Create(ctx context.Context, log *Log) error {
+func (f *fakeRepo) Create(ctx context.Context, log *Log, count *Count) error {
+	if count != nil {
+		f.counts = append(f.counts, *count)
+	}
 	f.ctxErrs = append(f.ctxErrs, ctx.Err())
 	deadline, _ := ctx.Deadline()
 	f.deadlines = append(f.deadlines, time.Until(deadline))
@@ -118,7 +122,7 @@ func TestCleanupDeletesEntriesOlderThanTheRetention(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 
 		start := time.Now()
-		New(repo).StartCleanup(ctx, time.Hour, days)
+		New(repo).StartCleanup(ctx, time.Hour, days, 0)
 		// The first round does not wait for the interval.
 		select {
 		case call := <-repo.deletes:
@@ -142,7 +146,7 @@ func TestShutdownWaitsForTheCleanupRound(t *testing.T) {
 
 	repo := &fakeRepo{deletes: make(chan deleteCall)} // DeleteBefore waits to be received
 	ctx, cancel := context.WithCancel(t.Context())
-	New(repo).StartCleanup(ctx, time.Hour, 30)
+	New(repo).StartCleanup(ctx, time.Hour, 30, 0)
 	cancel()
 	if core.Background.Wait(20 * time.Millisecond) {
 		t.Fatal("Wait returned true while a cleanup round was running")

@@ -182,6 +182,10 @@ func (s *Service) receive(ctx context.Context, server core.Ref, username string,
 	}
 	if chat := origin.Via.Chat; chat != nil {
 		row.ChatID, row.ChatName = &chat.ID, &chat.Name
+		row.ActivityID, row.StepID = origin.Via.Activity, origin.Via.Step
+		if a, err := s.audit.Latest(ctx, chat.ID); row.ActivityID == nil && err == nil && a != nil {
+			row.ActivityID, row.StepID = &a.ID, a.StepID
+		}
 	}
 	if err := s.repo.Create(ctx, row); err != nil {
 		return nil, err

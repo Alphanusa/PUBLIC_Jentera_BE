@@ -117,7 +117,7 @@ func TestHostName(t *testing.T) {
 	}
 }
 
-func TestValidateAuditRetentionDays(t *testing.T) {
+func TestValidateAuditDays(t *testing.T) {
 	for days, wantErr := range map[int]bool{
 		-1:     true,
 		0:      false, // keep everything
@@ -127,11 +127,11 @@ func TestValidateAuditRetentionDays(t *testing.T) {
 		36501:  true,
 		106752: true, // would overflow a time.Duration
 	} {
-		err := ValidateAuditRetentionDays(days)
+		err := ValidateAuditDays("AUDIT_DETAIL_DAYS", days)
 		if (err != nil) != wantErr {
-			t.Errorf("ValidateAuditRetentionDays(%d) error = %v, wantErr %v", days, err, wantErr)
+			t.Errorf("ValidateAuditDays(%d) error = %v, wantErr %v", days, err, wantErr)
 		}
-		if err != nil && !strings.HasPrefix(err.Error(), "AUDIT_RETENTION_DAYS ") {
+		if err != nil && !strings.HasPrefix(err.Error(), "AUDIT_DETAIL_DAYS ") {
 			t.Errorf("error %q does not name the env var", err)
 		}
 	}

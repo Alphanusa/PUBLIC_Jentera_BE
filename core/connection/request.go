@@ -21,6 +21,11 @@ const (
 	KindTaskList = "task_list"
 	KindHandover = "handover" // a session that a user is typing in
 	KindAccount  = "account"  // one use of an AI account that has to be asked for
+	KindMCP      = "mcp"      // the use of an MCP server of the hub
+	KindMCPCall  = "mcp_call" // one call of a tool there, just as the person sees it
+	// KindMCPPause is to go on with an MCP server, after going around in circles or after
+	// as many calls as the person set.
+	KindMCPPause = "mcp_pause"
 )
 
 const (
@@ -33,7 +38,7 @@ const (
 	StatusWithdrawn = "withdrawn"
 )
 
-// keepApproval is how long a person's yes to one use of an account waits for that use.
+// keepApproval is how long a person's yes to one use waits for that use.
 const keepApproval = 24 * time.Hour
 
 // maxPending is per connection, so a loop cannot bury the real requests.
@@ -47,10 +52,15 @@ type AccessRequest struct {
 	Kind       string     `json:"kind"`
 	Server     *core.Ref  `json:"server"`
 	Folder     *string    `json:"folder"`
-	Session    *core.Ref  `json:"session"`
+	Session    *core.Ref  `json:"session"` // also the one of the agent that asks for a tool
 	TaskList   *core.Ref  `json:"task_list"`
 	Account    *core.Ref  `json:"account"`
 	Task       *core.Ref  `json:"task"` // that wants to use the account
+	MCP        *core.Ref  `json:"mcp"`
+	Tool       *string    `json:"tool"`
+	Arguments  *string    `json:"arguments"` // of the tool, as JSON, until the call was made
+	Purpose    *string    `json:"purpose"`   // what the AI was doing, in its own words
+	Step       *string    `json:"step"`
 	Reason     string     `json:"reason"`
 	Status     string     `json:"status"`
 	DecidedBy  *core.Ref  `json:"decided_by"`
@@ -61,7 +71,8 @@ type AccessRequest struct {
 func viewAccess(r *AccessRecord) *AccessRequest {
 	v := &AccessRequest{ID: r.ID, Connection: core.Ref{ID: r.ConnectionID, Name: r.ConnectionLabel}, Chat: core.RefOf(r.ChatID, r.ChatLabel), Kind: r.Kind,
 		Folder: r.Folder, Reason: r.Reason, Status: r.Status, DecidedBy: core.RefOf(r.DecidedByID, r.DecidedByName), DecidedAt: r.DecidedAt, CreatedAt: r.CreatedAt,
-		Server: core.RefOf(r.ServerID, r.ServerName), Task: core.RefOf(r.TaskID, r.TaskTitle)}
+		Server: core.RefOf(r.ServerID, r.ServerName), Task: core.RefOf(r.TaskID, r.TaskTitle), Purpose: r.Purpose, Step: r.StepName,
+		Tool: r.Tool, Arguments: r.Arguments, Session: core.RefOf(r.SessionID, r.SessionName)}
 	object := core.RefOf(r.ObjectID, r.ObjectName)
 	switch r.Kind {
 	case KindServer:
@@ -72,6 +83,8 @@ func viewAccess(r *AccessRecord) *AccessRequest {
 		v.TaskList = object
 	case KindAccount:
 		v.Account = object
+	case KindMCP, KindMCPCall, KindMCPPause:
+		v.MCP = object
 	}
 	return v
 }
@@ -80,16 +93,19 @@ func same[T comparable](a, b *T) bool { return a == b || a != nil && b != nil &&
 
 // Ask is what an AI asks for.
 type Ask struct {
-	Kind   string
-	Object *core.Ref
-	Folder *string
-	Server *core.Ref // where it wants to use an account
-	Task   *core.Ref // for which it does
-	Reason string
+	Kind      string
+	Object    *core.Ref
+	Folder    *string
+	Server    *core.Ref // where it wants to use an account
+	Task      *core.Ref // for which it does
+	Tool      *string   // of an MCP server
+	Arguments *string
+	Session   *core.Ref // of an agent that asks for itself
+	Reason    string
 }
 
 func (a Ask) record(connectionID uuid.UUID, chat *core.Ref) *AccessRecord {
-	row := &AccessRecord{ID: core.NewID(), ConnectionID: connectionID, Kind: a.Kind, Folder: a.Folder, Reason: a.Reason, Status: StatusPending, CreatedAt: time.Now()}
+	row := &AccessRecord{ID: core.NewID(), ConnectionID: connectionID, Kind: a.Kind, Folder: a.Folder, Tool: a.Tool, Arguments: a.Arguments, Reason: a.Reason, Status: StatusPending, CreatedAt: time.Now()}
 	if chat != nil {
 		row.ChatID = &chat.ID
 	}
@@ -102,12 +118,16 @@ func (a Ask) record(connectionID uuid.UUID, chat *core.Ref) *AccessRecord {
 	if a.Task != nil {
 		row.TaskID, row.TaskTitle = &a.Task.ID, &a.Task.Name
 	}
+	if a.Session != nil {
+		row.SessionID, row.SessionName = &a.Session.ID, &a.Session.Name
+	}
 	return row
 }
 
 func (r *AccessRecord) asks(other *AccessRecord) bool {
 	return r.Kind == other.Kind && same(r.ObjectID, other.ObjectID) && same(r.Folder, other.Folder) && same(r.ChatID, other.ChatID) &&
-		same(r.ServerID, other.ServerID) && same(r.TaskID, other.TaskID)
+		same(r.ServerID, other.ServerID) && same(r.TaskID, other.TaskID) &&
+		same(r.Tool, other.Tool) && same(r.Arguments, other.Arguments) && same(r.SessionID, other.SessionID)
 }
 
 // RequestAccess asks the owner of the connection for more. The same request twice is
@@ -118,6 +138,8 @@ func (s *Service) RequestAccess(ctx context.Context, g *Grant, chat *core.Ref, a
 		return nil, err
 	}
 	row := ask.record(g.Connection.ID, chat)
+	via := core.ViaFrom(ctx)
+	row.ActivityID, row.StepID = via.Activity, via.Step
 	mine := 0
 	for i := range open {
 		if open[i].ConnectionID != g.Connection.ID {
@@ -162,6 +184,9 @@ func (r *AccessRecord) details() map[string]any {
 	if task := core.RefOf(r.TaskID, r.TaskTitle); task != nil {
 		details["task"] = task
 	}
+	if r.Tool != nil {
+		details["tool"] = *r.Tool
+	}
 	return details
 }
 
@@ -182,6 +207,12 @@ func (s *Service) Use(ctx context.Context, g *Grant, chat *core.Ref, ask Ask) (u
 	}
 }
 
+// Take uses up the approval of a request that is known by its id, and reports whether it
+// was still there.
+func (s *Service) Take(ctx context.Context, id uuid.UUID) (bool, error) {
+	return s.repo.MoveAccess(ctx, id, StatusApproved, StatusUsed)
+}
+
 // Unused gives an approval back that Use took, when nothing came of the use.
 func (s *Service) Unused(ctx context.Context, id uuid.UUID) error {
 	_, err := s.repo.MoveAccess(ctx, id, StatusUsed, StatusApproved)
@@ -193,6 +224,20 @@ func (s *Service) Withdraw(ctx context.Context, id uuid.UUID) error {
 	ok, err := s.repo.MoveAccess(ctx, id, StatusPending, StatusWithdrawn)
 	if ok {
 		s.changed("access_request.updated", id)
+	}
+	return err
+}
+
+// WithdrawSession takes back what an agent asked for whose session is over.
+func (s *Service) WithdrawSession(ctx context.Context, sessionID uuid.UUID) error {
+	rows, err := s.repo.PendingAccess(ctx, nil)
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		if same(rows[i].SessionID, &sessionID) {
+			err = errors.Join(err, s.Withdraw(ctx, rows[i].ID))
+		}
 	}
 	return err
 }
@@ -219,8 +264,9 @@ func (s *Service) AccessRequests(ctx context.Context, viewer Viewer) ([]*AccessR
 	return list, err
 }
 
-// Decide answers a request in the name of the user in ctx.
-func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, approve bool) (*AccessRequest, error) {
+// Decide answers a request in the name of the user in ctx. With always, there are no more
+// questions about the same tool of an MCP server.
+func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, approve, always bool) (*AccessRequest, error) {
 	row, err := s.repo.FindAccess(ctx, id)
 	if err != nil {
 		return nil, err
@@ -234,7 +280,9 @@ func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, appro
 	actor, now := core.Actor(ctx), time.Now()
 	row.Status, row.DecidedByID, row.DecidedByName, row.DecidedAt = StatusDenied, &actor.ID, &actor.Name, &now
 	action, outcome := "access.deny", audit.Denied
-	if approve {
+	if !approve {
+		row.Arguments = nil // nobody needs them any more
+	} else {
 		row.Status, action, outcome = StatusApproved, "access.approve", audit.Success
 		if row.Kind == KindHandover {
 			// First, because it can fail: the session may be over.
@@ -256,7 +304,12 @@ func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, appro
 		}
 		return nil, decided(row)
 	}
-	if approve && (row.Kind == KindServer || row.Kind == KindFolder) {
+	if s.answered != nil && (row.Kind == KindMCPCall || row.Kind == KindMCPPause) {
+		if err := s.answered(ctx, viewAccess(row), always && approve); err != nil {
+			return nil, err
+		}
+	}
+	if approve && (row.Kind == KindServer || row.Kind == KindFolder || row.Kind == KindMCP) {
 		err := s.repo.Extend(ctx, row.ConnectionID, func(a *Access) {
 			if row.Kind == KindServer && !a.AllServers && !slices.Contains(a.ServerIDs, *row.ObjectID) {
 				a.ServerIDs = append(a.ServerIDs, *row.ObjectID)
@@ -264,6 +317,9 @@ func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, appro
 			// Without folders the connection may use every folder already.
 			if row.Kind == KindFolder && len(a.Folders) > 0 && !slices.Contains(a.Folders, *row.Folder) {
 				a.Folders = append(a.Folders, *row.Folder)
+			}
+			if row.Kind == KindMCP && !a.AllMCPs && !slices.Contains(a.MCPIDs, *row.ObjectID) {
+				a.MCPIDs = append(a.MCPIDs, *row.ObjectID)
 			}
 		})
 		if err != nil {
@@ -273,7 +329,7 @@ func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, appro
 	}
 	details := row.details()
 	details["connection"] = core.Ref{ID: row.ConnectionID, Name: row.ConnectionLabel}
-	s.audit.Record(ctx, audit.Entry{Action: action, Outcome: outcome, Details: details})
+	s.audit.Record(ctx, audit.Entry{Action: action, Outcome: outcome, Details: details, Activity: row.ActivityID, Step: row.StepID})
 	s.changed("access_request.updated", id)
 	return viewAccess(row), nil
 }

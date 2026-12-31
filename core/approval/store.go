@@ -36,6 +36,8 @@ type Record struct {
 	ConnectionName *string
 	ChatID         *uuid.UUID
 	ChatName       *string
+	ActivityID     *uuid.UUID // what it was doing (package audit)
+	StepID         *uuid.UUID
 	Status         string
 	RuleID         *uuid.UUID
 	DecidedByID    *uuid.UUID

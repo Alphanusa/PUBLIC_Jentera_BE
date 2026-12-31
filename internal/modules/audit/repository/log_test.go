@@ -44,7 +44,7 @@ func create(t *testing.T, repo *Repository, logs ...*audit.Log) {
 		if l.Details == nil {
 			l.Details = json.RawMessage(`{}`)
 		}
-		if err := repo.Create(t.Context(), l); err != nil {
+		if err := repo.Create(t.Context(), l, nil); err != nil {
 			t.Fatalf("create: %v", err)
 		}
 	}

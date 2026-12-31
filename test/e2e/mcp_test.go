@@ -212,6 +212,10 @@ func TestMCPAccess(t *testing.T) {
 		t.Errorf("servers = %v", servers)
 	}
 	chat := limited.use("register_controller", object{"label": "Uji akses", "project_name": "Proyek"})["controller_id"].(string)
+	// Nothing is changed before the AI told what for.
+	limited.fails("purpose_required", "mkdir", object{"controller_id": chat, "server_id": server, "path": "/tmp/proyek/x"})
+	limited.fails("purpose_required", "set_purpose", object{"controller_id": chat, "step": "catatan"})
+	limited.use("set_purpose", object{"controller_id": chat, "purpose": "Mencatat hasil uji", "step": "catatan"})
 	limited.fails("server_not_allowed", "get_server", object{"server_id": closed})
 	limited.fails("server_not_allowed", "get_server", object{"server_id": core.NewID().String()})
 	limited.fails("capability_not_allowed", "exec_command", object{"controller_id": chat, "server_id": server, "command": "id"})
@@ -223,16 +227,29 @@ func TestMCPAccess(t *testing.T) {
 	file := object{"controller_id": chat, "server_id": server, "path": "/tmp/proyek/catatan.md", "content": "halo é", "purpose": "mencatat"}
 	limited.use("write_file", file)
 	limited.fails("file_exists", "write_file", file)
-	got := limited.use("read_file", object{"server_id": server, "path": "/tmp/proyek/../proyek/catatan.md"})
+	got := limited.use("read_file", object{"controller_id": chat, "server_id": server, "path": "/tmp/proyek/../proyek/catatan.md"})
 	if got["content"] != "halo é" {
 		t.Errorf("read %v", got)
 	}
 	file["version"], file["content"] = got["version"], "baru"
 	limited.use("write_file", file)
 	limited.fails("file_changed", "write_file", file)
-	limited.fails("folder_not_allowed", "read_file", object{"server_id": server, "path": "/etc/hostname"})
-	if _, failure := limited.try("read_file", object{"server_id": server, "path": "/tmp/proyek/keluar/hostname"}); failure == "" {
+	limited.fails("folder_not_allowed", "read_file", object{"controller_id": chat, "server_id": server, "path": "/etc/hostname"})
+	if _, failure := limited.try("read_file", object{"controller_id": chat, "server_id": server, "path": "/tmp/proyek/keluar/hostname"}); failure == "" {
 		t.Error("a link leads out of the folder")
+	}
+	limited.use("set_purpose", object{"controller_id": chat, "step": "beres-beres"})
+	limited.use("delete_file", object{"controller_id": chat, "server_id": server, "path": "/tmp/proyek/catatan.md"})
+	shown := admin.ok("GET", "/v1/activities?chat_id="+chat, nil).list(t)
+	if len(shown) != 1 || shown[0]["purpose"] != "Mencatat hasil uji" || shown[0]["agent"] != nil || shown[0]["open"] != true || shown[0]["step"].(object)["name"] != "beres-beres" {
+		t.Fatalf("activities = %v", shown)
+	}
+	parts := admin.ok("GET", "/v1/activities/"+shown[0]["id"].(string), nil).object(t)["steps"].([]any)
+	if len(parts) != 2 || parts[0].(object)["name"] != "catatan" || parts[1].(object)["total"] != 1.0 || parts[1].(object)["notable"] != 1.0 {
+		t.Errorf("steps = %v", parts)
+	}
+	if found := admin.ok("GET", "/v1/audit?notable=true&step_id="+parts[1].(object)["id"].(string), nil).list(t); len(found) != 1 || found[0]["action"] != "file.delete" {
+		t.Errorf("the step did %v", found)
 	}
 
 	// Another only gets the project folder of each server, which need not be there yet.
@@ -240,7 +257,7 @@ func TestMCPAccess(t *testing.T) {
 		t.Fatal(out)
 	}
 	projects := connect(t, "admin", "Folder project", object{"server_ids": []string{server}, "folders": []string{"project_folder"}, "capabilities": []string{"files", "terminal"}})
-	mine := projects.use("register_controller", object{"label": "Catatan", "project_name": "Toko Online"})
+	mine := projects.use("register_controller", object{"label": "Catatan", "project_name": "Toko Online", "purpose": "Menguji"})
 	if mine["work_folder"] != "toko-online" {
 		t.Errorf("registered = %v", mine)
 	}
@@ -268,7 +285,7 @@ func TestMCPAccess(t *testing.T) {
 	}
 	limited.fails("capability_not_allowed", "open_session", object{"controller_id": chat, "server_id": server, "name": "x"})
 	elsewhere := connect(t, "admin", "Folder lain", object{"server_ids": []string{server}, "folders": []string{"/tmp/proyek"}, "capabilities": []string{"terminal"}})
-	elsewhere.fails("working_directory_required", "exec_command", object{"controller_id": elsewhere.use("register_controller", object{"label": "x"})["controller_id"], "server_id": server, "command": "ls"})
+	elsewhere.fails("working_directory_required", "exec_command", object{"controller_id": elsewhere.use("register_controller", object{"label": "x", "purpose": "Menguji"})["controller_id"], "server_id": server, "command": "ls"})
 
 	// The user opens another server on request.
 	key := admin.ok("GET", "/v1/push", nil).object(t)["public_key"].(string)
@@ -311,7 +328,7 @@ func TestMCPAccess(t *testing.T) {
 	for _, step := range steps {
 		kinds += fmt.Sprint(" ", step["kind"], "/", step["status"])
 	}
-	if len(steps) != 4 || steps[len(steps)-1]["purpose"] != "mencatat" || steps[len(steps)-1]["kind"] != "file_write" {
+	if len(steps) != 7 || steps[len(steps)-1]["purpose"] != "mencatat" || steps[len(steps)-1]["kind"] != "file_write" {
 		t.Errorf("steps =%s", kinds)
 	}
 	if events := limited.use("get_audit_events", nil)["events"].([]any); len(events) == 0 {
@@ -329,8 +346,8 @@ func TestMCPAccess(t *testing.T) {
 func TestMCPSessions(t *testing.T) {
 	admin, server := open(t, "admin"), aiMachine(t)
 	a := connect(t, "admin", "Pemimpin", fullAccess)
-	chat := a.use("register_controller", object{"label": "Chat satu", "project_name": "Toko"})["controller_id"].(string)
-	other := a.use("register_controller", object{"label": "Chat dua"})["controller_id"].(string)
+	chat := a.use("register_controller", object{"label": "Chat satu", "project_name": "Toko", "purpose": "Menguji"})["controller_id"].(string)
+	other := a.use("register_controller", object{"label": "Chat dua", "purpose": "Menguji"})["controller_id"].(string)
 
 	in := object{"controller_id": chat, "server_id": server, "name": "uji mcp", "purpose": "melihat isi", "idempotency_key": "satu"}
 	id := a.use("open_session", in)["session_id"].(string)
@@ -383,7 +400,7 @@ func TestMCPSessions(t *testing.T) {
 	if list := b.use("list_sessions", nil)["sessions"].([]any); len(list) != 0 {
 		t.Errorf("another connection sees %v", list)
 	}
-	chatB := b.use("register_controller", object{"label": "Chat"})["controller_id"].(string)
+	chatB := b.use("register_controller", object{"label": "Chat", "purpose": "Menguji"})["controller_id"].(string)
 	asked = b.use("request_access", object{"controller_id": chatB, "kind": "session", "id": manual, "reason": "membaca hasil"})
 	admin.ok("POST", "/v1/access-requests/"+asked["id"].(string)+"/approve", nil)
 	b.use("read_output", object{"session_id": manual})
@@ -421,7 +438,7 @@ func TestMCPSessions(t *testing.T) {
 func TestMCPCommands(t *testing.T) {
 	admin, server := open(t, "admin"), aiMachine(t)
 	a := connect(t, "admin", "Command", fullAccess)
-	chat := a.use("register_controller", object{"label": "Chat"})["controller_id"].(string)
+	chat := a.use("register_controller", object{"label": "Chat", "purpose": "Menguji"})["controller_id"].(string)
 	run := func(command string, more object) object {
 		in := object{"controller_id": chat, "server_id": server, "command": command, "purpose": "uji"}
 		for k, v := range more {

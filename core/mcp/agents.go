@@ -297,14 +297,15 @@ func (s *Server) addAgents() {
 	type startIn struct {
 		controller
 		keyed
-		ServerID         string `json:"server_id"`
-		AccountID        string `json:"account_id,omitempty" jsonschema:"needed; from list_ai_accounts; also decides between Codex and Claude Code"`
-		Model            string `json:"model,omitempty" jsonschema:"needed; from list_models"`
-		Effort           string `json:"effort,omitempty" jsonschema:"from list_models"`
-		WorkingDirectory string `json:"working_directory,omitempty" jsonschema:"full path of an existing folder; empty is the work folder of this chat, which Jentera makes"`
-		Prompt           string `json:"prompt,omitempty" jsonschema:"the first task, complete: the agent knows nothing of this chat"`
-		Name             string `json:"name,omitempty" jsonschema:"short name of the session, for the user"`
-		Purpose          string `json:"purpose,omitempty" jsonschema:"what it is for, for the user"`
+		ServerID         string   `json:"server_id"`
+		AccountID        string   `json:"account_id,omitempty" jsonschema:"needed; from list_ai_accounts; also decides between Codex and Claude Code"`
+		Model            string   `json:"model,omitempty" jsonschema:"needed; from list_models"`
+		Effort           string   `json:"effort,omitempty" jsonschema:"from list_models"`
+		WorkingDirectory string   `json:"working_directory,omitempty" jsonschema:"full path of an existing folder; empty is the work folder of this chat, which Jentera makes"`
+		Prompt           string   `json:"prompt,omitempty" jsonschema:"the first task, complete: the agent knows nothing of this chat"`
+		Name             string   `json:"name,omitempty" jsonschema:"short name of the session, for the user"`
+		Purpose          string   `json:"purpose,omitempty" jsonschema:"what it is for, for the user"`
+		MCPs             []string `json:"mcps,omitempty" jsonschema:"ids from list_mcps of the MCP servers that this agent may use itself, only those it needs; its calls do not pass through you"`
 	}
 	add(s, tool{name: "start_agent", title: "Start Codex or Claude Code", about: "Starts Codex or Claude Code in a terminal of its own. Then use get_agent_status. Jentera never changes the account or model that you chose. With an account that has ask_first the first call only asks the user: poll get_access_request, and call this again with the same account, server, and folder once it is approved. For several tasks that wait for each other or for a free account, use create_tasks.", destroys: true},
 		func(ctx context.Context, c *call, in startIn) (any, error) {
@@ -326,12 +327,16 @@ func (s *Server) addAgents() {
 			if err != nil {
 				return nil, err
 			}
+			_, mcps, err := s.mcps(ctx, c, in.MCPs)
+			if err != nil {
+				return nil, err
+			}
 			ask, approval, err := s.approval(ctx, c, account, core.Ref{ID: server.ID, Name: server.Name}, folder, in.Purpose+"\n"+in.Name+"\n"+in.Prompt)
 			if err != nil {
 				return nil, err
 			}
 			session, err := s.AI.Run(ctx, c.viewer(), ai.StartInput{ServerID: server.ID, AccountID: account, Model: in.Model, Effort: in.Effort, Name: strings.TrimSpace(in.Name),
-				Purpose: purpose(in.Purpose), Folder: folder, Prompt: in.Prompt, Cols: 120, Rows: 40, Approved: approval != uuid.Nil})
+				Purpose: purpose(in.Purpose), Folder: folder, Prompt: in.Prompt, Cols: 120, Rows: 40, Approved: approval != uuid.Nil, MCPs: mcps})
 			if err != nil && approval != uuid.Nil {
 				if err := s.Connections.Unused(context.WithoutCancel(ctx), approval); err != nil {
 					slog.Error("Giving back an approval failed", "request_id", approval, "error", err)
@@ -398,6 +403,9 @@ func (s *Server) addAgents() {
 			}
 			if r.State == ai.WaitingInput {
 				return nil, core.Conflict("agent_asks", "The agent shows a question that this text would answer. Read it with read_output and screen true, and answer it with send_keys first")
+			}
+			if ctx, err = s.AI.Lead(ctx, r, in.Purpose+"\n"+in.Prompt); err != nil {
+				return nil, err
 			}
 			if err := s.send(ctx, c, t, action.KindPrompt, paste(in.Prompt), in.Prompt, in.Purpose); err != nil {
 				return nil, err

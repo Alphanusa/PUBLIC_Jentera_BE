@@ -91,7 +91,7 @@ func (s *Server) addCommands() {
 			return waitCommand(ctx, job, in.Seconds), nil
 		})
 
-	add(s, tool{name: "cancel_command", title: "Stop a command", about: "Stops an exec_command that still runs.", destroys: true},
+	add(s, tool{name: "cancel_command", title: "Stop a command", free: true, about: "Stops an exec_command that still runs.", destroys: true},
 		func(ctx context.Context, c *call, in commandIn) (any, error) {
 			id, err := parseID("command_id", in.CommandID)
 			if err != nil {

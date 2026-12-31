@@ -69,6 +69,9 @@ type Env struct {
 	// AUDIT_RETENTION_DAYS is how long audit log entries are kept; 0 keeps them
 	// all. cmd/api refuses values outside 0..MaxAuditRetentionDays.
 	AUDIT_RETENTION_DAYS int
+	// AUDIT_DETAIL_DAYS is how long the entries of what an AI does all the time are
+	// kept, such as every call of an MCP; 0 keeps them as long as the others.
+	AUDIT_DETAIL_DAYS int
 }
 
 var ENV Env
@@ -128,6 +131,7 @@ func EnvInit() error {
 		TRUSTED_PROXIES:              splitList(getenv("TRUSTED_PROXIES", "")),
 		CACHE_PROVIDER:               getenv("CACHE_PROVIDER", "memory"),
 		AUDIT_RETENTION_DAYS:         p.atoi("AUDIT_RETENTION_DAYS", "365"),
+		AUDIT_DETAIL_DAYS:            p.atoi("AUDIT_DETAIL_DAYS", "30"),
 	}
 	return p.err
 }
@@ -175,17 +179,18 @@ func ValidateSecretKey(name, key string) error {
 	return nil
 }
 
-// MaxAuditRetentionDays (100 years) is the longest AUDIT_RETENTION_DAYS accepted.
+// MaxAuditRetentionDays (100 years) is the longest AUDIT_RETENTION_DAYS and
+// AUDIT_DETAIL_DAYS accepted.
 // It keeps the cutoff far from the limits of time arithmetic: past about 106,751
 // days a time.Duration overflows and the cutoff would land in the future, so the
 // cleanup would delete every entry.
 const MaxAuditRetentionDays = 36500
 
-// ValidateAuditRetentionDays returns an error unless days is 0 (keep every audit
-// log entry) or 1 to MaxAuditRetentionDays.
-func ValidateAuditRetentionDays(days int) error {
+// ValidateAuditDays returns an error unless days is 0 (keep every audit log entry)
+// or 1 to MaxAuditRetentionDays. name is the variable that holds it.
+func ValidateAuditDays(name string, days int) error {
 	if days < 0 || days > MaxAuditRetentionDays {
-		return fmt.Errorf("AUDIT_RETENTION_DAYS must be 0 (keep every audit log entry) or 1 to %d days (got %d)", MaxAuditRetentionDays, days)
+		return fmt.Errorf("%s must be 0 (keep every audit log entry) or 1 to %d days (got %d)", name, MaxAuditRetentionDays, days)
 	}
 	return nil
 }

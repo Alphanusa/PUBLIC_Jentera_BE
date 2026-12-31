@@ -85,6 +85,7 @@ type Run struct {
 	State     string     `json:"state"`
 	Chat      *core.Ref  `json:"chat"`
 	Task      *core.Ref  `json:"task"`
+	MCPs      []core.Ref `json:"mcps"` // of the hub, that it may use
 	StartedBy core.Ref   `json:"started_by"`
 	Usage     *Usage     `json:"usage"`
 	StartedAt time.Time  `json:"started_at"`
@@ -95,7 +96,7 @@ type Run struct {
 func ViewRun(r *RunRecord) *Run {
 	v := &Run{ID: r.ID, Session: core.Ref{Name: r.SessionName}, Server: core.Ref{ID: r.ServerID, Name: r.ServerName}, Provider: r.Provider,
 		Account: core.Ref{ID: r.AccountID, Name: r.AccountLabel}, Model: r.Model, ModelUsed: r.ModelUsed, Effort: r.Effort, State: r.State,
-		Chat: core.RefOf(r.ChatID, r.ChatName), Task: core.RefOf(r.TaskID, r.TaskTitle), StartedBy: core.Ref{ID: r.StartedByID, Name: r.StartedByName},
+		Chat: core.RefOf(r.ChatID, r.ChatName), Task: core.RefOf(r.TaskID, r.TaskTitle), MCPs: r.MCPs, StartedBy: core.Ref{ID: r.StartedByID, Name: r.StartedByName},
 		Usage: r.usage(), StartedAt: r.StartedAt, EndedAt: r.EndedAt}
 	if r.SessionID != nil {
 		v.Session.ID = *r.SessionID
@@ -123,7 +124,20 @@ type StartInput struct {
 	Approved bool
 	// Resume is the conversation of an earlier run that goes on.
 	Resume string
+	// MCPs are the MCP servers of the hub that the agent gets, and no others.
+	MCPs []MCP
 }
+
+// MCP is an MCP server of the hub (package mcphub) for one run.
+type MCP struct {
+	core.Ref
+	Command string // its name in the settings of the programs, so only of a-z, 0-9, and _
+	URL     string
+}
+
+// MCPWait is how long the programs wait for one call of a tool: a person may have to allow
+// it first.
+const MCPWait = time.Hour
 
 func conflict(code, message string) *core.APIError { return core.Conflict(code, message) }
 
@@ -176,7 +190,7 @@ func ready(i *InstallRecord) error {
 // Run opens a terminal with Codex or Claude Code. The account and its login are checked
 // right before, and never replaced by another.
 func (s *Service) Run(ctx context.Context, v Viewer, in StartInput) (*terminal.Session, error) {
-	session, err := s.run(ctx, v, in)
+	ctx, session, err := s.run(ctx, v, in)
 	details := map[string]any{"account_id": in.AccountID, "model": in.Model, "working_directory": in.Folder}
 	entry := audit.Entry{Action: "agent.start", Server: core.Ref{ID: in.ServerID}, Details: details}
 	if err != nil {
@@ -255,14 +269,16 @@ func (s *Service) OfTasks(ctx context.Context, taskIDs []uuid.UUID) ([]RunRecord
 	return s.repo.Runs(ctx, RunFilter{TaskIDs: taskIDs}, 10_000)
 }
 
-func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (*terminal.Session, error) {
+// run also returns ctx for what the agent does: an AI that starts one gives it an activity
+// of its own.
+func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (context.Context, *terminal.Session, error) {
 	account, install, model, err := s.usable(ctx, v, in.ServerID, in.AccountID, in.Model, in.Effort)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
 	conn, err := s.servers.Dial(ctx, in.ServerID)
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
 	defer func() { _ = conn.Close() }()
 	if account.ProfileID != nil { // a person at the computer may have changed its rules just now
@@ -270,32 +286,45 @@ func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (*terminal.S
 		_, err := s.manage(ctx, conn, in.ServerID)
 		unlock()
 		if err != nil {
-			return nil, failed("Asking a computer for its profiles failed", in.ServerID, err)
+			return ctx, nil, failed("Asking a computer for its profiles failed", in.ServerID, err)
 		}
 		if account, install, model, err = s.usable(ctx, v, in.ServerID, in.AccountID, in.Model, in.Effort); err != nil {
-			return nil, err
+			return ctx, nil, err
 		}
 	}
 	if account.AskFirst && !in.Approved && core.ViaFrom(ctx).Connection.ID != uuid.Nil {
-		return nil, errAskFirst
+		return ctx, nil, errAskFirst
 	}
 	found, err := lookAt(ctx, conn, conn.Platform)
 	if err != nil {
-		return nil, failed("Looking for the program failed", in.ServerID, err)
+		return ctx, nil, failed("Looking for the program failed", in.ServerID, err)
 	}
 	if err := s.checkInstall(ctx, conn, found, account, install); err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
 	if err := ready(install); err != nil {
-		return nil, err
+		return ctx, nil, err
+	}
+
+	if len(in.MCPs) > 0 && conn.Platform == server.PlatformWindows {
+		// shortcut: this was not tried on Windows. Add it to command when it was.
+		return ctx, nil, conflict("mcp_unsupported", "Agent di komputer Windows belum bisa memakai MCP dari Jentera")
 	}
 
 	actor, via, now := core.Actor(ctx), core.ViaFrom(ctx), time.Now()
 	run := &RunRecord{ID: core.NewID(), SessionName: in.Name, ServerID: in.ServerID, ServerName: install.ServerName, Provider: account.Provider,
 		AccountID: account.ID, AccountLabel: account.Label, Model: model, Effort: text(in.Effort), State: Starting, StateAt: now,
-		StartedByID: actor.ID, StartedByName: actor.Name, Conversation: in.Resume, Folder: in.Folder, StartedAt: now}
+		StartedByID: actor.ID, StartedByName: actor.Name, MCPs: []core.Ref{}, Conversation: in.Resume, Folder: in.Folder, StartedAt: now}
 	if run.SessionName == "" {
 		run.SessionName = productName[account.Provider] + " · " + account.Label
+	}
+	token := ""
+	if len(in.MCPs) > 0 {
+		token = core.RandomToken()
+		run.MCPTokenHash = core.HashToken(token)
+		for _, m := range in.MCPs {
+			run.MCPs = append(run.MCPs, m.Ref)
+		}
 	}
 	if via.Connection.ID != uuid.Nil {
 		run.ConnectionID = &via.Connection.ID
@@ -307,26 +336,37 @@ func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (*terminal.S
 		run.TaskID, run.TaskTitle = &in.Task.ID, &in.Task.Name
 	}
 	if err := s.repo.StartRun(ctx, run); errors.Is(err, ErrFull) {
-		return nil, errFull
+		return ctx, nil, errFull
 	} else if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
 	undo := func() {
 		if err := s.repo.DeleteRun(context.WithoutCancel(ctx), run.ID); err != nil {
 			slog.Error("Removing a run that did not start failed", "error", err)
 		}
+		s.endActivity(context.WithoutCancel(ctx), run)
+	}
+	if run.ConnectionID != nil {
+		purpose := in.Purpose + "\n" + in.Name + "\n" + in.Prompt + "\n" + run.SessionName
+		if in.Task != nil {
+			purpose = in.Task.Name
+		}
+		if ctx, err = s.beginActivity(ctx, run, purpose); err != nil {
+			undo()
+			return ctx, nil, err
+		}
 	}
 	p := found.programs[account.Provider].of(found.home, account)
-	command, env, err := p.command(ctx, conn, found.home, found.folders[account.folder()].key, run, in)
+	command, env, err := p.command(ctx, conn, found.home, found.folders[account.folder()].key, run, in, token)
 	if err != nil {
 		undo()
-		return nil, failed("Preparing a run failed", in.ServerID, err)
+		return ctx, nil, failed("Preparing a run failed", in.ServerID, err)
 	}
 	session, err := s.terminals.Create(ctx, terminal.Input{ServerID: in.ServerID, Name: run.SessionName, Purpose: in.Purpose, WorkingDirectory: in.Folder,
 		Cols: in.Cols, Rows: in.Rows, Command: command, Env: env})
 	if err != nil {
 		undo()
-		return nil, err
+		return ctx, nil, err
 	}
 	run.SessionID = &session.ID
 	columns := []string{"session_id"}
@@ -336,11 +376,58 @@ func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (*terminal.S
 		run.State, columns = Unknown, append(columns, "state")
 	}
 	if err := s.repo.UpdateRun(context.WithoutCancel(ctx), run, columns...); err != nil {
-		return nil, err
+		return ctx, nil, err
+	}
+	if run.ActivityID != nil {
+		if err := s.audit.InSession(context.WithoutCancel(ctx), *run.ActivityID, core.Ref{ID: session.ID, Name: session.Name}); err != nil {
+			slog.Error("Noting the terminal of an activity failed", "error", err)
+		}
 	}
 	s.runChanged(ctx, run)
 	s.watch(in.ServerID)
-	return s.terminals.Get(ctx, session.ID)
+	session, err = s.terminals.Get(ctx, session.ID)
+	return ctx, session, err
+}
+
+// beginActivity starts the activity of a run for the AI in ctx.
+func (s *Service) beginActivity(ctx context.Context, r *RunRecord, purpose string) (context.Context, error) {
+	ctx, err := s.audit.BeginAgent(ctx, purpose, r.Provider, core.RefOf(r.TaskID, r.TaskTitle))
+	if err != nil {
+		return ctx, err
+	}
+	r.ActivityID = core.ViaFrom(ctx).Activity
+	return ctx, s.repo.UpdateRun(ctx, r, "activity_id")
+}
+
+func (s *Service) endActivity(ctx context.Context, r *RunRecord) {
+	if r.ActivityID == nil {
+		return
+	}
+	if err := s.audit.End(ctx, *r.ActivityID); err != nil {
+		slog.Error("Ending the activity of an agent failed", "error", err)
+	}
+}
+
+// Lead returns ctx for a prompt that the AI in ctx gives to a running agent. When that AI
+// does something else than what the agent was started for, the agent gets a new activity.
+func (s *Service) Lead(ctx context.Context, r *RunRecord, purpose string) (context.Context, error) {
+	via := core.ViaFrom(ctx)
+	if r.ActivityID != nil {
+		now, err := s.audit.Activity(ctx, *r.ActivityID)
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			return ctx, err
+		}
+		if err == nil && now.EndedAt == nil && same(now.ParentID, via.Activity) {
+			via.Activity, via.Step = &now.ID, now.StepID
+			return core.WithVia(ctx, via), nil
+		}
+		s.endActivity(ctx, r)
+	}
+	ctx, err := s.beginActivity(ctx, r, purpose)
+	if err == nil && r.SessionID != nil {
+		err = s.audit.InSession(ctx, *r.ActivityID, core.Ref{ID: *r.SessionID, Name: r.SessionName})
+	}
+	return ctx, err
 }
 
 func failed(what string, serverID uuid.UUID, err error) error {
@@ -389,8 +476,9 @@ func (p program) codexHooks(ctx context.Context, conn Runner, folder string) []s
 	return append(options, "-c", "hooks.state={"+strings.Join(trusted, ",")+"}")
 }
 
-// command writes the files of a run to the server and returns what the terminal runs.
-func (p program) command(ctx context.Context, conn Runner, home string, key bool, run *RunRecord, in StartInput) (command []string, env map[string]string, err error) {
+// command writes the files of a run to the server and returns what the terminal runs. token
+// opens the MCP servers of the run.
+func (p program) command(ctx context.Context, conn Runner, home string, key bool, run *RunRecord, in StartInput, token string) (command []string, env map[string]string, err error) {
 	windows := p.platform == server.PlatformWindows
 	args, prompt := []string{}, in.Prompt
 	if p.provider == Codex {
@@ -406,6 +494,15 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 		}
 		if !windows {
 			args = append(args, p.codexHooks(ctx, conn, in.Folder)...)
+		}
+		if run.ConnectionID != nil { // no apps of the ChatGPT account for what an AI starts
+			args = append(args, "-c", "features.apps=false")
+		}
+		for _, m := range in.MCPs {
+			for _, setting := range []string{`url="` + m.URL + `"`, `bearer_token_env_var="` + tokenName + `"`, `default_tools_approval_mode="approve"`,
+				fmt.Sprintf("tool_timeout_sec=%d", int(MCPWait.Seconds()))} {
+				args = append(args, "-c", "mcp_servers."+m.Command+"."+setting)
+			}
 		}
 		if run.Conversation != "" {
 			args = append(args, run.Conversation)
@@ -434,8 +531,18 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 	dir := home + "/.jentera/runs/" + run.ID.String()
 	if p.provider == Claude {
 		args = append(args, "--settings", dir+"/settings.json")
+		if len(in.MCPs) > 0 {
+			args = append(args, "--mcp-config", dir+"/mcp.json")
+		}
 	}
-	start := "#!/bin/sh\n" + p.shell() + "JENTERA_EVENTS=" + server.Quote(dir+"/events") + "; export JENTERA_EVENTS\n" + server.Quote(p.path)
+	start := "#!/bin/sh\n" + p.shell() + "JENTERA_EVENTS=" + server.Quote(dir+"/events") + "; export JENTERA_EVENTS\n"
+	if p.provider == Claude && run.ConnectionID != nil { // no connectors of the account for what an AI starts
+		start += "ENABLE_CLAUDEAI_MCP_SERVERS=false; export ENABLE_CLAUDEAI_MCP_SERVERS\n"
+	}
+	if len(in.MCPs) > 0 {
+		start += tokenName + "=" + server.Quote(token) + "; export " + tokenName + "\n" + fmt.Sprintf("MCP_TOOL_TIMEOUT=%d; export MCP_TOOL_TIMEOUT\n", MCPWait.Milliseconds())
+	}
+	start += server.Quote(p.path)
 	for _, arg := range args {
 		start += " " + server.Quote(arg)
 	}
@@ -450,11 +557,20 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 		"find .. -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + 2>/dev/null || true\n" +
 		"printf %s " + server.Quote(start) + " > start\n"
 	if p.provider == Claude {
-		settings, err := json.Marshal(p.settings(key))
+		settings, err := json.Marshal(p.settings(key, in.MCPs))
 		if err != nil {
 			return nil, nil, err
 		}
 		script += "printf %s " + server.Quote(string(settings)) + " > settings.json\n"
+		servers := map[string]any{}
+		for _, m := range in.MCPs {
+			servers[m.Command] = map[string]any{"type": "http", "url": m.URL, "headers": map[string]string{"Authorization": "Bearer ${" + tokenName + "}"}}
+		}
+		config, err := json.Marshal(map[string]any{"mcpServers": servers})
+		if err != nil {
+			return nil, nil, err
+		}
+		script += "printf %s " + server.Quote(string(config)) + " > mcp.json\n"
 	}
 	if _, err := output(ctx, conn, server.ExecInput{Script: script, Stdin: strings.NewReader(prompt)}); err != nil {
 		return nil, nil, err
@@ -464,8 +580,12 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 	return []string{"/bin/sh", "-c", `exec "${SHELL:-/bin/sh}" -ilc ` + server.Quote(inner)}, nil, nil
 }
 
-// settings are those of Claude Code for one run.
-func (p program) settings(key bool) map[string]any {
+// tokenName is the variable with the token for the MCP servers of a run.
+const tokenName = "JENTERA_MCP_TOKEN"
+
+// settings are those of Claude Code for one run. What the tools of its MCP servers may do
+// is asked in Jentera, so not here again.
+func (p program) settings(key bool, mcps []MCP) map[string]any {
 	command := map[string]any{"type": "command", "command": hook}
 	hooks := map[string]any{}
 	for _, event := range hookEvents[Claude] {
@@ -474,6 +594,13 @@ func (p program) settings(key bool) map[string]any {
 	settings := map[string]any{"hooks": hooks, "statusLine": command}
 	if key {
 		settings["apiKeyHelper"] = "cat " + server.Quote(p.dir+"/key")
+	}
+	if len(mcps) > 0 {
+		allow := []string{}
+		for _, m := range mcps {
+			allow = append(allow, "mcp__"+m.Command)
+		}
+		settings["permissions"] = map[string]any{"allow": allow}
 	}
 	return settings
 }

@@ -46,11 +46,18 @@ server() {
 	done
 }
 
+# mcp calls a tool of the first MCP server that Jentera gave it, as in {"name":"x","arguments":{}}.
+mcp() {
+	curl -sS --max-time 60 "$mcp_url" -H "Authorization: Bearer $JENTERA_MCP_TOKEN" -H "Content-Type: application/json" -H "Accept: application/json, text/event-stream" \
+		-d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":$1}" | sed -n 's/^data: .*"text":"\(.*\)"}.*/Jawaban: \1/p'
+}
+
 turn() {
 	event '{"hook_event_name":"UserPromptSubmit"}'
 	printf '\n> %s\n' "$1"
 	sleep 1
 	case $1 in
+	"MCP "*) mcp "${1#MCP }" ;;
 	*LIMIT*)
 		event '{"hook_event_name":"PostModelRequest","status":"failed","error":"You’ve hit your usage limit.","token_usage":null}'
 		echo "You've hit your usage limit."
@@ -78,6 +85,7 @@ app-server) server ;;
 	prompt=
 	for arg; do
 		[ "$last" = -- ] && prompt=$arg
+		case $arg in mcp_servers.*.url=*) mcp_url=$(printf %s "$arg" | sed 's/.*="\(.*\)"/\1/') ;; esac
 		last=$arg
 	done
 	echo "Codex tiruan di $(pwd)"

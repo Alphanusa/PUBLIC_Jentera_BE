@@ -51,7 +51,8 @@ func main() {
 	if err := common.ValidateLogin(common.ENV); err != nil {
 		log.Fatal(err)
 	}
-	if err := common.ValidateAuditRetentionDays(common.ENV.AUDIT_RETENTION_DAYS); err != nil {
+	if err := errors.Join(common.ValidateAuditDays("AUDIT_RETENTION_DAYS", common.ENV.AUDIT_RETENTION_DAYS),
+		common.ValidateAuditDays("AUDIT_DETAIL_DAYS", common.ENV.AUDIT_DETAIL_DAYS)); err != nil {
 		log.Fatal(err)
 	}
 	if err := common.ValidateCacheProvider(common.ENV.CACHE_PROVIDER); err != nil {
@@ -161,11 +162,7 @@ func main() {
 		Provider: authservice.NewProvider(common.ENV.OIDC_ISSUER, common.ENV.OIDC_CLIENT_ID, common.ENV.OIDC_CLIENT_SECRET, common.ENV.OIDC_RESOURCE, common.ENV.PUBLIC_URL+"/v1/auth/callback"),
 	})
 
-	// Delete audit log entries older than AUDIT_RETENTION_DAYS, at start and every
-	// hour; 0 keeps them all.
-	if days := common.ENV.AUDIT_RETENTION_DAYS; days > 0 {
-		modules.Audit.StartCleanup(lifetime, time.Hour, days)
-	}
+	modules.Audit.StartCleanup(lifetime, time.Hour, common.ENV.AUDIT_RETENTION_DAYS, common.ENV.AUDIT_DETAIL_DAYS)
 	modules.Logins.StartChecks(lifetime)
 	modules.Apps.StartCleanup(lifetime)
 	if err := modules.Push.Start(lifetime); err != nil {

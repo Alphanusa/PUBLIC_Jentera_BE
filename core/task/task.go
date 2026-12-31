@@ -49,6 +49,8 @@ type Deps struct {
 	// Notify tells the owner of a list about a task that needs somebody, or that the
 	// whole list is done, when t is nil.
 	Notify func(ctx context.Context, ownerID uuid.UUID, l *ListRecord, t *Record)
+	// MCPs returns the MCP servers of the hub for an agent, if the connection may use them.
+	MCPs func(ctx context.Context, g *connection.Grant, ids []uuid.UUID) ([]ai.MCP, error)
 }
 
 // Service runs the tasks.
@@ -89,6 +91,7 @@ type Task struct {
 	ModelUsed        *string     `json:"model_used"`
 	ModelReason      string      `json:"model_reason"`
 	Effort           *string     `json:"effort"`
+	MCPs             []core.Ref  `json:"mcps"`
 	MaxMinutes       int         `json:"max_minutes"`
 	DependsOn        []uuid.UUID `json:"depends_on"`
 	Status           string      `json:"status"`
@@ -139,7 +142,7 @@ func view(t *Record, runs []ai.RunRecord) *Task {
 	v := &Task{ID: t.ID, ListID: t.ListID, Title: t.Title, Instructions: t.Instructions, InstructionsFile: t.InstructionsFile, Criteria: t.Criteria,
 		CheckCommand: t.CheckCommand, Server: core.Ref{ID: t.ServerID, Name: t.ServerName}, WorkingDirectory: t.WorkingDirectory, Branch: t.Branch,
 		Provider: t.Provider, Account: core.Ref{ID: t.AccountID, Name: t.AccountName}, AccountReason: t.AccountReason,
-		BackupAccount: core.RefOf(t.BackupAccountID, t.BackupAccountName), Model: t.Model, ModelReason: t.ModelReason, Effort: t.Effort, MaxMinutes: t.MaxMinutes,
+		BackupAccount: core.RefOf(t.BackupAccountID, t.BackupAccountName), Model: t.Model, ModelReason: t.ModelReason, Effort: t.Effort, MCPs: t.MCPs, MaxMinutes: t.MaxMinutes,
 		DependsOn: t.DependsOn, Status: t.Status, WaitingFor: t.WaitingFor, Attempt: t.Attempt, Summary: t.Summary, Links: t.Links, Error: t.Error,
 		Check: t.Checked, Usage: ai.Sum(runs, all), Position: t.Position, StartedAt: t.StartedAt, EndedAt: t.EndedAt, CreatedAt: t.CreatedAt}
 	if len(runs) == 0 {
@@ -253,6 +256,7 @@ type Input struct {
 	Model            string
 	ModelReason      string
 	Effort           string
+	MCPs             []uuid.UUID
 	MaxMinutes       int
 	DependsOn        []int
 }
@@ -312,13 +316,14 @@ func (s *Service) Create(ctx context.Context, g *connection.Grant, key, title st
 		}
 	}
 	now := time.Now()
-	l := &ListRecord{ID: core.NewID(), ConnectionID: g.Connection.ID, ChatID: core.ViaFrom(ctx).Chat.ID, IdempotencyKey: text(key), Title: title, Status: Active, MaxParallel: parallel, Revision: 1, CreatedAt: now}
+	via := core.ViaFrom(ctx)
+	l := &ListRecord{ID: core.NewID(), ConnectionID: g.Connection.ID, ChatID: via.Chat.ID, ActivityID: via.Activity, IdempotencyKey: text(key), Title: title, Status: Active, MaxParallel: parallel, Revision: 1, CreatedAt: now}
 	tasks := make([]Record, len(inputs))
 	for i, in := range inputs {
 		t := Record{ID: core.NewID(), ListID: l.ID, Position: i + 1, Title: in.Title, Instructions: in.Instructions, InstructionsFile: text(in.InstructionsFile), Criteria: in.Criteria,
 			CheckCommand: text(in.CheckCommand), ServerID: in.ServerID, WorkingDirectory: in.WorkingDirectory, Branch: text(in.Branch), AccountID: in.AccountID,
 			AccountReason: in.AccountReason, Model: in.Model, ModelReason: in.ModelReason, Effort: text(in.Effort), MaxMinutes: in.MaxMinutes,
-			DependsOn: []uuid.UUID{}, Status: Queued, Links: []string{}, CreatedAt: now}
+			MCPs: []core.Ref{}, DependsOn: []uuid.UUID{}, Status: Queued, Links: []string{}, CreatedAt: now}
 		for _, place := range in.DependsOn {
 			t.DependsOn = append(t.DependsOn, tasks[place].ID)
 		}
@@ -336,6 +341,13 @@ func (s *Service) Create(ctx context.Context, g *connection.Grant, key, title st
 				return nil, inTask(i, core.NewError(http.StatusBadRequest, "bad_backup_account", "Akun cadangan harus akun lain dari provider yang sama"))
 			}
 			t.BackupAccountID, t.BackupAccountName = &backup.ID, &backup.Label
+		}
+		mcps, err := s.MCPs(ctx, g, in.MCPs)
+		if err != nil {
+			return nil, inTask(i, err)
+		}
+		for _, m := range mcps {
+			t.MCPs = append(t.MCPs, m.Ref)
 		}
 		if t.ServerName, err = s.Servers.Name(ctx, t.ServerID); err != nil {
 			return nil, err

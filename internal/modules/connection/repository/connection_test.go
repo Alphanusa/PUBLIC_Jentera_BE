@@ -195,18 +195,18 @@ func TestAccessRequests(t *testing.T) {
 	if list, err := f.svc.AccessRequests(f.ctx, eve); err != nil || len(list) != 0 {
 		t.Errorf("another user sees %v %v", list, err)
 	}
-	if _, err := f.svc.Decide(f.ctx, eve, server.ID, true); !errors.Is(err, core.ErrNotFound) {
+	if _, err := f.svc.Decide(f.ctx, eve, server.ID, true, false); !errors.Is(err, core.ErrNotFound) {
 		t.Errorf("another user decides: %v", err)
 	}
 	if g.Server(f.server.ID) {
 		t.Error("a request is not an answer")
 	}
 	for _, id := range []uuid.UUID{server.ID, folder.ID, opened.ID} {
-		if _, err := f.svc.Decide(f.ctx, viewer, id, true); err != nil {
+		if _, err := f.svc.Decide(f.ctx, viewer, id, true, false); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := f.svc.Decide(f.ctx, viewer, server.ID, false); core.ErrorCode(err) != "already_decided" {
+	if _, err := f.svc.Decide(f.ctx, viewer, server.ID, false, false); core.ErrorCode(err) != "already_decided" {
 		t.Errorf("a second answer: %v", err)
 	}
 	g = f.grant(g.Connection.ID)
@@ -224,11 +224,11 @@ func TestAccessRequests(t *testing.T) {
 	failure := errors.New("session is over")
 	var got uuid.UUID
 	f.svc.OnHandover(func(_ context.Context, _, chatID uuid.UUID) error { got = chatID; return failure })
-	if _, err := f.svc.Decide(f.ctx, viewer, held.ID, true); !errors.Is(err, failure) || got != chat.ID {
+	if _, err := f.svc.Decide(f.ctx, viewer, held.ID, true, false); !errors.Is(err, failure) || got != chat.ID {
 		t.Errorf("handover: %v to %v", err, got)
 	}
 	failure = nil
-	r, err := f.svc.Decide(f.ctx, viewer, held.ID, true)
+	r, err := f.svc.Decide(f.ctx, viewer, held.ID, true, false)
 	f.must(err)
 	if r.Status != connection.StatusApproved || r.Session == nil || r.DecidedBy.Name != "Dana" {
 		t.Errorf("%+v", r)
@@ -236,7 +236,7 @@ func TestAccessRequests(t *testing.T) {
 
 	// Denied is an answer, and does not open anything.
 	denied := ask(connection.KindTaskList, &session, nil)
-	_, err = f.svc.Decide(f.ctx, viewer, denied.ID, false)
+	_, err = f.svc.Decide(f.ctx, viewer, denied.ID, false, false)
 	f.must(err)
 	if r, err := f.svc.AccessStatus(f.ctx, g, denied.ID); err != nil || r.Status != connection.StatusDenied {
 		t.Errorf("%+v %v", r, err)
@@ -280,7 +280,7 @@ func TestAccountApproval(t *testing.T) {
 		if id := use(ask); id != uuid.Nil {
 			t.Error("a question is no answer")
 		}
-		_, err = f.svc.Decide(f.ctx, viewer, r.ID, true)
+		_, err = f.svc.Decide(f.ctx, viewer, r.ID, true, false)
 		f.must(err)
 	}
 	elsewhere := ask
@@ -299,7 +299,7 @@ func TestAccountApproval(t *testing.T) {
 	r, err := f.svc.RequestAccess(f.ctx, g, ref, elsewhere)
 	f.must(err)
 	f.must(f.svc.Withdraw(f.ctx, r.ID))
-	if _, err := f.svc.Decide(f.ctx, viewer, r.ID, true); core.ErrorCode(err) != "already_decided" {
+	if _, err := f.svc.Decide(f.ctx, viewer, r.ID, true, false); core.ErrorCode(err) != "already_decided" {
 		t.Errorf("a withdrawn request: %v", err)
 	}
 }

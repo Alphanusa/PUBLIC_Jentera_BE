@@ -146,6 +146,9 @@ func (s *Service) advance(r *RunRecord, news []byte, connected bool) {
 	}
 	s.mu.Unlock()
 
+	if ended {
+		s.endActivity(s.ctx, r)
+	}
 	if limits != nil {
 		if err := s.repo.UpdateAccount(s.ctx, &AccountRecord{ID: r.AccountID, Limits: limits}, "limits"); err != nil {
 			slog.Error("Storing the limits of an account failed", "error", err)
@@ -171,7 +174,7 @@ func (s *Service) advance(r *RunRecord, news []byte, connected bool) {
 	}
 }
 
-func same(a, b *string) bool { return a == b || a != nil && b != nil && *a == *b }
+func same[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
 
 // loggedOut remembers that the provider refused the login, whatever the program says.
 func (s *Service) loggedOut(r *RunRecord) {
@@ -196,7 +199,9 @@ func (s *Service) runChanged(ctx context.Context, r *RunRecord) {
 		s.terminals.Refresh(ctx, r.SessionID)
 	}
 	s.Changed(ctx, r.AccountID)
-	s.onRun(ctx, r)
+	for _, f := range s.onRun {
+		f(ctx, r)
+	}
 }
 
 // Prompted notes that a prompt was typed for the agent of a session, so that a wait right
@@ -217,6 +222,20 @@ func (s *Service) Prompted(ctx context.Context, r *RunRecord) error {
 	}
 	s.runChanged(ctx, r)
 	return nil
+}
+
+// OfMCPToken returns the run whose token this is, by the hash, or core.ErrNotFound when
+// there is none or it ended.
+func (s *Service) OfMCPToken(ctx context.Context, hash []byte) (*RunRecord, error) {
+	active := true
+	runs, err := s.repo.Runs(ctx, RunFilter{Active: &active, MCPToken: hash}, 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(runs) == 0 || runs[0].SessionStatus == terminal.StatusEnded {
+		return nil, core.ErrNotFound
+	}
+	return &runs[0], nil
 }
 
 // OfSession returns the run of a session, or core.ErrNotFound for a plain terminal.

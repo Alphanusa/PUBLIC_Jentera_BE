@@ -57,6 +57,9 @@ var recordingMigrationsFS embed.FS
 //go:embed migrations/audit/*.sql
 var auditMigrationsFS embed.FS
 
+//go:embed migrations/mcphub/*.sql
+var mcphubMigrationsFS embed.FS
+
 // migrationSources lists the migration folder of every module.
 var migrationSources = []fs.ReadDirFS{
 	subFS(authMigrationsFS, "migrations/auth"),
@@ -72,6 +75,7 @@ var migrationSources = []fs.ReadDirFS{
 	subFS(pushMigrationsFS, "migrations/push"),
 	subFS(recordingMigrationsFS, "migrations/recording"),
 	subFS(auditMigrationsFS, "migrations/audit"),
+	subFS(mcphubMigrationsFS, "migrations/mcphub"),
 }
 
 // migrationsFS merges the migrations of every module into one virtual

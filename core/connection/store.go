@@ -83,6 +83,12 @@ type AccessRecord struct {
 	ServerName    *string
 	TaskID        *uuid.UUID // that wants to use the account
 	TaskTitle     *string
+	ActivityID    *uuid.UUID // what the AI was doing (package audit)
+	StepID        *uuid.UUID
+	Tool          *string    // of an MCP server
+	Arguments     *string    // of the tool, exactly as they go there
+	SessionID     *uuid.UUID // of the agent that asks
+	SessionName   *string
 	Reason        string
 	Status        string
 	DecidedByID   *uuid.UUID
@@ -93,6 +99,8 @@ type AccessRecord struct {
 	OwnerID         uuid.UUID `gorm:"->"`
 	ConnectionLabel string    `gorm:"->"`
 	ChatLabel       *string   `gorm:"->"`
+	Purpose         *string   `gorm:"->"`
+	StepName        *string   `gorm:"->"`
 }
 
 // ChatFilter narrows a list of chats; a zero field matches every chat.
