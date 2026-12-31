@@ -16,7 +16,6 @@ type postServer struct {
 	Host        string   `json:"host" validate:"required_without=PublicKey,omitempty,max=253,hostname_rfc1123|ip"`
 	Port        int      `json:"port" validate:"omitempty,min=1,max=65535"`
 	Username    string   `json:"username" validate:"omitempty,osuser,ne=root"`
-	Environment string   `json:"environment" validate:"omitempty,oneof=development staging production"`
 	Tags        []string `json:"tags" validate:"max=20,dive,required,max=50"`
 	Description string   `json:"description" validate:"max=2000"`
 	Platform    string   `json:"platform" validate:"omitempty,oneof=linux windows"`
@@ -31,7 +30,6 @@ type patchServer struct {
 	Name        *string   `json:"name" validate:"omitnil,min=1,max=100"`
 	Host        *string   `json:"host" validate:"omitnil,max=253,hostname_rfc1123|ip"`
 	Port        *int      `json:"port" validate:"omitnil,min=1,max=65535"`
-	Environment *string   `json:"environment" validate:"omitnil,oneof=development staging production"`
 	Tags        *[]string `json:"tags" validate:"omitnil,max=20,dive,required,max=50"`
 	Description *string   `json:"description" validate:"omitnil,max=2000"`
 	// ProjectFolder "" goes back to the default.

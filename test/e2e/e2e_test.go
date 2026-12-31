@@ -360,7 +360,7 @@ func TestLogin(t *testing.T) {
 
 func TestAddServer(t *testing.T) {
 	admin, viewer := open(t, "admin"), open(t, "pengamat")
-	body := object{"name": "web-1", "host": "127.0.0.1", "port": 12222, "environment": "production", "description": "web toko, jangan untuk uji beban"}
+	body := object{"name": "web-1", "host": "127.0.0.1", "port": 12222, "description": "web toko, jangan untuk uji beban"}
 	viewer.refused(403, "forbidden", "POST", "/v1/servers", body)
 	admin.refused(400, "validation_error", "POST", "/v1/servers", object{"name": "x", "host": "a b"})
 	admin.refused(400, "validation_error", "POST", "/v1/servers", object{"name": "x", "host": "a", "username": "root"})
@@ -379,6 +379,9 @@ func TestAddServer(t *testing.T) {
 	}
 	if server["status"] != "pending" {
 		t.Errorf("status = %v, want pending", server["status"])
+	}
+	if server["environment"] != "development" { // the Android app up to 0.1.3 needs it
+		t.Errorf("environment = %v", server["environment"])
 	}
 	if server["project_folder"] != "~/projects" {
 		t.Errorf("project folder = %v", server["project_folder"])
