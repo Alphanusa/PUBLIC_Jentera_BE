@@ -177,13 +177,13 @@ func (s *Server) addContext() {
 			default:
 				return nil, bad("kind must be server, folder, session, or task_list")
 			}
-			return s.Connections.RequestAccess(ctx, c.Grant, c.chat, in.Kind, object, folder, in.Reason)
+			return s.Connections.RequestAccess(ctx, c.Grant, c.chat, connection.Ask{Kind: in.Kind, Object: object, Folder: folder, Reason: in.Reason})
 		})
 
 	type requestIn struct {
 		RequestID string `json:"request_id"`
 	}
-	add(s, tool{name: "get_access_request", title: "Answer to a request", about: "Whether the user has answered a request_access or request_handover.", reads: true},
+	add(s, tool{name: "get_access_request", title: "Answer to a request", about: "Whether the user has answered a request_access, a request_handover, or the question about an account with ask_first.", reads: true},
 		func(ctx context.Context, c *call, in requestIn) (any, error) {
 			id, err := parseID("request_id", in.RequestID)
 			if err != nil {

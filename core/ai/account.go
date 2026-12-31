@@ -88,6 +88,7 @@ func (v Viewer) CanUse(a *AccountRecord) bool {
 var (
 	errForbidden = core.NewError(http.StatusForbidden, "forbidden", "Akun ini milik orang lain")
 	errNoLabel   = core.NewError(http.StatusBadRequest, "validation_error", "Label tidak boleh kosong")
+	errManaged   = conflict("managed_by_computer", "Profil ini diatur di aplikasi Jentera di komputernya. Ubah di sana, di halaman Komputer ini")
 	errBuiltin   = conflict("builtin_account", "Login bawaan mesin tidak diubah oleh Jentera. Ubah langsung di mesinnya")
 	errName      = conflict("name_taken", "Label itu sudah dipakai untuk akun lain dari penyedia yang sama")
 )
@@ -95,6 +96,7 @@ var (
 // AccountServer is an account on a server, as the API shows it.
 type AccountServer struct {
 	Server       core.Ref   `json:"server"`
+	Priority     int        `json:"priority"` // among the accounts of the server, from 1
 	Status       string     `json:"status"`
 	Email        *string    `json:"email"`
 	Method       *string    `json:"method"`
@@ -113,7 +115,10 @@ type Account struct {
 	Label           string           `json:"label"`
 	Email           string           `json:"email"`
 	Kind            string           `json:"kind"`
+	Note            string           `json:"note"`
+	AskFirst        bool             `json:"ask_first"`
 	Machine         *core.Ref        `json:"machine"`
+	Managed         bool             `json:"managed"` // by the machine, not here
 	Plan            *string          `json:"plan"`
 	Owner           *core.Ref        `json:"owner"`
 	CanManage       *bool            `json:"can_manage,omitempty"` // nil in events
@@ -141,7 +146,7 @@ func (s *Service) status(i *InstallRecord) string {
 // tokenCommand is for a person who wants to use the token of a Claude subscription. They
 // run it as themselves, so the token does not pass through Jentera.
 func tokenCommand(a *AccountRecord, i *InstallRecord) *string {
-	if a.Provider != Claude || a.Kind == KindBuiltin || a.Kind == KindAPIKey || i.ServerPlatform != server.PlatformLinux {
+	if a.Provider != Claude || a.MachineID != nil || a.Kind == KindAPIKey || i.ServerPlatform != server.PlatformLinux {
 		return nil
 	}
 	script := `umask 077; PATH="$HOME/.local/bin:$HOME/bin:$PATH"; d="$HOME/.jentera/ai/` + a.ID.String() + `"; mkdir -p "$d" && claude setup-token && ` +
@@ -172,10 +177,17 @@ func (s *Service) views(ctx context.Context, viewer *Viewer, rows []AccountRecor
 	if err != nil {
 		return nil, err
 	}
+	ranks, enabled := make([]int, len(installs)), map[uuid.UUID]int{}
+	for i := range installs { // by priority
+		if installs[i].Enabled {
+			enabled[installs[i].ServerID]++
+			ranks[i] = enabled[installs[i].ServerID]
+		}
+	}
 	views := make([]*Account, len(rows))
 	for n := range rows {
 		a := &rows[n]
-		v := &Account{ID: a.ID, Provider: a.Provider, Label: a.Label, Email: a.Email, Kind: a.Kind, Plan: a.Plan, Owner: core.RefOf(a.OwnerID, a.OwnerName),
+		v := &Account{ID: a.ID, Provider: a.Provider, Label: a.Label, Email: a.Email, Kind: a.Kind, Note: a.Note, AskFirst: a.AskFirst, Managed: a.ProfileID != nil, Plan: a.Plan, Owner: core.RefOf(a.OwnerID, a.OwnerName),
 			MaxSessions: a.MaxSessions, Models: a.Models, DefaultModel: a.DefaultModel, Servers: []*AccountServer{}, Active: []*Run{}, Queued: queued[a.ID],
 			ChatConnections: append([]core.Ref{}, chats[a.ID]...), Limits: a.Limits, CreatedAt: a.CreatedAt}
 		if viewer != nil {
@@ -193,7 +205,7 @@ func (s *Service) views(ctx context.Context, viewer *Viewer, rows []AccountRecor
 			if !i.Enabled {
 				continue
 			}
-			v.Servers = append(v.Servers, &AccountServer{Server: core.Ref{ID: i.ServerID, Name: i.ServerName}, Status: s.status(i), Email: i.Email, Method: i.Method,
+			v.Servers = append(v.Servers, &AccountServer{Server: core.Ref{ID: i.ServerID, Name: i.ServerName}, Priority: ranks[k], Status: s.status(i), Email: i.Email, Method: i.Method,
 				ExpiresAt: i.ExpiresAt, KeyLast4: i.KeyLast4, InstalledBy: core.RefOf(i.InstalledByID, i.InstalledByName), InstalledAt: i.InstalledAt, CheckedAt: i.CheckedAt,
 				TokenCommand: tokenCommand(a, i)})
 		}
@@ -264,6 +276,8 @@ type AccountInput struct {
 	Label       string
 	Email       string
 	Kind        string
+	Note        string
+	AskFirst    bool
 	MaxSessions int
 	ServerIDs   []uuid.UUID
 }
@@ -280,7 +294,7 @@ func (s *Service) Create(ctx context.Context, v Viewer, in AccountInput) (*Accou
 	if !v.Permissions.Has(need) {
 		return nil, core.NewError(http.StatusForbidden, "forbidden", "Kamu tidak punya izin untuk ini")
 	}
-	row := &AccountRecord{ID: core.NewID(), Provider: in.Provider, Label: strings.TrimSpace(in.Label), Email: strings.TrimSpace(in.Email), Kind: in.Kind,
+	row := &AccountRecord{ID: core.NewID(), Provider: in.Provider, Label: strings.TrimSpace(in.Label), Email: strings.TrimSpace(in.Email), Kind: in.Kind, Note: strings.TrimSpace(in.Note), AskFirst: in.AskFirst,
 		MaxSessions: max(in.MaxSessions, 1), Models: []Model{}, CreatedAt: time.Now()}
 	if row.Label == "" {
 		return nil, errNoLabel
@@ -326,6 +340,8 @@ func (s *Service) knownServers(ctx context.Context, ids []uuid.UUID) error {
 type AccountChange struct {
 	Label        *string
 	Email        *string
+	Note         *string
+	AskFirst     *bool
 	MaxSessions  *int
 	ServerIDs    *[]uuid.UUID
 	Models       *[]Model
@@ -350,6 +366,9 @@ func (s *Service) Update(ctx context.Context, v Viewer, id uuid.UUID, change Acc
 	if err != nil {
 		return nil, err
 	}
+	if row.ProfileID != nil && (change.Label != nil || change.Email != nil || change.Note != nil || change.AskFirst != nil || change.ServerIDs != nil) {
+		return nil, errManaged
+	}
 	columns, details := []string{}, map[string]any{}
 	set := func(name string, value any) { columns, details[name] = append(columns, name), value }
 	if change.Label != nil {
@@ -361,6 +380,14 @@ func (s *Service) Update(ctx context.Context, v Viewer, id uuid.UUID, change Acc
 	if change.Email != nil {
 		row.Email = strings.TrimSpace(*change.Email)
 		set("email", row.Email)
+	}
+	if change.Note != nil {
+		row.Note = strings.TrimSpace(*change.Note)
+		set("note", row.Note)
+	}
+	if change.AskFirst != nil {
+		row.AskFirst = *change.AskFirst
+		set("ask_first", row.AskFirst)
 	}
 	if change.MaxSessions != nil {
 		row.MaxSessions = *change.MaxSessions
@@ -387,7 +414,7 @@ func (s *Service) Update(ctx context.Context, v Viewer, id uuid.UUID, change Acc
 		set("default_model", nil)
 	}
 	if change.ServerIDs != nil {
-		if row.Kind == KindBuiltin && slices.ContainsFunc(*change.ServerIDs, func(id uuid.UUID) bool { return id != *row.MachineID }) {
+		if row.MachineID != nil && slices.ContainsFunc(*change.ServerIDs, func(id uuid.UUID) bool { return id != *row.MachineID }) {
 			return nil, errBuiltin
 		}
 		if err := s.knownServers(ctx, *change.ServerIDs); err != nil {
@@ -422,7 +449,14 @@ func (s *Service) Delete(ctx context.Context, v Viewer, id uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if row.Kind == KindBuiltin {
+	if row.ProfileID != nil {
+		// Its computer may have taken it back for good, and does not say so.
+		if install, err := s.repo.Install(ctx, id, *row.MachineID); err != nil && !errors.Is(err, core.ErrNotFound) {
+			return err
+		} else if err == nil && install.Enabled {
+			return errManaged
+		}
+	} else if row.Kind == KindBuiltin {
 		return errBuiltin
 	}
 	queued, err := s.queued(ctx)
@@ -461,6 +495,9 @@ type ServerAccount struct {
 	Provider  string    `json:"provider"`
 	Label     string    `json:"label"`
 	Kind      string    `json:"kind"`
+	Note      string    `json:"note"`
+	AskFirst  bool      `json:"ask_first"`
+	Managed   bool      `json:"managed"`
 	Enabled   bool      `json:"enabled"`
 	CanManage bool      `json:"can_manage"`
 	CanUse    bool      `json:"can_use"`
@@ -507,7 +544,7 @@ func (s *Service) Server(ctx context.Context, v Viewer, id uuid.UUID) (*ServerAI
 		view.CLIs = append(view.CLIs, cli)
 	}
 	add := func(a *AccountRecord, enabled bool, status string) {
-		view.Accounts = append(view.Accounts, &ServerAccount{ID: a.ID, Provider: a.Provider, Label: a.Label, Kind: a.Kind, Enabled: enabled, CanManage: v.CanManage(a), CanUse: v.CanUse(a), Status: status})
+		view.Accounts = append(view.Accounts, &ServerAccount{ID: a.ID, Provider: a.Provider, Label: a.Label, Kind: a.Kind, Note: a.Note, AskFirst: a.AskFirst, Managed: a.ProfileID != nil, Enabled: enabled, CanManage: v.CanManage(a), CanUse: v.CanUse(a), Status: status})
 	}
 	listed := map[uuid.UUID]bool{}
 	for i := range installs {
@@ -562,6 +599,19 @@ func (s *Service) SetServer(ctx context.Context, v Viewer, id uuid.UUID, account
 		if !slices.Contains(now, a) {
 			now = append(now, a)
 		}
+	}
+	accounts, err := s.repo.Accounts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	managed := func(ids []uuid.UUID) []uuid.UUID {
+		return slices.DeleteFunc(slices.Clone(ids), func(id uuid.UUID) bool {
+			return !slices.ContainsFunc(accounts, func(a AccountRecord) bool { return a.ID == id && a.ProfileID != nil })
+		})
+	}
+	// The profiles of a computer come first, as it wants them.
+	if first := managed(was); !slices.Equal(managed(now), first) || !slices.Equal(now[:len(first)], first) {
+		return nil, errManaged
 	}
 	touched := []uuid.UUID{}
 	for _, a := range slices.Concat(was, now) {

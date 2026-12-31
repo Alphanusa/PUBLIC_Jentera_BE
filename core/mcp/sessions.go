@@ -511,7 +511,7 @@ func (s *Server) addSessions() {
 			if in.Reason == "" || len(in.Reason) > 1000 {
 				return nil, bad("reason is needed, with at most 1000 characters")
 			}
-			return s.Connections.RequestAccess(ctx, c.Grant, c.chat, connection.KindHandover, &core.Ref{ID: row.ID, Name: row.Name}, nil, in.Reason)
+			return s.Connections.RequestAccess(ctx, c.Grant, c.chat, connection.Ask{Kind: connection.KindHandover, Object: &core.Ref{ID: row.ID, Name: row.Name}, Reason: in.Reason})
 		})
 }
 

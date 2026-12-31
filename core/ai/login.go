@@ -96,7 +96,7 @@ func (s *Service) StartLogin(ctx context.Context, v Viewer, id, serverID uuid.UU
 	if err != nil {
 		return nil, err
 	}
-	found, err := lookAt(ctx, conn)
+	found, err := lookAt(ctx, conn, conn.Platform)
 	if err != nil {
 		_ = conn.Close()
 		return nil, failed("Starting a login failed", serverID, err)
@@ -144,13 +144,14 @@ func (s *Service) set(l *Login, change func()) bool {
 }
 
 func (s *Service) follow(ctx context.Context, conn *server.Conn, p program, account *AccountRecord, install *InstallRecord, l *Login) {
-	var problem string
-	var err error
+	login := p.claudeLogin
 	if p.provider == Codex {
-		problem, err = s.codexLogin(ctx, conn, p, l)
-	} else {
-		problem, err = s.claudeLogin(ctx, conn, p, account, l)
+		// The user types a code on the page of ChatGPT: it cannot lead back to a server.
+		login = p.codexLogin("chatgptDeviceCode")
 	}
+	problem, err := login(ctx, conn, account.Email, l.input, func(link string, code *string) {
+		s.set(l, func() { l.Status, l.URL, l.UserCode, l.NeedsCode = LoginWaiting, &link, code, l.Provider == Claude })
+	})
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		s.set(l, func() { l.Status, l.Error = LoginExpired, text("Waktunya habis. Minta link baru") })
 		return
@@ -171,7 +172,7 @@ func (s *Service) follow(ctx context.Context, conn *server.Conn, p program, acco
 	if err := p.removeSecrets(ctx, conn); err != nil { // one way of logging in per server
 		slog.Warn("Removing an old key failed", "server_id", l.Server.ID, "error", err)
 	}
-	found, err := lookAt(ctx, conn)
+	found, err := lookAt(ctx, conn, conn.Platform)
 	if err == nil {
 		actor, now := core.Actor(ctx), time.Now()
 		install.InstalledAt, install.InstalledByID, install.InstalledByName, install.KeyLast4 = &now, &actor.ID, &actor.Name, nil
@@ -195,77 +196,87 @@ func (s *Service) follow(ctx context.Context, conn *server.Conn, p program, acco
 	s.Changed(s.ctx, account.ID)
 }
 
-// waiting shows the link to the user.
-func (s *Service) waiting(l *Login, link string, code *string) (problem string) {
-	if !official(link) {
-		return "Program di server memberi link yang bukan milik penyedianya"
-	}
-	s.set(l, func() { l.Status, l.URL, l.UserCode, l.NeedsCode = LoginWaiting, &link, code, l.Provider == Claude })
-	return ""
-}
+// loginFunc runs the login of a program: it shows the link, and for some a code to type
+// there, passes on what the user pastes, and returns why the login failed, if the program
+// said so.
+type loginFunc func(ctx context.Context, conn Runner, email string, input <-chan string, show func(link string, code *string)) (problem string, err error)
 
-// codexLogin asks Codex for a device code: the user types it on the page of ChatGPT.
-func (s *Service) codexLogin(ctx context.Context, conn *server.Conn, p program, l *Login) (problem string, err error) {
-	completed := false
-	err = talk(ctx, conn, p.run("app-server"), nil, func(line []byte) (string, bool) {
-		if len(line) == 0 {
-			return hello() + rpcLine(1, request{"account/login/start", map[string]string{"type": "chatgptDeviceCode"}}), false
-		}
-		var m rpcMessage
-		if json.Unmarshal(line, &m) != nil {
-			return "", false
-		}
-		switch {
-		case m.ID != nil && *m.ID == 1:
-			var answer struct{ VerificationURL, UserCode string }
-			if m.Error != nil {
-				problem = "Codex: " + m.Error.Message
-			} else if json.Unmarshal(m.Result, &answer) == nil {
-				problem = s.waiting(l, answer.VerificationURL, text(answer.UserCode))
+const strangeLink = "Program di sana memberi link yang bukan milik penyedianya"
+
+// codexLogin is the login of Codex of a kind that its app server knows.
+func (p program) codexLogin(kind string) loginFunc {
+	return func(ctx context.Context, conn Runner, _ string, _ <-chan string, show func(link string, code *string)) (problem string, err error) {
+		completed := false
+		err = talk(ctx, conn, p.run("app-server"), nil, func(line []byte) (string, bool) {
+			if len(line) == 0 {
+				return hello() + rpcLine(1, request{"account/login/start", map[string]string{"type": kind}}), false
 			}
-			return "", problem != ""
-		case m.Method == "account/login/completed":
-			var answer struct {
-				Success bool
-				Error   *string
+			var m rpcMessage
+			if json.Unmarshal(line, &m) != nil {
+				return "", false
 			}
-			completed = json.Unmarshal(m.Params, &answer) == nil && answer.Success
-			if !completed {
-				problem = "Login ditolak"
-				if answer.Error != nil {
-					problem = "Codex: " + *answer.Error
+			switch {
+			case m.ID != nil && *m.ID == 1:
+				var answer struct{ VerificationURL, UserCode, AuthURL string }
+				if m.Error != nil {
+					problem = "Codex: " + m.Error.Message
+				} else if json.Unmarshal(m.Result, &answer) == nil {
+					if link := answer.VerificationURL + answer.AuthURL; !official(link) { // it gives one of them
+						problem = strangeLink
+					} else {
+						show(link, text(answer.UserCode))
+					}
 				}
+				return "", problem != ""
+			case m.Method == "account/login/completed":
+				var answer struct {
+					Success bool
+					Error   *string
+				}
+				completed = json.Unmarshal(m.Params, &answer) == nil && answer.Success
+				if !completed {
+					problem = "Login ditolak"
+					if answer.Error != nil {
+						problem = "Codex: " + *answer.Error
+					}
+				}
+				return "", true
 			}
-			return "", true
+			return "", false
+		})
+		if err == nil && !completed && problem == "" {
+			err = errors.New("codex ended before the login was complete")
 		}
-		return "", false
-	})
-	if err == nil && !completed && problem == "" {
-		err = errors.New("codex ended before the login was complete")
+		return problem, err
 	}
-	return problem, err
 }
 
 // claudeLogin gives Claude Code the code that the user got from its page.
-func (s *Service) claudeLogin(ctx context.Context, conn *server.Conn, p program, account *AccountRecord, l *Login) (problem string, err error) {
+func (p program) claudeLogin(ctx context.Context, conn Runner, email string, input <-chan string, show func(link string, code *string)) (problem string, err error) {
 	args := []string{"auth", "login"}
-	if account.Email != "" {
-		args = append(args, "--email", account.Email)
+	if email != "" {
+		args = append(args, "--email", email)
 	}
-	last := ""
-	err = talk(ctx, conn, p.run(args...), l.input, func(line []byte) (string, bool) {
+	last, shown := "", false
+	err = talk(ctx, conn, p.run(args...), input, func(line []byte) (string, bool) {
 		words := strings.TrimSpace(string(line))
 		if words != "" {
 			last = words
 		}
-		if link := links.FindString(words); link != "" && l.URL == nil {
-			problem = s.waiting(l, link, nil)
+		if link := links.FindString(words); link != "" && !shown {
+			if shown = official(link); shown {
+				show(link, nil)
+			} else {
+				problem = strangeLink
+			}
 		}
 		return "", problem != ""
 	})
 	if err != nil && problem == "" {
-		// "Paste code here if prompted > Couldn't log in: That code wasn't accepted. ..."
-		if _, why, ok := strings.Cut(last, "Couldn't log in: "); ok {
+		// "Paste code here if prompted > Couldn't log in: That code wasn't accepted. ...", or
+		// without the question where the error output is apart.
+		if _, why, ok := strings.Cut(last+"\n"+err.Error(), "Couldn't log in: "); ok {
+			why, _, _ = strings.Cut(why, "\n")
 			problem = "Claude Code: " + why
 		}
 	}

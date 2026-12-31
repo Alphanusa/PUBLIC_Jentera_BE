@@ -50,6 +50,11 @@ func older(version, than string) bool {
 	return false
 }
 
+// Runner runs commands where the programs are, as *server.Conn does.
+type Runner interface {
+	Exec(ctx context.Context, in server.ExecInput, stdout, stderr io.Writer) (int, error)
+}
+
 // survey is what a look at a server found.
 type survey struct {
 	home     string
@@ -97,9 +102,9 @@ if (Test-Path "$HOME\.codex") { "own` + "`t" + `codex" }
 if ((Test-Path "$HOME\.claude") -or (Test-Path "$HOME\.claude.json")) { "own` + "`t" + `claude" }
 Get-ChildItem "$HOME\.jentera\ai" -Directory -ErrorAction SilentlyContinue | ForEach-Object { "folder` + "`t" + `$($_.Name)" }`
 
-func lookAt(ctx context.Context, conn *server.Conn) (*survey, error) {
+func lookAt(ctx context.Context, conn Runner, platform string) (*survey, error) {
 	script := look
-	if conn.Platform == server.PlatformWindows {
+	if platform == server.PlatformWindows {
 		script = lookWindows
 	}
 	out, err := output(ctx, conn, server.ExecInput{Script: script})
@@ -113,7 +118,7 @@ func lookAt(ctx context.Context, conn *server.Conn) (*survey, error) {
 		case "home":
 			s.home = name
 		case "program":
-			s.programs[name] = program{provider: name, path: field[2], version: versionPattern.FindString(field[3]), platform: conn.Platform}
+			s.programs[name] = program{provider: name, path: field[2], version: versionPattern.FindString(field[3]), platform: platform}
 		case "own":
 			s.own[name] = true
 		case "folder":
@@ -144,17 +149,31 @@ type program struct {
 }
 
 func (p program) of(home string, a *AccountRecord) program {
-	if a.Kind != KindBuiltin {
-		p.dir = accountFolder(p.platform, home, a)
+	if a.Kind == KindBuiltin {
+		return p
+	}
+	return p.at(home, a.folder())
+}
+
+// at is the program with the login in a folder, or with "" the login that it has by itself.
+func (p program) at(home, folder string) program {
+	switch {
+	case folder == "":
+		p.dir = ""
+	case p.platform == server.PlatformWindows:
+		p.dir = home + `\.jentera\ai\` + folder
+	default:
+		p.dir = home + "/.jentera/ai/" + folder
 	}
 	return p
 }
 
-func accountFolder(platform, home string, a *AccountRecord) string {
-	if platform == server.PlatformWindows {
-		return home + `\.jentera\ai\` + a.ID.String()
+// folder is the name of the folder that the login of the account is in.
+func (a *AccountRecord) folder() string {
+	if a.ProfileID != nil { // the same for every Jentera that the computer lets use it
+		return a.ProfileID.String()
 	}
-	return home + "/.jentera/ai/" + a.ID.String()
+	return a.ID.String()
 }
 
 func (p program) env() map[string]string {
@@ -192,7 +211,7 @@ func (p program) run(args ...string) server.ExecInput {
 
 // prepare makes the folder of the account, and tells Claude Code that its first questions,
 // on colors and such, were answered.
-func (p program) prepare(ctx context.Context, conn *server.Conn) error {
+func (p program) prepare(ctx context.Context, conn Runner) error {
 	if p.dir == "" {
 		return nil
 	}
@@ -225,7 +244,7 @@ func (t *tail) Write(p []byte) (int, error) {
 }
 
 // output runs a command to its end and returns what it wrote.
-func output(ctx context.Context, conn *server.Conn, in server.ExecInput) (string, error) {
+func output(ctx context.Context, conn Runner, in server.ExecInput) (string, error) {
 	var stdout bytes.Buffer
 	var stderr tail
 	code, err := conn.Exec(ctx, in, &stdout, &stderr)
@@ -237,7 +256,7 @@ func output(ctx context.Context, conn *server.Conn, in server.ExecInput) (string
 
 // talk runs a program that is spoken to: it writes what say returns for every line that
 // the program prints, starting with an empty one, until say is done or the program ends.
-func talk(ctx context.Context, conn *server.Conn, in server.ExecInput, input <-chan string, say func(line []byte) (answer string, done bool)) error {
+func talk(ctx context.Context, conn Runner, in server.ExecInput, input <-chan string, say func(line []byte) (answer string, done bool)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stdin, toProgram := io.Pipe()
@@ -319,7 +338,7 @@ func hello() string {
 }
 
 // ask sends requests to Codex and returns the results, with nil for one that failed.
-func (p program) ask(ctx context.Context, conn *server.Conn, args []string, requests ...request) ([]json.RawMessage, error) {
+func (p program) ask(ctx context.Context, conn Runner, args []string, requests ...request) ([]json.RawMessage, error) {
 	results, left := make([]json.RawMessage, len(requests)), len(requests)
 	var failure error
 	err := talk(ctx, conn, p.run(append([]string{"app-server"}, args...)...), nil, func(line []byte) (string, bool) {
@@ -368,7 +387,7 @@ func text(s string) *string {
 }
 
 // status asks the program who is logged in.
-func (p program) status(ctx context.Context, conn *server.Conn, f folder) (*state, error) {
+func (p program) status(ctx context.Context, conn Runner, f folder) (*state, error) {
 	if p.provider == Codex {
 		return p.codexStatus(ctx, conn)
 	}
@@ -423,7 +442,7 @@ func moment(v any) *time.Time {
 	return &t
 }
 
-func (p program) codexStatus(ctx context.Context, conn *server.Conn) (*state, error) {
+func (p program) codexStatus(ctx context.Context, conn Runner) (*state, error) {
 	results, err := p.ask(ctx, conn, nil, request{"account/read", map[string]any{"refreshToken": false}}, request{Method: "account/rateLimits/read"})
 	if err != nil {
 		return nil, err
@@ -483,7 +502,7 @@ func codexLimits(raw json.RawMessage) *Limits {
 }
 
 // models asks the program which models it offers. Both answer without a login.
-func (p program) models(ctx context.Context, conn *server.Conn) ([]CLIModel, error) {
+func (p program) models(ctx context.Context, conn Runner) ([]CLIModel, error) {
 	models := []CLIModel{}
 	if p.provider == Codex {
 		results, err := p.ask(ctx, conn, nil, request{"model/list", map[string]any{}})

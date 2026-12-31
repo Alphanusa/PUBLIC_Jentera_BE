@@ -119,6 +119,8 @@ type StartInput struct {
 	Prompt     string
 	Cols, Rows int
 	Task       *core.Ref
+	// Approved says that a person allowed this use of an account that has to be asked for.
+	Approved bool
 	// Resume is the conversation of an earlier run that goes on.
 	Resume string
 }
@@ -129,11 +131,15 @@ var (
 	errNotAllowed = conflict("account_not_allowed", "Akun itu tidak boleh dipakai di server ini, atau milik orang lain")
 	errFull       = conflict("account_full", "Akun itu sudah mencapai batas sesinya")
 	errMissing    = conflict("cli_missing", "Program resminya belum terpasang di server itu")
+	errAskFirst   = conflict(CodeAskFirst, "Akun itu hanya boleh dipakai setelah user mengizinkannya")
 	// ErrFull is errFull before it has a text.
 	ErrFull = errors.New("the account has its number of runs already")
 	// ErrInUse means that runs of the account have not ended.
 	ErrInUse = errors.New("the account is in use")
 )
+
+// CodeAskFirst is the error for an AI that uses an account without having asked.
+const CodeAskFirst = "approval_needed"
 
 // choose returns the model for a run, if the account may use it.
 func (a *AccountRecord) choose(model, effort string) (string, error) {
@@ -175,7 +181,7 @@ func (s *Service) Run(ctx context.Context, v Viewer, in StartInput) (*terminal.S
 	entry := audit.Entry{Action: "agent.start", Server: core.Ref{ID: in.ServerID}, Details: details}
 	if err != nil {
 		var known *core.APIError
-		if !errors.As(err, &known) {
+		if !errors.As(err, &known) || known.Code == CodeAskFirst { // the question is recorded instead
 			return nil, err
 		}
 		entry.Outcome, details["error"] = audit.Failed, known.Code
@@ -259,7 +265,21 @@ func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (*terminal.S
 		return nil, err
 	}
 	defer func() { _ = conn.Close() }()
-	found, err := lookAt(ctx, conn)
+	if account.ProfileID != nil { // a person at the computer may have changed its rules just now
+		unlock := s.lock(in.ServerID)
+		_, err := s.manage(ctx, conn, in.ServerID)
+		unlock()
+		if err != nil {
+			return nil, failed("Asking a computer for its profiles failed", in.ServerID, err)
+		}
+		if account, install, model, err = s.usable(ctx, v, in.ServerID, in.AccountID, in.Model, in.Effort); err != nil {
+			return nil, err
+		}
+	}
+	if account.AskFirst && !in.Approved && core.ViaFrom(ctx).Connection.ID != uuid.Nil {
+		return nil, errAskFirst
+	}
+	found, err := lookAt(ctx, conn, conn.Platform)
 	if err != nil {
 		return nil, failed("Looking for the program failed", in.ServerID, err)
 	}
@@ -297,7 +317,7 @@ func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (*terminal.S
 		}
 	}
 	p := found.programs[account.Provider].of(found.home, account)
-	command, env, err := p.command(ctx, conn, found, run, in)
+	command, env, err := p.command(ctx, conn, found.home, found.folders[account.folder()].key, run, in)
 	if err != nil {
 		undo()
 		return nil, failed("Preparing a run failed", in.ServerID, err)
@@ -340,7 +360,7 @@ var hookEvents = map[string][]string{
 
 // codexHooks returns the options that set the hooks for one run, without a change to the
 // settings of the person. Codex runs only hooks whose hash it was told to trust.
-func (p program) codexHooks(ctx context.Context, conn *server.Conn, folder string) []string {
+func (p program) codexHooks(ctx context.Context, conn Runner, folder string) []string {
 	quote := func(v string) string { raw, _ := json.Marshal(v); return string(raw) } // also a string of TOML
 	options := []string{}
 	for _, event := range hookEvents[Codex] {
@@ -370,8 +390,8 @@ func (p program) codexHooks(ctx context.Context, conn *server.Conn, folder strin
 }
 
 // command writes the files of a run to the server and returns what the terminal runs.
-func (p program) command(ctx context.Context, conn *server.Conn, found *survey, run *RunRecord, in StartInput) (command []string, env map[string]string, err error) {
-	windows := conn.Platform == server.PlatformWindows
+func (p program) command(ctx context.Context, conn Runner, home string, key bool, run *RunRecord, in StartInput) (command []string, env map[string]string, err error) {
+	windows := p.platform == server.PlatformWindows
 	args, prompt := []string{}, in.Prompt
 	if p.provider == Codex {
 		if run.Conversation != "" {
@@ -411,7 +431,7 @@ func (p program) command(ctx context.Context, conn *server.Conn, found *survey, 
 		return append([]string{p.path}, args...), p.env(), nil
 	}
 
-	dir := found.home + "/.jentera/runs/" + run.ID.String()
+	dir := home + "/.jentera/runs/" + run.ID.String()
 	if p.provider == Claude {
 		args = append(args, "--settings", dir+"/settings.json")
 	}
@@ -430,7 +450,7 @@ func (p program) command(ctx context.Context, conn *server.Conn, found *survey, 
 		"find .. -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + 2>/dev/null || true\n" +
 		"printf %s " + server.Quote(start) + " > start\n"
 	if p.provider == Claude {
-		settings, err := json.Marshal(p.settings(found.folders[run.AccountID.String()].key))
+		settings, err := json.Marshal(p.settings(key))
 		if err != nil {
 			return nil, nil, err
 		}

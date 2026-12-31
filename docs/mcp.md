@@ -78,8 +78,10 @@ Tool yang membuat sesuatu punya `idempotency_key`: panggilan ulang dengan kunci 
 ## Akun Codex dan Claude Code
 
 - Jentera hanya menjalankan CLI resmi. Login disimpan CLI itu di server, dalam satu folder per akun. Jentera menyimpan nama, email, status, dan pemakaian, bukan token atau API key.
-- Login yang sudah ada di mesin muncul sebagai akun **"Bawaan"**. Jentera memakainya tanpa mengubah login atau pengaturannya, dan hanya pemilik server itu yang boleh memakainya.
+- Login yang sudah ada di mesin muncul sebagai akun **"Bawaan"**. Jentera memakainya tanpa mengubah login atau pengaturannya, dan hanya pemilik server itu yang boleh memakainya. Di komputer dengan aplikasi Jentera, login itu dan profil lain yang dibuat di sana baru muncul setelah diizinkan pemiliknya, di halaman Komputer ini.
 - AI yang memimpin memilih akun dan modelnya sendiri. Jentera memberi data (sesi yang berjalan, sisa limit, urutan prioritas server itu), dan menolak pilihan di luar izin. Jentera tidak pernah memilihkan atau mengganti akun.
+- Setiap akun bisa diberi **catatan pemakaian**, misalnya "jangan sering dipakai". AI yang memimpin membacanya sebagai `note_of_user`, bersama urutan prioritas dan sisa limit.
+- Akun dengan **"tanya dulu sebelum dipakai"** (`ask_first`) hanya bisa dipakai AI setelah user mengizinkan, setiap kali. `start_agent` yang pertama menjawab `approval_needed` dan membuat permintaannya. Setelah user mengizinkan, panggilan berikutnya dengan akun, server, dan folder yang sama dijalankan. Izin itu untuk satu sesi, dan hangus setelah 24 jam. Sesi yang dimulai user sendiri tidak ditanya.
 - Jentera memulai agent dengan aturan izin bawaan CLI atau pengaturan milik user di server itu, dan tidak pernah menjawab pertanyaannya otomatis. Pertanyaan yang muncul, termasuk "percaya folder ini?" saat akun itu pertama kali memakai sebuah folder, membuat statusnya `waiting_input`. AI yang memimpin atau user menjawabnya di terminal agent.
 - Akun yang loginnya habis diminta dengan `request_login`. AI hanya mendapat link ke halaman Jentera, dan user yang login di sana.
 
@@ -97,6 +99,7 @@ Tool yang membuat sesuatu punya `idempotency_key`: panggilan ulang dengan kunci 
 - Izin koneksi, server, folder, akun, dan model dicek lagi saat setiap tugas mulai.
 - Terminal tugas ditutup setelah agent selesai, supaya akunnya bebas. Selama user memegang kendali terminalnya, tugas menunggu.
 - AI boleh mengulangi tugas paling banyak dua kali. Dengan akun yang sama, agent melanjutkan percakapannya dan diberi tahu output pemeriksaan yang gagal.
+- Tugas dengan akun `ask_first` meminta izin user begitu tugas sebelumnya selesai, dan menunggu dengan `waiting_for` berisi `approval`. Izinnya berlaku untuk tugas itu. Kalau ditolak, tugasnya gagal. Kalau AI mengulangi tugas itu, user ditanya lagi; kalau user yang mengulanginya, itu sudah berarti izin.
 - Akun cadangan hanya dipakai kalau akun utamanya penuh saat tugas akan mulai, bukan karena limit.
 - Kalau login habis di tengah tugas, tugas itu menunggu dan dilanjutkan dengan percakapan yang sama setelah user login lagi.
 - Stop darurat dan pemutusan koneksi menjeda daftar. Hanya user yang bisa melanjutkannya.

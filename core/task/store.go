@@ -38,6 +38,7 @@ const (
 	ForResume   = "paused"
 	ForAI       = "stopped"
 	ForAccess   = "access"
+	ForApproval = "approval" // of a person, for an account that has to be asked for
 )
 
 // ListRecord is a list of tasks.
@@ -94,6 +95,8 @@ type Record struct {
 	DependsOn         []uuid.UUID `gorm:"serializer:json"`
 	Status            string
 	WaitingFor        *string
+	ApprovalID        *uuid.UUID // the question whether it may use an account
+	ApprovedAccountID *uuid.UUID // that a person allowed it to use
 	Attempt           int
 	AIRetries         int    `gorm:"column:ai_retries"`
 	Conversation      string // that the next attempt goes on with

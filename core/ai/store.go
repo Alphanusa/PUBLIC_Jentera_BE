@@ -24,6 +24,9 @@ const (
 	KindBuiltin      = "builtin" // the login that a person already had on a server
 )
 
+// MaxNote is how long the note of an account may be, in characters.
+const MaxNote = 500
+
 // Model is a model that an account may use. Without efforts it may use all of them.
 type Model struct {
 	ID      string   `json:"id"`
@@ -50,7 +53,10 @@ type AccountRecord struct {
 	Label        string
 	Email        string
 	Kind         string
-	MachineID    *uuid.UUID // the server of a builtin one
+	Note         string     // of its owner, about when to use it
+	AskFirst     bool       // an AI asks a person before every use
+	MachineID    *uuid.UUID // the only server of one that belongs to a machine
+	ProfileID    *uuid.UUID // of one that its machine manages; names its folder there
 	OwnerID      *uuid.UUID // nil for one that everybody shares
 	OwnerName    *string
 	Plan         *string

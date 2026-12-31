@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -29,6 +30,7 @@ func (c *call) viewer() ai.Viewer {
 // accountServer is an account on a server, as a model sees it.
 type accountServer struct {
 	Server    core.Ref   `json:"server"`
+	Priority  int        `json:"priority"`
 	Status    string     `json:"status"`
 	ExpiresAt *time.Time `json:"login_expires_at,omitempty"`
 	CheckedAt *time.Time `json:"checked_at"`
@@ -40,6 +42,8 @@ type accountView struct {
 	Provider     string          `json:"provider"`
 	Label        string          `json:"label"`
 	Kind         string          `json:"kind"`
+	Note         string          `json:"note_of_user,omitempty"`
+	AskFirst     bool            `json:"ask_first,omitempty"`
 	Plan         *string         `json:"plan"`
 	MaxSessions  int             `json:"max_sessions"`
 	Running      int             `json:"running_sessions"`
@@ -63,7 +67,7 @@ func (s *Server) accounts(ctx context.Context, c *call) ([]accountView, error) {
 		if !*a.CanUse || !c.Account(a.ID) {
 			continue
 		}
-		v := accountView{ID: a.ID, Provider: a.Provider, Label: a.Label, Kind: a.Kind, Plan: a.Plan, MaxSessions: a.MaxSessions, Running: len(a.Active), Queued: a.Queued,
+		v := accountView{ID: a.ID, Provider: a.Provider, Label: a.Label, Kind: a.Kind, Note: a.Note, AskFirst: a.AskFirst, Plan: a.Plan, MaxSessions: a.MaxSessions, Running: len(a.Active), Queued: a.Queued,
 			Models: a.Models, DefaultModel: a.DefaultModel, Limits: "unknown", Last24Hours: a.Today, Servers: []accountServer{}}
 		if a.Limits != nil {
 			v.Limits = a.Limits
@@ -71,7 +75,7 @@ func (s *Server) accounts(ctx context.Context, c *call) ([]accountView, error) {
 		v.UsedByChat = slices.ContainsFunc(a.ChatConnections, func(r core.Ref) bool { return r.ID == c.Connection.ID })
 		for _, on := range a.Servers {
 			if c.Server(on.Server.ID) {
-				v.Servers = append(v.Servers, accountServer{Server: on.Server, Status: on.Status, ExpiresAt: on.ExpiresAt, CheckedAt: on.CheckedAt})
+				v.Servers = append(v.Servers, accountServer{Server: on.Server, Priority: on.Priority, Status: on.Status, ExpiresAt: on.ExpiresAt, CheckedAt: on.CheckedAt})
 			}
 		}
 		views = append(views, v)
@@ -112,6 +116,33 @@ func (s *Server) choice(ctx context.Context, c *call, account, model string) (uu
 	return id, missing
 }
 
+// approval uses up what the user allowed for one use of an account. ask is the question to
+// put to them when ai.Service.Run says that it needs one.
+func (s *Server) approval(ctx context.Context, c *call, account uuid.UUID, server core.Ref, folder, why string) (ask connection.Ask, approval uuid.UUID, err error) {
+	name, err := s.AI.Name(ctx, account)
+	if errors.Is(err, core.ErrNotFound) {
+		return ask, uuid.Nil, nil // Run knows what to say
+	}
+	if err != nil {
+		return ask, uuid.Nil, err
+	}
+	why, _, _ = strings.Cut(strings.TrimSpace(why), "\n")
+	ask = connection.Ask{Kind: connection.KindAccount, Object: &core.Ref{ID: account, Name: name}, Server: &server, Folder: &folder, Reason: action.Cut(why, 300)}
+	approval, err = s.Connections.Use(ctx, c.Grant, c.chat, ask)
+	return ask, approval, err
+}
+
+// askFirst asks the user for one use of an account, and is the error that tells the model.
+func (s *Server) askFirst(ctx context.Context, c *call, ask connection.Ask) error {
+	request, err := s.Connections.RequestAccess(ctx, c.Grant, c.chat, ask)
+	if err != nil {
+		return err
+	}
+	needed := core.Conflict(ai.CodeAskFirst, "The user wants to be asked before every use of this account. Jentera asks them now. Poll get_access_request with the id below, and call start_agent again when it is approved. When it is denied, do not ask again: choose another account or talk to the user")
+	needed.Data = map[string]any{"request_id": request.ID, "status": request.Status, "account": request.Account, "server": request.Server, "folder": request.Folder}
+	return needed
+}
+
 // agents is what list_servers and get_server say about the agents of a server.
 func (s *Server) agents(ctx context.Context, c *call, serverID uuid.UUID, full bool) any {
 	if !c.Can(connection.Agent) {
@@ -126,12 +157,14 @@ func (s *Server) agents(ctx context.Context, c *call, serverID uuid.UUID, full b
 		Provider string    `json:"provider"`
 		Label    string    `json:"label"`
 		Status   string    `json:"status"`
+		Note     string    `json:"note_of_user,omitempty"`
+		AskFirst bool      `json:"ask_first,omitempty"`
 	}
 	view := map[string]any{}
 	accounts := []usable{}
 	for _, a := range on.Accounts {
 		if a.Enabled && a.CanUse && c.Account(a.ID) {
-			accounts = append(accounts, usable{a.ID, a.Provider, a.Label, a.Status})
+			accounts = append(accounts, usable{a.ID, a.Provider, a.Label, a.Status, a.Note, a.AskFirst})
 		}
 	}
 	view["accounts_by_priority"] = accounts
@@ -203,7 +236,7 @@ func (s *Server) waitAgent(ctx context.Context, sessionID uuid.UUID, now bool) b
 }
 
 func (s *Server) addAgents() {
-	add(s, tool{name: "list_ai_accounts", title: "AI accounts", about: "The Codex and Claude Code accounts that this connection may use: where each is logged in, how many sessions it runs and may run, its limits as the provider last said, and its allowed models (empty means all). You decide which to use; the user's priority per server is in list_servers.", reads: true},
+	add(s, tool{name: "list_ai_accounts", title: "AI accounts", about: "The Codex and Claude Code accounts that this connection may use: where each is logged in, how many sessions it runs and may run, its limits as the provider last said, and its allowed models (empty means all). You decide which to use: follow note_of_user, prefer a lower priority number, which the user set per server, and look at the limits. With ask_first the user has to agree every time: start_agent asks them for you, and so does each task.", reads: true},
 		func(ctx context.Context, c *call, _ struct{}) (any, error) {
 			accounts, err := s.accounts(ctx, c)
 			return map[string]any{"accounts": accounts}, err
@@ -273,7 +306,7 @@ func (s *Server) addAgents() {
 		Name             string `json:"name,omitempty" jsonschema:"short name of the session, for the user"`
 		Purpose          string `json:"purpose,omitempty" jsonschema:"what it is for, for the user"`
 	}
-	add(s, tool{name: "start_agent", title: "Start Codex or Claude Code", about: "Starts Codex or Claude Code in a terminal of its own. Then use get_agent_status. Jentera never changes the account or model that you chose. For several tasks that wait for each other or for a free account, use create_tasks.", destroys: true},
+	add(s, tool{name: "start_agent", title: "Start Codex or Claude Code", about: "Starts Codex or Claude Code in a terminal of its own. Then use get_agent_status. Jentera never changes the account or model that you chose. With an account that has ask_first the first call only asks the user: poll get_access_request, and call this again with the same account, server, and folder once it is approved. For several tasks that wait for each other or for a free account, use create_tasks.", destroys: true},
 		func(ctx context.Context, c *call, in startIn) (any, error) {
 			if err := c.Need(connection.Agent); err != nil {
 				return nil, err
@@ -293,8 +326,20 @@ func (s *Server) addAgents() {
 			if err != nil {
 				return nil, err
 			}
+			ask, approval, err := s.approval(ctx, c, account, core.Ref{ID: server.ID, Name: server.Name}, folder, in.Purpose+"\n"+in.Name+"\n"+in.Prompt)
+			if err != nil {
+				return nil, err
+			}
 			session, err := s.AI.Run(ctx, c.viewer(), ai.StartInput{ServerID: server.ID, AccountID: account, Model: in.Model, Effort: in.Effort, Name: strings.TrimSpace(in.Name),
-				Purpose: purpose(in.Purpose), Folder: folder, Prompt: in.Prompt, Cols: 120, Rows: 40})
+				Purpose: purpose(in.Purpose), Folder: folder, Prompt: in.Prompt, Cols: 120, Rows: 40, Approved: approval != uuid.Nil})
+			if err != nil && approval != uuid.Nil {
+				if err := s.Connections.Unused(context.WithoutCancel(ctx), approval); err != nil {
+					slog.Error("Giving back an approval failed", "request_id", approval, "error", err)
+				}
+			}
+			if core.ErrorCode(err) == ai.CodeAskFirst { // nothing was started, so there is nothing to log
+				return nil, s.askFirst(ctx, c, ask)
+			}
 			kind := action.KindPrompt
 			if in.Prompt == "" {
 				kind = action.KindOpenSession

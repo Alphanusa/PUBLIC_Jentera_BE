@@ -29,6 +29,10 @@ import (
 type PC struct {
 	API, ServerID, LoginKey string
 	Key                     ssh.Signer
+	// Env is for its commands and terminals, on top of the environment of the tests.
+	Env []string
+	// Profiles are the answer to jentera-ai-profiles. Without it the PC has an old agent.
+	Profiles func() []map[string]any
 
 	mu        sync.Mutex
 	folder    string // for the work of AI
@@ -248,7 +252,7 @@ func (p *PC) run(ctx context.Context, channel ssh.Channel, text string, cols, ro
 		ID, Cwd, Holder, Script string
 		After                   int
 		Env                     map[string]string
-		Argv                    []string
+		Argv, Command           []string
 	}
 	if raw != "" && json.Unmarshal([]byte(raw), &in) != nil {
 		return 1
@@ -260,6 +264,12 @@ func (p *PC) run(ctx context.Context, channel ssh.Channel, text string, cols, ro
 		defer p.mu.Unlock()
 		_ = json.NewEncoder(channel).Encode(map[string]any{"agent_version": "0.0.1", "hostname": "PC-UJI", "username": `PC-UJI\uji`, "home": home, "project_folder": p.folder,
 			"clock": time.Now().Unix(), "boot_id": "uji", "tools": map[string]any{"codex": nil, "claude": nil, "git": `C:\git.exe`}})
+		return 0
+	case "jentera-ai-profiles":
+		if p.Profiles == nil {
+			break
+		}
+		_ = json.NewEncoder(channel).Encode(map[string]any{"profiles": p.Profiles()})
 		return 0
 	case "jentera-terminal-list":
 		p.mu.Lock()
@@ -276,9 +286,12 @@ func (p *PC) run(ctx context.Context, channel ssh.Channel, text string, cols, ro
 		if info, err := os.Stat(in.Cwd); in.Cwd != "" && (err != nil || !info.IsDir()) {
 			return 66
 		}
-		command := exec.Command("/bin/sh", "-i")
+		if len(in.Command) == 0 {
+			in.Command = []string{"/bin/sh", "-i"}
+		}
+		command := exec.Command(in.Command[0], in.Command[1:]...)
 		command.Dir = in.Cwd
-		command.Env = append(os.Environ(), "PS1=pc> ")
+		command.Env = append(append(os.Environ(), "PS1=pc> "), p.Env...)
 		for name, value := range in.Env {
 			command.Env = append(command.Env, name+"="+value)
 		}
@@ -322,6 +335,7 @@ func (p *PC) run(ctx context.Context, channel ssh.Channel, text string, cols, ro
 		}
 		command := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		command.Dir, command.Stdin, command.Stdout, command.Stderr = in.Cwd, channel, channel, channel.Stderr()
+		command.Env = append(os.Environ(), p.Env...)
 		err := command.Run()
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
