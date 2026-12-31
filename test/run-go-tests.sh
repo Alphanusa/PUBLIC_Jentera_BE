@@ -38,5 +38,5 @@ go test "${@:-./...}"
 
 # The same queries on the database of the Local workspace.
 if [ $# -eq 0 ]; then
-  TEST_DATABASE_URL=sqlite: go test ./internal/modules/audit/repository
+  TEST_DATABASE_URL=sqlite: go test ./internal/modules/audit/repository ./internal/modules/connection/repository
 fi

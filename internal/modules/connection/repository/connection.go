@@ -6,7 +6,6 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/connection"
@@ -52,8 +51,9 @@ func (r *Repository) Update(ctx context.Context, c *connection.Record, columns .
 
 func (r *Repository) Extend(ctx context.Context, id uuid.UUID, change func(*connection.Access)) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// An update instead of FOR UPDATE, which SQLite does not know.
 		var row connection.Record
-		err := tx.Table("connection.connections").Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND revoked_at IS NULL", id).Take(&row).Error
+		err := tx.Raw("UPDATE connection.connections SET access = access WHERE id = ? AND revoked_at IS NULL RETURNING *", id).Take(&row).Error
 		if err != nil {
 			return common.StoreError(err)
 		}
@@ -134,11 +134,11 @@ func (r *Repository) RenameProject(ctx context.Context, id uuid.UUID, name strin
 func (r *Repository) Folders(ctx context.Context) ([]connection.FolderRecord, error) {
 	var rows []connection.FolderRecord
 	err := r.db.WithContext(ctx).Raw(`SELECT * FROM (
-		SELECT DISTINCT ON (h.project_id, s.server_id, s.working_directory) h.project_id, s.server_id, v.name AS server_name,
-			s.working_directory AS path, h.id AS chat_id, h.label AS chat_label, s.last_activity_at AS last_used_at
+		SELECT h.project_id, s.server_id, v.name AS server_name, s.working_directory AS path, h.id AS chat_id, h.label AS chat_label,
+			s.last_activity_at AS last_used_at,
+			row_number() OVER (PARTITION BY h.project_id, s.server_id, s.working_directory ORDER BY s.last_activity_at DESC) AS n
 		FROM terminal.sessions AS s JOIN connection.chats AS h ON h.id = s.chat_id JOIN server.servers AS v ON v.id = s.server_id
-		ORDER BY h.project_id, s.server_id, s.working_directory, s.last_activity_at DESC
-	) AS folders ORDER BY last_used_at DESC`).Scan(&rows).Error
+	) AS folders WHERE n = 1 ORDER BY last_used_at DESC`).Scan(&rows).Error
 	return rows, err
 }
 
