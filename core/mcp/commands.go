@@ -12,13 +12,15 @@ import (
 
 // commandView is a command as a model sees it.
 type commandView struct {
-	ID        uuid.UUID `json:"command_id"`
-	Status    string    `json:"status"`
-	ExitCode  *int      `json:"exit_code"`
-	Stdout    string    `json:"stdout"`
-	Stderr    string    `json:"stderr"`
-	Truncated bool      `json:"truncated,omitempty"`
-	Seconds   float64   `json:"seconds"`
+	ID uuid.UUID `json:"command_id"`
+	// WorkingDirectory is only in the answer of exec_command.
+	WorkingDirectory string  `json:"working_directory,omitempty"`
+	Status           string  `json:"status"`
+	ExitCode         *int    `json:"exit_code"`
+	Stdout           string  `json:"stdout"`
+	Stderr           string  `json:"stderr"`
+	Truncated        bool    `json:"truncated,omitempty"`
+	Seconds          float64 `json:"seconds"`
 }
 
 func viewCommand(job *action.Job) commandView {
@@ -37,7 +39,7 @@ func (s *Server) addCommands() {
 		keyed
 		ServerID         string            `json:"server_id"`
 		Command          string            `json:"command" jsonschema:"a script for sh, or for PowerShell on a Windows PC"`
-		WorkingDirectory string            `json:"working_directory,omitempty" jsonschema:"full path of an existing folder; empty is the home folder"`
+		WorkingDirectory string            `json:"working_directory,omitempty" jsonschema:"full path of an existing folder; empty is the work folder of this chat, which Jentera makes"`
 		Env              map[string]string `json:"env,omitempty" jsonschema:"no secrets: they would be in your chat"`
 		Stdin            string            `json:"stdin,omitempty"`
 		TimeoutSeconds   int               `json:"timeout_seconds,omitempty" jsonschema:"when to stop it; default 120, at most 3600"`
@@ -59,7 +61,7 @@ func (s *Server) addCommands() {
 			if timeout < 0 || timeout > action.MaxTimeout {
 				return nil, bad("timeout_seconds must be 1 to %d", int(action.MaxTimeout.Seconds()))
 			}
-			folder, err := workFolder(c, in.WorkingDirectory)
+			folder, err := s.workFolder(ctx, c, server, in.WorkingDirectory)
 			if err != nil {
 				return nil, err
 			}
@@ -67,7 +69,9 @@ func (s *Server) addCommands() {
 			if err != nil {
 				return nil, err
 			}
-			return waitCommand(ctx, job, int(maxWait.Seconds())), nil
+			view := waitCommand(ctx, job, int(maxWait.Seconds()))
+			view.WorkingDirectory = folder
+			return view, nil
 		})
 
 	type commandIn struct {

@@ -26,23 +26,24 @@ type chatView struct {
 	ControllerID   uuid.UUID `json:"controller_id"`
 	Label          string    `json:"label"`
 	Project        *string   `json:"project"`
+	WorkFolder     string    `json:"work_folder"` // below the project folder of each server
 	Summary        string    `json:"summary,omitempty"`
 	ActiveSessions int       `json:"active_sessions"`
 	LastActiveAt   time.Time `json:"last_active_at"`
 }
 
 func viewChat(row *connection.ChatRecord) chatView {
-	return chatView{row.ID, row.Label, row.ProjectName, row.Summary, row.ActiveSessions, row.LastActiveAt}
+	return chatView{row.ID, row.Label, row.ProjectName, row.WorkFolder(), row.Summary, row.ActiveSessions, row.LastActiveAt}
 }
 
 func (s *Server) addContext() {
 	type registerIn struct {
 		ControllerID string  `json:"controller_id,omitempty" jsonschema:"to continue a chat that is registered already"`
 		Label        string  `json:"label,omitempty" jsonschema:"what this chat is about, e.g. its title; needed without controller_id"`
-		ProjectName  string  `json:"project_name,omitempty" jsonschema:"the project or folder this chat belongs to in your app, if any"`
+		ProjectName  string  `json:"project_name,omitempty" jsonschema:"the project or folder this chat belongs to in your app, if any; with controller_id, the project that a chat without one now gets"`
 		Summary      *string `json:"summary,omitempty" jsonschema:"what a later chat has to know: the goal, decisions, and paths of documents. Replaces the stored one. No secrets"`
 	}
-	add(s, tool{name: "register_controller", title: "Register this chat", about: "Registers this chat, or finds it again by its label and project, and returns its controller_id. Call it first in every chat. Also updates the summary that later chats can read."},
+	add(s, tool{name: "register_controller", title: "Register this chat", about: "Registers this chat, or finds it again by its label and project, and returns its controller_id and its work_folder, which is inside the project_folder of each server. Call it first in every chat. Also updates the summary that later chats can read."},
 		func(ctx context.Context, c *call, in registerIn) (any, error) {
 			if len(in.Label) > 200 || len(in.ProjectName) > 200 || in.Summary != nil && len(*in.Summary) > 20000 {
 				return nil, bad("label and project_name may have 200 characters, summary 20000")
@@ -152,7 +153,7 @@ func (s *Server) addContext() {
 				if err != nil {
 					return nil, err
 				}
-				if _, err := c.Path(p); err == nil {
+				if _, err := c.Path(p, ""); err == nil {
 					return map[string]any{"status": "already_allowed"}, nil
 				}
 				folder = &p

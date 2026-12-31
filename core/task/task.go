@@ -276,7 +276,11 @@ func (s *Service) allowed(ctx context.Context, g *connection.Grant, t *Record, a
 	if !g.Server(t.ServerID) {
 		return nil, connection.ErrServer
 	}
-	folder, err := g.Path(t.WorkingDirectory)
+	project, err := s.Servers.ProjectFolder(ctx, t.ServerID)
+	if err != nil {
+		return nil, err
+	}
+	folder, err := g.Path(t.WorkingDirectory, project)
 	if err != nil {
 		return nil, err
 	}

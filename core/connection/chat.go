@@ -1,11 +1,14 @@
 package connection
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -62,7 +65,7 @@ func (s *Service) projectChanged(id *uuid.UUID) {
 type Registration struct {
 	ID      *uuid.UUID // of an earlier registration
 	Label   string
-	Project string
+	Project string  // with ID only for a chat that never had one
 	Summary *string // nil leaves the stored one
 }
 
@@ -76,9 +79,22 @@ func (s *Service) Register(ctx context.Context, g *Grant, in Registration) (*Cha
 		if err != nil {
 			return nil, err
 		}
+		columns, joins := []string{"last_active_at"}, in.Project != "" && found.ProjectID == nil && found.OriginalProject == ""
+		if joins {
+			if found.ProjectID, err = s.saveProject(ctx, g, in.Project); err != nil {
+				return nil, err
+			}
+			found.OriginalProject, columns = in.Project, append(columns, "project_id", "original_project")
+		}
 		found.LastActiveAt = now
-		if err := s.repo.UpdateChat(ctx, found, "last_active_at"); err != nil {
+		if err := s.repo.UpdateChat(ctx, found, columns...); errors.Is(err, core.ErrDuplicate) {
+			return nil, core.Conflict("chat_exists", "That project already has a chat with this label. Register with the label and project_name, without controller_id, to continue that one")
+		} else if err != nil {
 			return nil, err
+		}
+		if joins {
+			s.projectChanged(nil)
+			s.renames(ctx)
 		}
 		chat = found
 	} else {
@@ -87,11 +103,10 @@ func (s *Service) Register(ctx context.Context, g *Grant, in Registration) (*Cha
 		}
 		var project *uuid.UUID
 		if in.Project != "" {
-			p := &ProjectRecord{ID: core.NewID(), App: g.Connection.App, OriginalName: in.Project, Name: in.Project, CreatedAt: now}
-			if err := s.repo.SaveProject(ctx, p); err != nil {
+			var err error
+			if project, err = s.saveProject(ctx, g, in.Project); err != nil {
 				return nil, err
 			}
-			project = &p.ID
 		}
 		chat = &ChatRecord{ID: core.NewID(), ConnectionID: g.Connection.ID, ProjectID: project, OriginalLabel: in.Label, OriginalProject: in.Project,
 			Label: in.Label, CreatedAt: now, LastActiveAt: now}
@@ -112,6 +127,31 @@ func (s *Service) Register(ctx context.Context, g *Grant, in Registration) (*Cha
 	}
 	s.projectChanged(chat.ProjectID)
 	return s.repo.FindChat(ctx, chat.ID)
+}
+
+func (s *Service) saveProject(ctx context.Context, g *Grant, name string) (*uuid.UUID, error) {
+	p := &ProjectRecord{ID: core.NewID(), App: g.Connection.App, OriginalName: name, Name: name, CreatedAt: time.Now()}
+	return &p.ID, s.repo.SaveProject(ctx, p)
+}
+
+// noProject holds the work of chats without a project. No folderName starts with "_".
+const noProject = "_tanpa-project"
+
+// WorkFolder is where the chat works, below the project folder of each server. Chats of
+// one project share it, and corrected names do not move it.
+func (r *ChatRecord) WorkFolder() string {
+	if r.ProjectOriginal != nil {
+		return folderName(*r.ProjectOriginal)
+	}
+	return noProject + "/" + r.CreatedAt.Local().Format(time.DateOnly) + "-" + folderName(r.OriginalLabel)
+}
+
+// folderName makes a name of a chat or project fit for a folder on every system, and for a
+// command without quotes: small letters, digits, and dashes.
+func folderName(name string) string {
+	words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return !unicode.In(r, unicode.L, unicode.M, unicode.Nd) })
+	runes := []rune(strings.Join(words, "-"))
+	return cmp.Or(strings.Trim(string(runes[:min(len(runes), 60)]), "-"), "tanpa-nama")
 }
 
 // Ref names the connection.

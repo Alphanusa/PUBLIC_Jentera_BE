@@ -33,17 +33,41 @@ func TestPath(t *testing.T) {
 		`D:\Work`:                      "",
 		"/srv/app/../../srv/app/../..": "",
 	} {
-		if got, err := g.Path(in); got != want || (err == nil) != (want != "") {
+		if got, err := g.Path(in, "/home/a/projects"); got != want || (err == nil) != (want != "") {
 			t.Errorf("Path(%q) = %q, %v; want %q", in, got, err, want)
 		}
 	}
 	g.Connection.Access.Folders = nil
-	if got, err := g.Path("/etc/hosts"); err != nil || got != "/etc/hosts" {
+	if got, err := g.Path("/etc/hosts", ""); err != nil || got != "/etc/hosts" {
 		t.Errorf("without folders: %q %v", got, err)
 	}
 	g.Connection.Access.Folders = []string{"/"}
-	if _, err := g.Path("/etc/hosts"); err != nil {
+	if _, err := g.Path("/etc/hosts", ""); err != nil {
 		t.Errorf("under the root: %v", err)
+	}
+	access, err = Access{Folders: []string{ProjectFolder, "/srv/app"}}.clean()
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Connection.Access = access
+	for _, test := range []struct {
+		path, project string
+		ok            bool
+	}{
+		{"/home/a/projects/toko", "/home/a/projects", true},
+		{"/c:/users/a/Projects/toko", "/C:/Users/a/projects", true},
+		{"/srv/app/x", "/home/a/projects", true},
+		{"/home/a/.ssh", "/home/a/projects", false},
+		{"/home/a/projects/toko", "/home/b/projects", false},
+		{"/home/a/projects/toko", "~/projects", false}, // not known yet
+		{"/home/a/projects/toko", "", false},
+	} {
+		if _, err := g.Path(test.path, test.project); (err == nil) != test.ok {
+			t.Errorf("%q with the project folder %q: %v", test.path, test.project, err)
+		}
+	}
+	if access.Folders[0] != ProjectFolder {
+		t.Errorf("a question changed the access: %v", access.Folders)
 	}
 }
 

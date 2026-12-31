@@ -154,7 +154,7 @@ func (s *Server) addTasks() {
 				Criteria         string   `json:"criteria,omitempty" jsonschema:"when the task is done; the agent reads it too"`
 				CheckCommand     string   `json:"check_command,omitempty" jsonschema:"command that Jentera runs in working_directory when the agent has finished; exit code 0 means that the task is done"`
 				ServerID         string   `json:"server_id"`
-				WorkingDirectory string   `json:"working_directory" jsonschema:"full path of an existing folder"`
+				WorkingDirectory string   `json:"working_directory,omitempty" jsonschema:"full path of an existing folder; empty is the work folder of this chat, which Jentera makes"`
 				Branch           string   `json:"branch,omitempty" jsonschema:"git branch of the folder, for the user"`
 				AccountID        string   `json:"account_id,omitempty" jsonschema:"needed; from list_ai_accounts; also decides between Codex and Claude Code"`
 				AccountReason    string   `json:"account_reason,omitempty" jsonschema:"why this account, for the user"`
@@ -176,10 +176,11 @@ func (s *Server) addTasks() {
 				in.MaxParallel = 3
 			}
 			inputs, keys := make([]task.Input, len(in.Tasks)), make([]string, len(in.Tasks))
+			made := map[uuid.UUID]string{} // the work folder, by server
 			for i, t := range in.Tasks {
 				n := i + 1
-				if t.Title == "" || len([]rune(t.Title)) > 100 || t.Instructions == "" && t.InstructionsFile == "" || t.WorkingDirectory == "" {
-					return nil, bad("task %d needs title (at most 100 characters), instructions or instructions_file, and working_directory", n)
+				if t.Title == "" || len([]rune(t.Title)) > 100 || t.Instructions == "" && t.InstructionsFile == "" {
+					return nil, bad("task %d needs title (at most 100 characters), and instructions or instructions_file", n)
 				}
 				for _, long := range []string{t.Instructions, t.Criteria, t.CheckCommand, t.InstructionsFile, t.Branch, t.AccountReason, t.ModelReason} {
 					if len(long) > maxInput {
@@ -199,6 +200,14 @@ func (s *Server) addTasks() {
 				account, err := s.choice(ctx, c, t.AccountID, t.Model)
 				if err != nil {
 					return nil, err
+				}
+				if t.WorkingDirectory == "" {
+					if made[server.ID] == "" {
+						if made[server.ID], err = s.workFolder(ctx, c, server, ""); err != nil {
+							return nil, err
+						}
+					}
+					t.WorkingDirectory = made[server.ID]
 				}
 				input := task.Input{Title: t.Title, Instructions: t.Instructions, InstructionsFile: t.InstructionsFile, Criteria: t.Criteria, CheckCommand: t.CheckCommand,
 					ServerID: server.ID, WorkingDirectory: t.WorkingDirectory, Branch: t.Branch, AccountID: account, AccountReason: t.AccountReason,

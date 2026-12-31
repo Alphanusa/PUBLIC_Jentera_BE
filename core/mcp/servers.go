@@ -23,6 +23,7 @@ type serverView struct {
 	Status         string    `json:"status"`
 	StatusReason   *string   `json:"status_reason,omitempty"`
 	Username       string    `json:"username,omitempty"`
+	ProjectFolder  string    `json:"project_folder"`
 	Sudo           string    `json:"sudo,omitempty"`
 	ActiveSessions int       `json:"active_sessions"`
 	Agents         any       `json:"ai,omitempty"`
@@ -30,7 +31,7 @@ type serverView struct {
 
 func (s *Server) viewServer(ctx context.Context, c *call, v *server.Server, full bool) serverView {
 	view := serverView{ID: v.ID, Name: v.Name, Description: v.Description, Environment: v.Environment, Tags: v.Tags, Platform: v.Platform, Status: v.Status,
-		StatusReason: v.StatusReason, Username: v.Username, Sudo: v.Sudo, ActiveSessions: v.ActiveSessions}
+		StatusReason: v.StatusReason, Username: v.Username, ProjectFolder: v.ProjectFolder, Sudo: v.Sudo, ActiveSessions: v.ActiveSessions}
 	view.Agents = s.agents(ctx, c, v.ID, full)
 	return view
 }
@@ -74,7 +75,7 @@ type serverIn struct {
 }
 
 func (s *Server) addServers() {
-	add(s, tool{name: "list_servers", title: "Servers", about: "The servers that this connection may use, with what each is for (description), its status, and the AI agents on it. Only the user can add servers.", reads: true},
+	add(s, tool{name: "list_servers", title: "Servers", about: "The servers that this connection may use, with what each is for (description), its status, the folder for your work (project_folder), and the AI agents on it. Only the user can add servers.", reads: true},
 		func(ctx context.Context, c *call, _ struct{}) (any, error) {
 			list, err := s.Servers.List(ctx)
 			if err != nil {
