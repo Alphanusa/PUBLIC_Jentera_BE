@@ -48,7 +48,7 @@ type Service struct {
 	renamed  []func(ctx context.Context)
 	handover func(ctx context.Context, sessionID, chatID uuid.UUID) error
 	asked    func(ctx context.Context, ownerID uuid.UUID, r *AccessRequest)
-	answered func(ctx context.Context, r *AccessRequest, always bool) error
+	answered func(ctx context.Context, r *AccessRequest) error
 }
 
 func New(repo Repository, owners Owners, servers NameFunc, audit *audit.Service, events *core.Events) *Service {
@@ -82,10 +82,8 @@ func (s *Service) OnAsked(f func(ctx context.Context, ownerID uuid.UUID, r *Acce
 	s.asked = f
 }
 
-// OnMCPAnswered registers what acts on the answer to a question about a tool of an MCP
-// server (KindMCPCall, KindMCPPause). With always, the user wants no more questions about
-// that tool.
-func (s *Service) OnMCPAnswered(f func(ctx context.Context, r *AccessRequest, always bool) error) {
+// OnPauseAnswered registers what acts on the answer to a KindMCPPause.
+func (s *Service) OnPauseAnswered(f func(ctx context.Context, r *AccessRequest) error) {
 	s.answered = f
 }
 

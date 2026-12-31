@@ -171,7 +171,7 @@ func (r *Repository) PendingAccess(ctx context.Context, owner *uuid.UUID) ([]con
 
 func (r *Repository) DecideAccess(ctx context.Context, a *connection.AccessRecord) (bool, error) {
 	result := r.db.WithContext(ctx).Table("connection.access_requests").Where("id = ? AND status = ?", a.ID, connection.StatusPending).
-		Select("status", "decided_by_id", "decided_by_name", "decided_at", "arguments").Updates(a)
+		Select("status", "decided_by_id", "decided_by_name", "decided_at", "arguments", "for_chat").Updates(a)
 	return result.RowsAffected == 1, result.Error
 }
 
@@ -191,6 +191,17 @@ func (r *Repository) ApprovedAccess(ctx context.Context, like *connection.Access
 		query = query.Where(column+" = ?", value)
 	}
 	return &row, common.StoreError(query.Order("decided_at").Take(&row).Error)
+}
+
+func (r *Repository) AllowedInChat(ctx context.Context, chatID, mcpID uuid.UUID, tool string) (bool, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Table("connection.access_requests").
+		Where("chat_id = ? AND for_chat AND object_id = ? AND tool = ?", chatID, mcpID, tool).Count(&n).Error
+	return n > 0, err
+}
+
+func (r *Repository) AskAgain(ctx context.Context, mcpID uuid.UUID) error {
+	return r.db.WithContext(ctx).Table("connection.access_requests").Where("for_chat AND object_id = ?", mcpID).Update("for_chat", false).Error
 }
 
 func (r *Repository) Granted(ctx context.Context, connectionID uuid.UUID, kind string) ([]uuid.UUID, error) {

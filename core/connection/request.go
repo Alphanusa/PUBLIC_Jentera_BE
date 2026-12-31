@@ -264,9 +264,9 @@ func (s *Service) AccessRequests(ctx context.Context, viewer Viewer) ([]*AccessR
 	return list, err
 }
 
-// Decide answers a request in the name of the user in ctx. With always, there are no more
-// questions about the same tool of an MCP server.
-func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, approve, always bool) (*AccessRequest, error) {
+// Decide answers a request in the name of the user in ctx. With forChat, a tool of an MCP
+// server is allowed whatever it gets, to the chat that asks and to all its agents.
+func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, approve, forChat bool) (*AccessRequest, error) {
 	row, err := s.repo.FindAccess(ctx, id)
 	if err != nil {
 		return nil, err
@@ -284,6 +284,7 @@ func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, appro
 		row.Arguments = nil // nobody needs them any more
 	} else {
 		row.Status, action, outcome = StatusApproved, "access.approve", audit.Success
+		row.ForChat = forChat && row.Kind == KindMCPCall && row.ChatID != nil
 		if row.Kind == KindHandover {
 			// First, because it can fail: the session may be over.
 			if row.ChatID == nil {
@@ -304,8 +305,8 @@ func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, appro
 		}
 		return nil, decided(row)
 	}
-	if s.answered != nil && (row.Kind == KindMCPCall || row.Kind == KindMCPPause) {
-		if err := s.answered(ctx, viewAccess(row), always && approve); err != nil {
+	if s.answered != nil && row.Kind == KindMCPPause {
+		if err := s.answered(ctx, viewAccess(row)); err != nil {
 			return nil, err
 		}
 	}
@@ -329,9 +330,39 @@ func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, appro
 	}
 	details := row.details()
 	details["connection"] = core.Ref{ID: row.ConnectionID, Name: row.ConnectionLabel}
+	if row.ForChat {
+		details["for_chat"] = true
+	}
 	s.audit.Record(ctx, audit.Entry{Action: action, Outcome: outcome, Details: details, Activity: row.ActivityID, Step: row.StepID})
 	s.changed("access_request.updated", id)
+	if row.ForChat {
+		// Other agents of the chat may be waiting for the same tool already.
+		waiting, err := s.repo.PendingAccess(ctx, &row.OwnerID)
+		if err != nil {
+			return nil, err
+		}
+		for _, other := range waiting {
+			if other.Kind == KindMCPCall && same(other.ChatID, row.ChatID) && same(other.ObjectID, row.ObjectID) && same(other.Tool, row.Tool) {
+				if _, err := s.Decide(ctx, viewer, other.ID, true, false); err != nil && core.ErrorCode(err) != "already_decided" {
+					return nil, err
+				}
+			}
+		}
+	}
 	return viewAccess(row), nil
+}
+
+// AllowedInChat reports whether a person allowed a tool of an MCP server for a whole chat.
+func (s *Service) AllowedInChat(ctx context.Context, chat *core.Ref, mcpID uuid.UUID, tool string) (bool, error) {
+	if chat == nil {
+		return false, nil
+	}
+	return s.repo.AllowedInChat(ctx, chat.ID, mcpID, tool)
+}
+
+// AskAgain ends what AllowedInChat reports for an MCP server.
+func (s *Service) AskAgain(ctx context.Context, mcpID uuid.UUID) error {
+	return s.repo.AskAgain(ctx, mcpID)
 }
 
 func decided(row *AccessRecord) error {

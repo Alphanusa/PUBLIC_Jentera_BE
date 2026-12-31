@@ -298,6 +298,12 @@ func (s *Service) Update(ctx context.Context, viewer connection.Viewer, id uuid.
 	if err := s.Repo.Update(ctx, m, columns...); err != nil {
 		return nil, err
 	}
+	if slices.Contains(columns, "rules") || slices.Contains(columns, "changing") {
+		// New rules are for the chats that go on too.
+		if err := s.Connections.AskAgain(ctx, id); err != nil {
+			return nil, err
+		}
+	}
 	fields := slices.DeleteFunc(slices.Clone(columns), func(c string) bool { return c == "slug" || c == "secret" || slices.Contains(looked, c) })
 	details := map[string]any{"fields": slices.Compact(slices.Sorted(slices.Values(fields)))}
 	if in.Rules != nil {
@@ -308,20 +314,6 @@ func (s *Service) Update(ctx context.Context, viewer connection.Viewer, id uuid.
 }
 
 var errOwner = core.NewError(http.StatusForbidden, "not_owner", "Hanya pemilik MCP ini yang bisa mengubahnya")
-
-// Always lets a tool be used without a question from now on, as the user in ctx says.
-func (s *Service) Always(ctx context.Context, id uuid.UUID, tool string) error {
-	m, err := s.Repo.Find(ctx, id)
-	if err != nil {
-		return err
-	}
-	m.Rules[tool] = Allow
-	if err := s.Repo.Update(ctx, m, "rules"); err != nil {
-		return err
-	}
-	s.record(ctx, "mcp.update", m, map[string]any{"fields": []string{"rules"}, "rules": map[string]string{tool: Allow}})
-	return nil
-}
 
 func (s *Service) Delete(ctx context.Context, viewer connection.Viewer, id uuid.UUID) error {
 	m, err := s.find(ctx, viewer, id)

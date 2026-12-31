@@ -153,12 +153,6 @@ func setup(t *testing.T) *fixture {
 	f.hub = mcphub.New(deps)
 	handler = f.hub.AgentHandler()
 	f.connections.MCPs(f.hub.Name)
-	f.connections.OnMCPAnswered(func(ctx context.Context, r *connection.AccessRequest, always bool) error {
-		if always {
-			return f.hub.Always(ctx, r.MCP.ID, *r.Tool)
-		}
-		return nil
-	})
 	return f
 }
 
@@ -238,13 +232,13 @@ func (f *fixture) call(session *sdk.ClientSession, tool string, arguments map[st
 func text(r *sdk.CallToolResult) string { return r.Content[0].(*sdk.TextContent).Text }
 
 // answer waits for the next question to the user and answers it.
-func (f *fixture) answer(approve, always bool) *connection.AccessRequest {
+func (f *fixture) answer(approve, forChat bool) *connection.AccessRequest {
 	f.Helper()
 	for range 100 {
 		list, err := f.connections.AccessRequests(f.ctx, f.viewer)
 		f.must(err)
 		if len(list) > 0 {
-			_, err := f.connections.Decide(f.ctx, f.viewer, list[0].ID, approve, always)
+			_, err := f.connections.Decide(f.ctx, f.viewer, list[0].ID, approve, forChat)
 			f.must(err)
 			return list[0]
 		}
@@ -398,6 +392,40 @@ func TestAgent(t *testing.T) {
 	}
 	if len(f.logs("mcp.restore_point")) != 1 {
 		t.Error("the version is not in the log")
+	}
+
+	// The last answer was for the whole chat, so its next agent is not asked about.
+	edit := func(session *sdk.ClientSession) {
+		done <- f.call(session, "edit_shape", map[string]any{"jentera_step": "Isi", "fileId": "berkas", "text": "sama"})
+	}
+	_, next := f.agent(ctx, m)
+	go edit(next)
+	if r := <-done; r.IsError {
+		t.Error(text(r))
+	}
+	// New rules end that. One answer is then for all agents of the chat that wait.
+	_, err = f.hub.Update(f.ctx, f.viewer, m.ID, mcphub.Input{Rules: map[string]string{"edit_shape": mcphub.Ask}})
+	f.must(err)
+	go edit(session)
+	go edit(next)
+	for waiting := 0; waiting < 2; time.Sleep(20 * time.Millisecond) {
+		list, err := f.connections.AccessRequests(f.ctx, f.viewer)
+		f.must(err)
+		waiting = len(list)
+	}
+	f.answer(true, true)
+	for range 2 {
+		if r := <-done; r.IsError {
+			t.Error(text(r))
+		}
+	}
+	// Another chat is asked about.
+	_, elsewhere := f.chat(m.ID)
+	_, stranger := f.agent(elsewhere, m)
+	go edit(stranger)
+	f.answer(false, false)
+	if r := <-done; !r.IsError || !strings.Contains(text(r), "denied") {
+		t.Errorf("another chat: %s", text(r))
 	}
 
 	// It may not use what the connection may not, and nothing after it ended.

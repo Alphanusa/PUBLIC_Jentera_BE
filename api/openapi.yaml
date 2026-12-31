@@ -1778,7 +1778,7 @@ paths:
             schema:
               type: object
               properties:
-                always: { type: boolean, default: false, description: "Untuk `mcp_call`: tool itu tidak ditanyakan lagi, yaitu aturannya menjadi `allow`" }
+                for_chat: { type: boolean, default: false, description: "Untuk `mcp_call`: chat itu dan semua agent-nya boleh memakai tool itu tanpa ditanya lagi, apa pun isinya. Panggilan lain dari chat itu yang sedang menunggu tool yang sama ikut diizinkan. Aturan tool di MCP-nya tidak berubah, dan mengubah aturan di sana mengakhiri izin ini." }
       responses:
         "200": { $ref: "#/components/responses/AccessRequest" }
         "403": { $ref: "#/components/responses/Error" }
