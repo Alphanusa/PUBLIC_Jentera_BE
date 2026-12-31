@@ -209,3 +209,20 @@ func TestDeleteBefore(t *testing.T) {
 		t.Errorf("entries left = %v, want only the young one %s", got, young.ID)
 	}
 }
+
+func TestOfConnection(t *testing.T) {
+	repo, id := New(pgtest.DB(t)), core.NewID()
+	of := func(id uuid.UUID, age time.Duration) *audit.Log {
+		return &audit.Log{Action: uniqueAction(t), CreatedAt: at(-age), Details: json.RawMessage(`{"connection": {"id": "` + id.String() + `", "name": "Claude"}}`)}
+	}
+	oldest, older, newest := of(id, 3*time.Hour), of(id, 2*time.Hour), of(id, time.Hour)
+	create(t, repo, newest, oldest, older, of(core.NewID(), 0), &audit.Log{Action: uniqueAction(t)})
+
+	logs, err := repo.OfConnection(t.Context(), id, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(logs); !slices.Equal(got, []uuid.UUID{newest.ID, older.ID}) {
+		t.Errorf("entries = %v, want the last two of the connection", got)
+	}
+}
