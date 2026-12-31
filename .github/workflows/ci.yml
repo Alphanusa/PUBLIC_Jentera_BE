@@ -95,10 +95,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Build
-        # The image is public and this repository is not, so no provenance: it describes the
-        # build. The label gives this repository control of the package.
+        # The label gives this repository control of the package.
         run: >-
-          docker build --provenance=false -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA"
+          docker build -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA"
           --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
       - name: Runs as the unprivileged app user, with the agent files
         run: |
