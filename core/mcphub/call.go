@@ -175,7 +175,15 @@ func (s *Service) call(ctx context.Context, w *worker, m *Record, in Use) (*sdk.
 	if err := s.goOn(ctx, w, m, st); err != nil {
 		return nil, err
 	}
-	if m.rule(t) == Ask && in.Request == uuid.Nil {
+	ask := m.rule(t) == Ask && in.Request == uuid.Nil
+	if ask {
+		allowed, err := s.Connections.AllowedInChat(ctx, via.Chat, m.ID, t.Name)
+		if err != nil {
+			return nil, err
+		}
+		ask = !allowed
+	}
+	if ask {
 		text := string(in.Arguments)
 		request, err := s.Connections.RequestAccess(ctx, w.grant, via.Chat, connection.Ask{Kind: connection.KindMCPCall, Object: new(m.ref()), Tool: &t.Name, Arguments: &text, Session: w.session})
 		if err != nil {

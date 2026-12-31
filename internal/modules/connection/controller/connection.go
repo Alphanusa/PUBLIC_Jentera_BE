@@ -37,7 +37,7 @@ type patchConnection struct {
 }
 
 type postApproveAccess struct {
-	Always bool `json:"always"`
+	ForChat bool `json:"for_chat"`
 }
 
 type patchProject struct {
@@ -103,7 +103,7 @@ func Register(api fiber.Router, svc *connection.Service, auth *authmw.Auth) {
 				return "", nil, err
 			}
 		}
-		request, err := svc.Decide(c.Context(), Viewer(c), p.Id, true, body.Always)
+		request, err := svc.Decide(c.Context(), Viewer(c), p.Id, true, body.ForChat)
 		return "Akses diberikan", request, err
 	}))
 	api.Post("/access-requests/:id/deny", manage, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {

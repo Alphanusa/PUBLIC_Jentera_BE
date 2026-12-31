@@ -126,11 +126,8 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 			setup.notify(ctx, pushservice.Notification{UserID: userID, Kind: pushservice.KindAgentWaiting, ID: id, Title: title, Body: brief(body), Path: page})
 		}})
 	connections.MCPs(m.MCPs.Name)
-	connections.OnMCPAnswered(func(ctx context.Context, r *connection.AccessRequest, always bool) error {
-		switch {
-		case always:
-			return m.MCPs.Always(ctx, r.MCP.ID, *r.Tool)
-		case r.Kind == connection.KindMCPPause && r.Status == connection.StatusDenied && r.Session != nil:
+	connections.OnPauseAnswered(func(ctx context.Context, r *connection.AccessRequest) error {
+		if r.Status == connection.StatusDenied && r.Session != nil {
 			if _, err := m.Terminals.Terminate(ctx, r.Session.ID); err != nil && core.ErrorCode(err) != "session_ended" {
 				return err
 			}

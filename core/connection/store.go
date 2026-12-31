@@ -91,6 +91,7 @@ type AccessRecord struct {
 	SessionName   *string
 	Reason        string
 	Status        string
+	ForChat       bool // the answer is for every use of the tool in the chat
 	DecidedByID   *uuid.UUID
 	DecidedByName *string
 	DecidedAt     *time.Time
@@ -150,6 +151,10 @@ type Repository interface {
 	DecideAccess(ctx context.Context, r *AccessRecord) (bool, error)
 	// MoveAccess changes the status of a request that still has the status from.
 	MoveAccess(ctx context.Context, id uuid.UUID, from, to string) (bool, error)
+	// AllowedInChat reports whether an answer about a tool of an MCP server was for the
+	// whole chat. AskAgain ends that for every chat.
+	AllowedInChat(ctx context.Context, chatID, mcpID uuid.UUID, tool string) (bool, error)
+	AskAgain(ctx context.Context, mcpID uuid.UUID) error
 	// ApprovedAccess returns the oldest request that asks for the same as like, for no
 	// task, and that a person approved since then.
 	ApprovedAccess(ctx context.Context, like *AccessRecord, since time.Time) (*AccessRecord, error)
