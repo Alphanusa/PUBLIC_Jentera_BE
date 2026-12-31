@@ -438,7 +438,7 @@ func (s *Service) change(ctx context.Context, id uuid.UUID, f func(l *ListRecord
 
 // save stores a changed list with the status that its tasks give it.
 func (s *Service) save(ctx context.Context, l *ListRecord, tasks []Record) error {
-	open := slices.ContainsFunc(tasks, func(t Record) bool { return t.Status != Done && t.Status != Cancelled })
+	open, finished := slices.ContainsFunc(tasks, func(t Record) bool { return t.Status != Done && t.Status != Cancelled }), false
 	switch now := time.Now(); {
 	case open:
 		l.EndedAt = nil
@@ -448,7 +448,7 @@ func (s *Service) save(ctx context.Context, l *ListRecord, tasks []Record) error
 	case l.EndedAt == nil:
 		l.EndedAt = &now
 		if l.Status != Cancelled {
-			l.Status = Done
+			l.Status, finished = Done, true
 		}
 	}
 	l.Revision++
@@ -456,6 +456,9 @@ func (s *Service) save(ctx context.Context, l *ListRecord, tasks []Record) error
 		return err
 	}
 	s.publish(ctx, l, tasks)
+	if finished {
+		s.notify(ctx, l, nil)
+	}
 	return nil
 }
 

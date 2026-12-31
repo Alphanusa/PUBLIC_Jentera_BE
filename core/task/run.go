@@ -208,13 +208,7 @@ func (s *Service) advance(ctx context.Context, l *ListRecord) error {
 	if !changed {
 		return nil
 	}
-	if err := s.save(ctx, l, tasks); err != nil {
-		return err
-	}
-	if l.Status == Done {
-		s.notify(ctx, l, nil)
-	}
-	return nil
+	return s.save(ctx, l, tasks)
 }
 
 func same[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
