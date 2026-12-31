@@ -10,13 +10,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
@@ -85,36 +82,7 @@ type Service struct {
 // New creates the service. publicURL tells push services whom to contact. local is only
 // for development: without it nobody can make Jentera call addresses inside its network.
 func New(repo *repository.Repository, vault *core.Vault, publicURL string, local bool) *Service {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	if !local {
-		// Checked at the connection, after the name was resolved.
-		dialer.Control = func(_, address string, _ syscall.RawConn) error { return publicAddress(address) }
-	}
-	return &Service{repo: repo, vault: vault, publicURL: publicURL, local: local, ctx: context.Background(), client: &http.Client{
-		Timeout:       sendTimeout,
-		Transport:     &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: 5 * time.Second, IdleConnTimeout: time.Minute, ForceAttemptHTTP2: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
-}
-
-// notPublic are the ranges that netip does not already call private, loopback, or such.
-var notPublic = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("240.0.0.0/4"),
-	// IPv6 addresses with an IPv4 address inside.
-	netip.MustParsePrefix("::/96"), netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("2002::/16"),
-}
-
-func publicAddress(address string) error {
-	target, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return err
-	}
-	ip := target.Addr().Unmap()
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || slices.ContainsFunc(notPublic, func(p netip.Prefix) bool { return p.Contains(ip) }) {
-		return fmt.Errorf("%s is not a public address", ip)
-	}
-	return nil
+	return &Service{repo: repo, vault: vault, publicURL: publicURL, local: local, ctx: context.Background(), client: core.PublicClient(sendTimeout, local)}
 }
 
 // Start reads the keys, or makes them the first time. Nothing is retried after ctx ends.

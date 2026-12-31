@@ -250,6 +250,12 @@ func (s *Service) OfSession(ctx context.Context, sessionID uuid.UUID) (*RunRecor
 	return &runs[0], nil
 }
 
+// OfChat returns the runs of a chat that have not ended, those of its tasks included.
+func (s *Service) OfChat(ctx context.Context, chatID uuid.UUID) ([]RunRecord, error) {
+	active := true
+	return s.repo.Runs(ctx, RunFilter{ChatID: chatID, Active: &active}, 100)
+}
+
 // Agents returns the runs of sessions, for the terminals.
 func (s *Service) Agents(ctx context.Context, sessionIDs []uuid.UUID) (map[uuid.UUID]any, error) {
 	if len(sessionIDs) == 0 {

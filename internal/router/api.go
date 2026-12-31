@@ -13,6 +13,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
+	"github.com/alphanusa/public_jentera_be/core/wake"
 
 	"context"
 	"database/sql/driver"
@@ -57,6 +58,7 @@ type Modules struct {
 	Apps       *oauth.Service
 	Tasks      *task.Service
 	MCPs       *mcphub.Service
+	Wake       *wake.Service
 
 	// Shared with the modules that only a server has.
 	files *files.Service
@@ -92,6 +94,7 @@ func (m *Modules) Start(lifetime context.Context) error {
 		return err
 	}
 	m.MCPs.Start(lifetime)
+	m.Wake.Start(lifetime)
 	return m.Servers.Start(lifetime)
 }
 

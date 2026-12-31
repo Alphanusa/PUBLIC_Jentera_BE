@@ -77,6 +77,7 @@ Tool yang membuat sesuatu punya `idempotency_key`: panggilan ulang dengan kunci 
 | Agent | `list_ai_accounts`, `list_models`, `request_login`, `start_agent`, `get_agent_status`, `send_agent_prompt` |
 | Pusat MCP | `list_mcps`, `get_mcp_tools`, `use_mcp_tool` |
 | Tugas | `create_tasks`, `list_tasks`, `get_task`, `wait_for_tasks`, `record_task_update`, `retry_task`, `pause_tasks`, `cancel_tasks` |
+| Kabar pekerjaan | `wait_for_work` |
 | Catatan | `list_approvals`, `get_approval`, `get_audit_events` |
 
 ## Akun Codex dan Claude Code
@@ -129,6 +130,46 @@ Belum bisa: MCP stdio, resource dan prompt dari MCP, agent di PC Windows, dan ag
 - Stop darurat dan pemutusan koneksi menjeda daftar. Hanya user yang bisa melanjutkannya.
 - Jentera tidak membuat git worktree. AI yang memimpin membuatnya dulu dengan `exec_command` untuk tugas yang mengubah kode bersamaan.
 
+## Chat yang lanjut sendiri
+
+Chat ChatGPT atau Claude tidak perlu ditanya "sudah selesai belum?". Saat pekerjaan yang dimulainya siap, Jentera mencatat satu **kabar** untuk chat itu, dan aplikasinya melanjutkan chat yang sama. Rancangannya ada di `core/wake` dan `core/mcp/wake.go`.
+
+Yang menjadi kabar:
+
+- agent dari `start_agent` selesai bekerja, gagal, bertanya, kena limit, atau login-nya habis;
+- tugas gagal, menunggu diperiksa (`review`), menunggu jawaban, atau menunggu login;
+- satu daftar tugas selesai semuanya.
+
+| Aplikasi | Cara chat-nya tahu |
+|---|---|
+| ChatGPT | **MCP Events.** Chat berlangganan event `work.ready`. Jentera mengirim webhook ke alamat yang diberikan ChatGPT, lalu ChatGPT menjalankan chat itu |
+| Claude Code, dan aplikasi lain dengan **MCP Tasks** | Panggilan `wait_for_work` menjadi task di latar belakang. Aplikasinya bertanya sendiri setiap 10 detik, dan melanjutkan chat saat ada kabar |
+| Aplikasi lain | `wait_for_work` menunggu paling lama 20 detik. Setelah itu user mendapat notifikasi, dan `wait_for_work` berikutnya mengembalikan kabar yang terlewat |
+
+- Setiap kabar diberikan satu kali, lewat jalur mana pun yang lebih dulu. Kabar lama tentang tugas atau agent yang sama diganti yang baru, dan kabar yang sudah tidak berlaku tidak diberikan. Kabar yang tidak pernah diambil dihapus setelah 30 hari.
+- Notifikasi ke HP tetap dikirim, supaya user tahu walaupun aplikasinya tidak melanjutkan chat.
+- Stop darurat menahan semua kabar sampai user melanjutkan AI. Memutuskan koneksi menghapus langganannya.
+
+### Menyalakannya di ChatGPT
+
+1. Buka pengaturan konektor Jentera di ChatGPT, lalu segarkan daftar tool-nya. Aplikasi yang tersambung sebelum fitur ini ada belum tahu event-nya.
+2. Di chat yang memimpin, minta ChatGPT berlangganan event `work.ready` dari Jentera untuk chat itu, lalu setujui. Lakukan sebelum pekerjaan dimulai. Jentera juga menyuruh AI menawarkannya satu kali per chat.
+3. Beri pekerjaannya, lalu tinggalkan chat itu.
+
+Jentera harus bisa dibuka dari internet, dan server Jentera harus bisa mengirim HTTPS ke internet. Workspace Lokal tidak punya alamat, jadi di sana event tidak tersedia.
+
+### Menyalakannya di Claude
+
+Claude Code 2.1.304 atau yang lebih baru memakai MCP Tasks tanpa pengaturan. Minta ia memanggil `wait_for_work` setelah memulai pekerjaan. Program Claude Code harus tetap terbuka, karena programnya yang bertanya ke Jentera.
+
+### Webhook
+
+- Alamatnya harus `https` di internet. Alamat di jaringan sendiri ditolak dan redirect tidak diikuti, jadi langganan tidak bisa dipakai untuk membuka layanan di dalam jaringan.
+- Alamat atau secret baru harus menjawab sebuah tantangan dulu. Setelah secret diganti, yang lama ikut menandatangani selama 10 menit.
+- Isinya hanya jenis, judul, status, dan ID. Hasil pekerjaan dibaca chat itu sendiri dengan izin koneksinya. Tanda tangannya mengikuti Standard Webhooks, dan secret-nya disimpan terenkripsi dengan `SECRET_KEY`.
+- Kiriman yang gagal diulang setelah 5 detik, 30 detik, 2 menit, dan 10 menit dengan ID event yang sama. Setelah itu kabarnya tetap menunggu di `wait_for_work`.
+- Langganan berlaku 24 jam kalau aplikasinya tidak meminta waktu lain, paling lama 30 hari, atau tanpa batas kalau diminta begitu. Aplikasi memperpanjangnya sendiri.
+
 ## Login koneksi
 
 Jentera adalah server OAuth-nya sendiri: authorization code dengan PKCE S256, Client ID Metadata Document, dan dynamic client registration sebagai cadangan. Access token berlaku satu jam dan hanya untuk `/mcp`. Refresh token diganti setiap dipakai, dan pemakaian ulang token lama mencabut semua token koneksi itu. Database hanya menyimpan hash-nya.
@@ -139,5 +180,6 @@ Codex 0.180.0 dan Claude Code 2.1.358 yang asli sudah login ke `/mcp` dan membac
 
 - Client ID Metadata Document sungguhan, yaitu cara utama Codex dan Claude Code. Server Jentera harus bisa membuka `https://chatgpt.com` dan `https://claude.ai` untuk membaca dokumen itu.
 - Koneksi dari ChatGPT dan Claude di web, karena butuh alamat yang terbuka di internet.
+- Chat yang lanjut sendiri di ChatGPT dan Claude Code sungguhan. Protokolnya diuji dengan aplikasi tiruan yang mengirim pesan yang sama. Kiriman yang diterima ChatGPT belum berarti jawabannya muncul di chat: ada laporan bahwa jawaban itu tidak tampil di chat asalnya ([openai/codex#70218](https://github.com/openai/codex/issues/70218)).
 - Akun langganan sungguhan. Alur login lewat link dan sisa limit langganan hanya diuji dengan CLI tiruan, yang dicocokkan dengan CLI asli tanpa akun.
 - Agent di PC Windows. Di sana Jentera tidak tahu apa yang sedang dikerjakan agent, jadi tugas baru dianggap selesai setelah programnya berakhir.
