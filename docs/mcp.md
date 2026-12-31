@@ -11,7 +11,7 @@ claude mcp add --transport http jentera https://jentera.contoh.id/mcp   # lalu /
 codex mcp add jentera --url https://jentera.contoh.id/mcp
 ```
 
-Browser membuka Jentera. User memilih server, folder, akun AI, dan kemampuan (`terminal`, `files`, `agent`), lalu menekan Izinkan. User butuh `mcp:manage`.
+Browser membuka Jentera. User memilih server, folder, akun AI, MCP lain dari [pusat MCP](#pusat-mcp), dan kemampuan (`terminal`, `files`, `agent`), lalu menekan Izinkan. User butuh `mcp:manage`.
 
 - Setiap persetujuan membuat satu koneksi dengan izinnya sendiri. Izin dibaca ulang pada setiap permintaan, jadi perubahan di "Atur akses" langsung berlaku.
 - Koneksi tidak pernah boleh lebih dari pemiliknya. Kalau pemiliknya kehilangan `mcp:manage`, koneksinya terblokir.
@@ -40,7 +40,10 @@ Tool, izin, antrean tugas, dan halaman persetujuannya sama. Bedanya:
 2. `list_servers` memperlihatkan server beserta deskripsi tujuannya. Yang belum diizinkan diminta dengan `request_access`, dan user yang menjawab.
 3. Terminal yang dibuka AI dikendalikan chat itu. User bisa mengambil alih kapan saja, dan chat lain memintanya dengan `request_handover`.
 4. Command root ditulis `jentera-sudo ...`, dan menunggu persetujuan seperti biasa.
-5. Tool yang membuka, mengirim, atau menulis sesuatu punya `purpose` opsional, yaitu alasan singkat yang terlihat user.
+5. Sebelum mengubah sesuatu, AI wajib menyebut tujuannya, lewat `purpose` di `register_controller` atau lewat `set_purpose`. Tanpa itu tool menjawab `purpose_required`. Semua tindakan setelahnya, dari command sampai panggilan MCP, dikelompokkan di bawah tujuan itu di halaman Audit. `set_purpose` dengan `step` menandai bagian pekerjaan, misalnya "Bikin navbar". Tujuan berakhir setelah 4 jam tanpa tindakan.
+6. `purpose` di tool lain tetap opsional, yaitu alasan singkat untuk satu tindakan.
+
+Yang tidak membutuhkan tujuan: tool yang hanya membaca data Jentera, dan tool yang menghentikan sesuatu (`interrupt_session`, `close_session`, `cancel_command`, `pause_tasks`, `cancel_tasks`). Aplikasi yang tersambung sebelum `set_purpose` ada mungkin perlu disegarkan supaya melihat tool itu.
 
 ### Tempat AI menaruh pekerjaannya
 
@@ -65,13 +68,14 @@ Tool yang membuat sesuatu punya `idempotency_key`: panggilan ulang dengan kunci 
 
 | Untuk | Tool |
 |---|---|
-| Chat dan project | `register_controller`, `get_controller`, `list_projects`, `get_work_context` |
+| Chat dan project | `register_controller`, `set_purpose`, `get_controller`, `list_projects`, `get_work_context` |
 | Akses | `request_access`, `get_access_request` |
 | Server | `list_servers`, `get_server`, `test_connection` |
 | Terminal | `open_session`, `list_sessions`, `get_session`, `read_output`, `wait_for_session`, `send_input`, `send_keys`, `resize_terminal`, `interrupt_session`, `close_session`, `get_session_owner`, `request_handover` |
 | Command | `exec_command`, `get_command`, `cancel_command` |
 | File | `list_directory`, `stat_file`, `read_file`, `download_file`, `write_file`, `upload_file`, `mkdir`, `rename_file`, `delete_file` |
 | Agent | `list_ai_accounts`, `list_models`, `request_login`, `start_agent`, `get_agent_status`, `send_agent_prompt` |
+| Pusat MCP | `list_mcps`, `get_mcp_tools`, `use_mcp_tool` |
 | Tugas | `create_tasks`, `list_tasks`, `get_task`, `wait_for_tasks`, `record_task_update`, `retry_task`, `pause_tasks`, `cancel_tasks` |
 | Catatan | `list_approvals`, `get_approval`, `get_audit_events` |
 
@@ -84,6 +88,26 @@ Tool yang membuat sesuatu punya `idempotency_key`: panggilan ulang dengan kunci 
 - Akun dengan **"tanya dulu sebelum dipakai"** (`ask_first`) hanya bisa dipakai AI setelah user mengizinkan, setiap kali. `start_agent` yang pertama menjawab `approval_needed` dan membuat permintaannya. Setelah user mengizinkan, panggilan berikutnya dengan akun, server, dan folder yang sama dijalankan. Izin itu untuk satu sesi, dan hangus setelah 24 jam. Sesi yang dimulai user sendiri tidak ditanya.
 - Jentera memulai agent dengan aturan izin bawaan CLI atau pengaturan milik user di server itu, dan tidak pernah menjawab pertanyaannya otomatis. Pertanyaan yang muncul, termasuk "percaya folder ini?" saat akun itu pertama kali memakai sebuah folder, membuat statusnya `waiting_input`. AI yang memimpin atau user menjawabnya di terminal agent.
 - Akun yang loginnya habis diminta dengan `request_login`. AI hanya mendapat link ke halaman Jentera, dan user yang login di sana.
+
+## Pusat MCP
+
+MCP dari luar, misalnya Penpot, didaftarkan dan di-login sekali di halaman Koneksi MCP. Setelah itu leader dan agent memakainya lewat Jentera, tanpa memegang kuncinya. Rancangannya ada di `core/mcphub`.
+
+```text
+Leader (ChatGPT, Claude)   -> /mcp                (use_mcp_tool)  \
+                                                                   Jentera: izin, catatan, kunci -> Penpot, dan lainnya
+Agent (Codex, Claude Code) -> /v1/agent-mcp/{id}  (langsung)      /
+```
+
+- **Mendaftarkan.** Alamatnya `https`, dengan Streamable HTTP atau SSE. Cara masuknya tanpa kunci, kunci di alamat (`?userToken=...`), kunci di header, atau login lewat browser (OAuth). Semua kunci dan token disimpan terenkripsi dengan `SECRET_KEY`, dan tidak pernah dikirim ke AI, web, log, atau audit. Alamat loopback dan link-local ditolak, dan redirect tidak diikuti.
+- **Memberikan ke agent.** Leader menyebut `mcps` di `start_agent` atau di setiap tugas `create_tasks`, hanya dari yang boleh dipakai koneksinya. Agent mendapat token untuk satu sesi, yang hanya membuka MCP itu dan mati bersama sesinya. Panggilan agent tidak lewat percakapan leader, jadi tidak memakan token leader.
+- **Aturan per tool.** "Langsung boleh" (bawaan untuk tool yang menyatakan hanya membaca), "Tanya dulu" (bawaan untuk yang lain), atau "Mati". Panggilan yang perlu ditanyakan muncul di halaman Izin dengan isi lengkapnya. Yang dijalankan adalah isi yang dilihat user. Agent menunggu sampai 55 menit; leader mendapat `request_id`.
+- **Langkah.** Setiap tool yang dilihat agent punya isian wajib `jentera_step`, yaitu nama langkah untuk catatan. Isian itu tidak diteruskan ke MCP-nya.
+- **Titik balik.** Untuk Penpot, Jentera menyimpan versi file sebelum perubahan pertama di setiap tujuan. Kalau gagal, perubahannya ditahan. Dengan MCP Penpot resmi, filenya harus terbuka di browser dengan plugin yang tersambung.
+- **Muter-muter.** Jentera menjeda AI dan bertanya kepada user kalau 12 panggilan terakhir hanya berisi satu atau dua panggilan yang sama, 10 panggilan berturut-turut gagal, atau batas panggilan yang diatur user tercapai. Setelah satu jam di langkah yang sama, user hanya diberi tahu.
+- **Konektor akun.** Di sesi yang dimulai AI, konektor claude.ai dan app ChatGPT dari akunnya tidak dimuat. MCP di konfigurasi CLI server itu tetap dimuat.
+
+Belum bisa: MCP stdio, resource dan prompt dari MCP, agent di PC Windows, dan agent di workspace Lokal (server tidak punya alamat ke komputer itu). Leader di workspace Lokal bisa memakai MCP yang tidak butuh login lewat browser.
 
 ## Tugas
 

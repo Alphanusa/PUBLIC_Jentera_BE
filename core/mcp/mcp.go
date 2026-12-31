@@ -26,6 +26,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
 	"github.com/alphanusa/public_jentera_be/core/files"
+	"github.com/alphanusa/public_jentera_be/core/mcphub"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
@@ -59,6 +60,8 @@ type Deps struct {
 	Emergency   *emergency.Service
 	AI          *ai.Service
 	Tasks       *task.Service
+	MCPs        *mcphub.Service
+	Audit       *audit.Service
 	AuditLog    AuditLog
 	Name        string // of this Jentera
 	Version     string
@@ -89,6 +92,7 @@ func New(deps Deps) *Server {
 	s.addAgents()
 	s.addTasks()
 	s.addReviews()
+	s.addHub()
 	return s
 }
 
@@ -96,12 +100,13 @@ const instructions = `Jentera runs terminals, commands, and AI coding agents on 
 
 1. Call register_controller first, with a label for this chat, and pass the controller_id it returns to the other tools. Call it again with the same label to continue later.
 2. list_servers shows what each server is for. Ask the user when it is unclear which one to use. request_access asks them for more.
-3. Fill in purpose, in a few words of the user's language, whenever a tool has it: the user follows along in Jentera.
+3. The user follows along in Jentera, so say what you are going to do before you do it: one short sentence in their language, as purpose of register_controller or with set_purpose. Everything you do until the next set_purpose is shown under it, and without one the tools that change something refuse. Call set_purpose again when you start something else, and with step for each part of larger work, such as "bikin navbar". The purpose of the other tools is optional.
 4. Write jentera-sudo instead of sudo for a command that needs root, and only where get_server says that sudo is active. It waits there until a person allows it in Jentera; list_approvals shows the state. Nothing here can approve it.
 5. A user can take control of a session at any time. Then wait, or use request_handover.
 6. Divide larger work into small tasks with create_tasks. You choose the account and model of each from list_ai_accounts and list_models; nothing is chosen or replaced for you. When an account hits a limit, decide yourself what to do.
 7. When a tool says that AI is stopped, stop, and tell the user.
-8. Keep all work in one place, unless the user or existing work says otherwise. list_servers shows the project_folder of each server, and register_controller the work_folder of this chat inside it. Leave working_directory empty to start in that work folder; Jentera makes it.
+8. list_mcps shows other MCP servers that you may use through Jentera. For work with many calls, such as a design in Penpot, give the server to an agent with mcps of start_agent or create_tasks. It calls the server itself, so nothing of it passes through you.
+9. Keep all work in one place, unless the user or existing work says otherwise. list_servers shows the project_folder of each server, and register_controller the work_folder of this chat inside it. Leave working_directory empty to start in that work folder; Jentera makes it.
    - A git repository gets its own folder in the work folder: <work_folder>/<repository>. Before you clone, look whether it is there already, with get_work_context and in the work folder, and use that one.
    - Notes go to <work_folder>/catatan, never into a repository that did not ask for them.
    - Docker compose files stay in their repository. Without one they go to <work_folder>/<service>.
@@ -172,6 +177,10 @@ type tool struct {
 	name, title, about string
 	reads              bool // changes nothing
 	destroys           bool // can remove something
+	// A tool that changes something can only be used for a purpose that the AI told
+	// (audit.Service.Begin), so that the user can follow it.
+	logged bool // reads, but is in the audit log, so it needs a purpose too
+	free   bool // needs none: it stops something, or is how the purpose is told
 }
 
 // controller is embedded by the tools that act for a chat.
@@ -206,6 +215,9 @@ func add[In any](s *Server, t tool, run func(ctx context.Context, c *call, in In
 			if err != nil {
 				return nil, nil, forModel(t.name, err)
 			}
+			if own, ok := result.(*sdk.CallToolResult); ok { // of another MCP server
+				return own, nil, nil
+			}
 			return nil, result, nil
 		})
 }
@@ -235,7 +247,18 @@ func (s *Server) run(ctx context.Context, t tool, c *call, in any, run func(cont
 	}
 	// The owner answers for what their connection does, and the log says that it was AI.
 	ctx = core.WithActor(ctx, core.Ref{ID: c.Connection.OwnerID, Name: c.Connection.OwnerName})
-	ctx = core.WithVia(ctx, core.Via{Connection: c.Ref(), Chat: c.chat})
+	via := core.Via{Connection: c.Ref(), Chat: c.chat}
+	if c.chat != nil && !t.free && (t.logged || !t.reads) {
+		doing, err := s.Audit.Latest(ctx, c.chat.ID)
+		if err != nil {
+			return nil, err
+		}
+		if doing == nil || !doing.Open() {
+			return nil, audit.ErrPurpose
+		}
+		via.Activity, via.Step = &doing.ID, doing.StepID
+	}
+	ctx = core.WithVia(ctx, via)
 	if in, ok := in.(interface{ idempotencyKey() string }); ok && in.idempotencyKey() != "" {
 		return s.onlyOnce(ctx, c.Connection.ID.String()+" "+t.name+" "+in.idempotencyKey(), run)
 	}

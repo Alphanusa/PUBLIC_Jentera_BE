@@ -70,6 +70,8 @@ func Actor(ctx context.Context) Ref {
 type Via struct {
 	Connection Ref
 	Chat       *Ref
+	// Activity and Step are what the AI is doing, by its own words (package audit).
+	Activity, Step *uuid.UUID
 }
 
 type viaKey struct{}

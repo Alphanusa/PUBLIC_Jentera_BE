@@ -144,9 +144,10 @@ func (r *Repository) Folders(ctx context.Context) ([]connection.FolderRecord, er
 
 func (r *Repository) access(ctx context.Context) *gorm.DB {
 	return r.db.WithContext(ctx).Table("(?) AS access_requests", r.db.Table("connection.access_requests AS a").
-		Select("a.*, c.owner_id, c.label AS connection_label, h.label AS chat_label").
+		Select("a.*, c.owner_id, c.label AS connection_label, h.label AS chat_label, v.purpose, s.name AS step_name").
 		Joins("JOIN connection.connections AS c ON c.id = a.connection_id AND c.revoked_at IS NULL").
-		Joins("LEFT JOIN connection.chats AS h ON h.id = a.chat_id"))
+		Joins("LEFT JOIN connection.chats AS h ON h.id = a.chat_id").
+		Joins("LEFT JOIN audit.activities AS v ON v.id = a.activity_id").Joins("LEFT JOIN audit.steps AS s ON s.id = a.step_id"))
 }
 
 func (r *Repository) CreateAccess(ctx context.Context, a *connection.AccessRecord) error {
@@ -170,12 +171,16 @@ func (r *Repository) PendingAccess(ctx context.Context, owner *uuid.UUID) ([]con
 
 func (r *Repository) DecideAccess(ctx context.Context, a *connection.AccessRecord) (bool, error) {
 	result := r.db.WithContext(ctx).Table("connection.access_requests").Where("id = ? AND status = ?", a.ID, connection.StatusPending).
-		Select("status", "decided_by_id", "decided_by_name", "decided_at").Updates(a)
+		Select("status", "decided_by_id", "decided_by_name", "decided_at", "arguments").Updates(a)
 	return result.RowsAffected == 1, result.Error
 }
 
 func (r *Repository) MoveAccess(ctx context.Context, id uuid.UUID, from, to string) (bool, error) {
-	result := r.db.WithContext(ctx).Exec("UPDATE connection.access_requests SET status = ? WHERE id = ? AND status = ?", to, id, from)
+	values := map[string]any{"status": to}
+	if to != connection.StatusApproved {
+		values["arguments"] = nil // they can hold anything, and nobody needs them any more
+	}
+	result := r.db.WithContext(ctx).Table("connection.access_requests").Where("id = ? AND status = ?", id, from).Updates(values)
 	return result.RowsAffected == 1, result.Error
 }
 

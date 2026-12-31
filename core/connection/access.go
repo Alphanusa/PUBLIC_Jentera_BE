@@ -30,6 +30,8 @@ type Access struct {
 	Capabilities []string    `json:"capabilities"`
 	AllAccounts  bool        `json:"all_accounts"`
 	AccountIDs   []uuid.UUID `json:"account_ids"`
+	AllMCPs      bool        `json:"all_mcps"` // of the owner, in the hub
+	MCPIDs       []uuid.UUID `json:"mcp_ids"`
 }
 
 // clean puts the access in one form: no nil lists, no doubles, and plain paths.
@@ -39,6 +41,9 @@ func (a Access) clean() (Access, error) {
 	}
 	if a.AllAccounts || a.AccountIDs == nil {
 		a.AccountIDs = []uuid.UUID{}
+	}
+	if a.AllMCPs || a.MCPIDs == nil {
+		a.MCPIDs = []uuid.UUID{}
 	}
 	folders := []string{}
 	for _, folder := range a.Folders {
@@ -183,4 +188,11 @@ func (g *Grant) Path(p, project string) (string, error) {
 func (g *Grant) Account(id uuid.UUID) bool {
 	a := g.Connection.Access
 	return a.AllAccounts || slices.Contains(a.AccountIDs, id)
+}
+
+// MCP reports whether the connection may use an MCP server of the hub. That it belongs to
+// the owner is for the hub to say.
+func (g *Grant) MCP(id uuid.UUID) bool {
+	a := g.Connection.Access
+	return a.AllMCPs || slices.Contains(a.MCPIDs, id)
 }

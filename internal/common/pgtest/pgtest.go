@@ -55,22 +55,12 @@ var (
 // every later query of the test fails.
 func DB(t testing.TB) *gorm.DB {
 	t.Helper()
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		if os.Getenv("REQUIRE_TEST_DATABASE") != "" {
-			t.Fatal("REQUIRE_TEST_DATABASE is set but TEST_DATABASE_URL is empty")
-		}
-		t.Skip("TEST_DATABASE_URL is not set; run the repository tests with make test-postgres")
-	}
-	once.Do(func() { shared, errDB = open(dsn) })
-	if errDB != nil {
-		t.Fatalf("test database: %v", errDB)
-	}
+	db := Pool(t)
 	if tx, ok := txs.Load(t); ok {
 		return tx.(*gorm.DB)
 	}
 
-	tx := shared.Begin()
+	tx := db.Begin()
 	if tx.Error != nil {
 		t.Fatalf("begin the test transaction: %v", tx.Error)
 	}
@@ -82,6 +72,25 @@ func DB(t testing.TB) *gorm.DB {
 		}
 	})
 	return tx
+}
+
+// Pool returns the test database itself, for a test of what happens at the same time: a
+// transaction is one connection, which breaks when a query in it is cancelled. The test
+// deletes its own rows.
+func Pool(t testing.TB) *gorm.DB {
+	t.Helper()
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		if os.Getenv("REQUIRE_TEST_DATABASE") != "" {
+			t.Fatal("REQUIRE_TEST_DATABASE is set but TEST_DATABASE_URL is empty")
+		}
+		t.Skip("TEST_DATABASE_URL is not set; run the repository tests with make test-postgres")
+	}
+	once.Do(func() { shared, errDB = open(dsn) })
+	if errDB != nil {
+		t.Fatalf("test database: %v", errDB)
+	}
+	return shared
 }
 
 // open connects like common.OpenDB does (TranslateError turns unique and foreign

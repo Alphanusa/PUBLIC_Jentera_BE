@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/alphanusa/public_jentera_be/core"
 )
 
 // Providers.
@@ -160,7 +162,10 @@ type RunRecord struct {
 	TaskTitle     *string
 	StartedByID   uuid.UUID
 	StartedByName string
-	Conversation  string // the program's own id of the conversation
+	ActivityID    *uuid.UUID // that it works for (package audit)
+	MCPs          []core.Ref `gorm:"column:mcps;serializer:json"` // of the hub, that it may use
+	MCPTokenHash  []byte     `gorm:"column:mcp_token_hash"`       // of the token that opens them while it runs
+	Conversation  string     // the program's own id of the conversation
 	Folder        string
 	Message       string // the last thing the agent said
 	Problem       *string
@@ -185,6 +190,7 @@ type RunFilter struct {
 	Active     *bool
 	SessionIDs []uuid.UUID
 	TaskIDs    []uuid.UUID
+	MCPToken   []byte // its hash
 }
 
 // Repository keeps the accounts, programs, and runs.

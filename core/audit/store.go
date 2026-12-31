@@ -27,6 +27,12 @@ type Log struct {
 	UserAgent   string
 	RequestID   string
 	Details     json.RawMessage
+	// ActivityID and StepID are what an AI did it for.
+	ActivityID *uuid.UUID
+	StepID     *uuid.UUID
+	// Notable is what a person should see by itself: it failed, deleted something, or
+	// needed a permission.
+	Notable bool
 }
 
 // MarshalJSON shows the entry as the API's AuditEvent.
@@ -42,12 +48,16 @@ func (l Log) MarshalJSON() ([]byte, error) {
 		Details   json.RawMessage `json:"details"`
 		IP        string          `json:"ip"`
 		RequestID string          `json:"request_id"`
+		Activity  *uuid.UUID      `json:"activity_id"`
+		Step      *uuid.UUID      `json:"step_id"`
+		Notable   bool            `json:"notable"`
 	}{l.ID, l.CreatedAt, l.Action, l.Outcome, core.RefOf(l.ActorID, l.ActorName), core.RefOf(l.ServerID, l.ServerName),
-		core.RefOf(l.SessionID, l.SessionName), l.Details, l.IP, l.RequestID})
+		core.RefOf(l.SessionID, l.SessionName), l.Details, l.IP, l.RequestID, l.ActivityID, l.StepID, l.Notable})
 }
 
 // Filter narrows the list of entries; a zero field matches every entry.
 type Filter struct {
-	ActorID, ServerID, SessionID uuid.UUID
-	Action, Outcome              string
+	ActorID, ServerID, SessionID, ActivityID, StepID, MCPID uuid.UUID
+	Action, Outcome                                         string
+	Notable                                                 bool // only those
 }

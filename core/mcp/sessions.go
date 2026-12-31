@@ -12,6 +12,7 @@ import (
 
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/action"
+	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
@@ -23,6 +24,8 @@ const (
 	maxText = 40_000
 	// pause is how long a terminal must be silent to count as done.
 	pause = 1500 * time.Millisecond
+	// maxLogged is how much of a typed text the audit log keeps, in characters.
+	maxLogged = 500
 )
 
 // holder says who controls a session.
@@ -173,7 +176,19 @@ func (s *Server) send(ctx context.Context, c *call, t *terminal.Terminal, kind s
 		err = notHeld(t)
 	}
 	row := t.Record()
-	s.Actions.Log(ctx, action.Entry{Kind: kind, Server: &core.Ref{ID: row.ServerID, Name: row.ServerName}, Session: &core.Ref{ID: row.ID, Name: row.Name}, Content: content, Purpose: purpose(why)}, err)
+	server, session := core.Ref{ID: row.ServerID, Name: row.ServerName}, core.Ref{ID: row.ID, Name: row.Name}
+	s.Actions.Log(ctx, action.Entry{Kind: kind, Server: &server, Session: &session, Content: content, Purpose: purpose(why)}, err)
+	entry := audit.Entry{Action: "session.input", Server: server, Session: session, Details: map[string]any{"text": action.Cut(content, maxLogged)}}
+	if kind == action.KindPrompt {
+		entry.Action = "agent.prompt"
+	}
+	if why = purpose(why); why != "" {
+		entry.Details["purpose"] = why
+	}
+	if err != nil {
+		entry.Outcome, entry.Details["error"] = audit.Failed, core.ErrorCode(err)
+	}
+	s.Audit.Record(ctx, entry)
 	return err
 }
 
@@ -446,7 +461,7 @@ func (s *Server) addSessions() {
 			return map[string]any{"cols": cols, "rows": rows}, nil
 		})
 
-	add(s, tool{name: "interrupt_session", title: "Interrupt", about: "Sends Ctrl+C to a terminal that this chat controls.", destroys: true},
+	add(s, tool{name: "interrupt_session", title: "Interrupt", free: true, about: "Sends Ctrl+C to a terminal that this chat controls.", destroys: true},
 		func(ctx context.Context, c *call, in actIn) (any, error) {
 			t, err := s.held(ctx, c, in.SessionID)
 			if err != nil {
@@ -459,7 +474,7 @@ func (s *Server) addSessions() {
 			return map[string]any{"cursor": cursor(t, before)}, nil
 		})
 
-	add(s, tool{name: "close_session", title: "Close a terminal", about: "Ends a terminal that this chat controls, with everything that runs in it.", destroys: true},
+	add(s, tool{name: "close_session", title: "Close a terminal", free: true, about: "Ends a terminal that this chat controls, with everything that runs in it.", destroys: true},
 		func(ctx context.Context, c *call, in actIn) (any, error) {
 			t, err := s.held(ctx, c, in.SessionID)
 			if err != nil {

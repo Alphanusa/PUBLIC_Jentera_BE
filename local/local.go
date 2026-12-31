@@ -39,6 +39,7 @@ const (
 	stopTimeout    = 5 * time.Second
 	maxSessions    = 20 // per server, as SESSION_MAX_PER_SERVER
 	auditDays      = 365
+	auditDetails   = 30 // days, as AUDIT_DETAIL_DAYS
 )
 
 // userID is the same everywhere, because the Local workspace has only one user.
@@ -123,7 +124,7 @@ func Start(options Options) (*Jentera, error) {
 	j.transport = &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return j.listener.Dial() },
 		DisableCompression: true, IdleConnTimeout: time.Minute}
 
-	modules.Audit.StartCleanup(lifetime, time.Hour, auditDays)
+	modules.Audit.StartCleanup(lifetime, time.Hour, auditDays, auditDetails)
 	if err := modules.Start(lifetime); err != nil {
 		return nil, errors.Join(err, j.Close())
 	}

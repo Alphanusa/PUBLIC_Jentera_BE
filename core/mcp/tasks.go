@@ -162,6 +162,7 @@ func (s *Server) addTasks() {
 				Model            string   `json:"model,omitempty" jsonschema:"needed; from list_models"`
 				ModelReason      string   `json:"model_reason,omitempty" jsonschema:"why this model, for the user"`
 				Effort           string   `json:"effort,omitempty" jsonschema:"from list_models"`
+				MCPs             []string `json:"mcps,omitempty" jsonschema:"ids from list_mcps of the MCP servers that this agent may use itself, only those it needs; its calls do not pass through you"`
 				MaxMinutes       int      `json:"max_minutes,omitempty" jsonschema:"how long the agent may work without a pause; default 120, at most 1440"`
 				DependsOn        []string `json:"depends_on,omitempty" jsonschema:"keys of tasks earlier in this list that must be done first"`
 			} `json:"tasks" jsonschema:"1 to 50, those that others depend on first"`
@@ -209,9 +210,13 @@ func (s *Server) addTasks() {
 					}
 					t.WorkingDirectory = made[server.ID]
 				}
+				mcps, _, err := s.mcps(ctx, c, t.MCPs)
+				if err != nil {
+					return nil, err
+				}
 				input := task.Input{Title: t.Title, Instructions: t.Instructions, InstructionsFile: t.InstructionsFile, Criteria: t.Criteria, CheckCommand: t.CheckCommand,
 					ServerID: server.ID, WorkingDirectory: t.WorkingDirectory, Branch: t.Branch, AccountID: account, AccountReason: t.AccountReason,
-					Model: t.Model, ModelReason: t.ModelReason, Effort: t.Effort, MaxMinutes: t.MaxMinutes}
+					Model: t.Model, ModelReason: t.ModelReason, Effort: t.Effort, MCPs: mcps, MaxMinutes: t.MaxMinutes}
 				if t.BackupAccountID != "" {
 					backup, err := s.account(c, t.BackupAccountID)
 					if err != nil {
@@ -369,7 +374,7 @@ func (s *Server) addTasks() {
 		TaskListID string `json:"task_list_id"`
 		Resume     bool   `json:"resume,omitempty" jsonschema:"true goes on with a list that you paused"`
 	}
-	add(s, tool{name: "pause_tasks", title: "Pause tasks", about: "Starts no more tasks of a list; running ones end by themselves. With resume it goes on, unless a person paused the list."},
+	add(s, tool{name: "pause_tasks", title: "Pause tasks", free: true, about: "Starts no more tasks of a list; running ones end by themselves. With resume it goes on, unless a person paused the list."},
 		func(ctx context.Context, c *call, in pauseIn) (any, error) {
 			id, err := s.list(ctx, c, "task_list_id", in.TaskListID, true)
 			if err != nil {
@@ -391,7 +396,7 @@ func (s *Server) addTasks() {
 		TaskListID string   `json:"task_list_id"`
 		TaskIDs    []string `json:"task_ids,omitempty" jsonschema:"only these; empty cancels the whole list"`
 	}
-	add(s, tool{name: "cancel_tasks", title: "Cancel tasks", about: "Cancels tasks that are not done, and ends their agents. Files that they changed stay as they are.", destroys: true},
+	add(s, tool{name: "cancel_tasks", title: "Cancel tasks", free: true, about: "Cancels tasks that are not done, and ends their agents. Files that they changed stay as they are.", destroys: true},
 		func(ctx context.Context, c *call, in cancelIn) (any, error) {
 			id, err := s.list(ctx, c, "task_list_id", in.TaskListID, true)
 			if err != nil {

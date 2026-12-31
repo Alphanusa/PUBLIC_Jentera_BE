@@ -8,6 +8,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
 	"github.com/alphanusa/public_jentera_be/core/files"
+	"github.com/alphanusa/public_jentera_be/core/mcphub"
 	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/task"
@@ -55,6 +56,7 @@ type Modules struct {
 	Push       *pushservice.Service
 	Apps       *oauth.Service
 	Tasks      *task.Service
+	MCPs       *mcphub.Service
 
 	// Shared with the modules that only a server has.
 	files *files.Service
@@ -89,6 +91,7 @@ func (m *Modules) Start(lifetime context.Context) error {
 	if err := m.Tasks.Start(lifetime); err != nil {
 		return err
 	}
+	m.MCPs.Start(lifetime)
 	return m.Servers.Start(lifetime)
 }
 

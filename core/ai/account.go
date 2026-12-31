@@ -29,7 +29,7 @@ type Service struct {
 	// Set before serving requests.
 	chats  func(ctx context.Context) (map[uuid.UUID][]core.Ref, error)
 	queued func(ctx context.Context) (map[uuid.UUID]int, error)
-	onRun  func(ctx context.Context, r *RunRecord)
+	onRun  []func(ctx context.Context, r *RunRecord)
 
 	ctx context.Context // ends at shutdown; set by Start
 
@@ -47,7 +47,6 @@ func New(repo Repository, servers *server.Service, terminals *terminal.Service, 
 	return &Service{repo: repo, servers: servers, terminals: terminals, audit: audit, events: events,
 		chats:    func(context.Context) (map[uuid.UUID][]core.Ref, error) { return nil, nil },
 		queued:   func(context.Context) (map[uuid.UUID]int, error) { return nil, nil },
-		onRun:    func(context.Context, *RunRecord) {},
 		ctx:      context.Background(),
 		checking: map[uuid.UUID]*sync.Mutex{}, watching: map[uuid.UUID]bool{}, followed: map[uuid.UUID]*follower{}, logins: map[uuid.UUID]*Login{},
 		installs: map[uuid.UUID]uuid.UUID{}, changed: make(chan struct{})}
@@ -60,7 +59,7 @@ func (s *Service) Chats(f func(ctx context.Context) (map[uuid.UUID][]core.Ref, e
 func (s *Service) Queued(f func(ctx context.Context) (map[uuid.UUID]int, error)) { s.queued = f }
 
 // OnRun registers what is told of every change of a run.
-func (s *Service) OnRun(f func(ctx context.Context, r *RunRecord)) { s.onRun = f }
+func (s *Service) OnRun(f func(ctx context.Context, r *RunRecord)) { s.onRun = append(s.onRun, f) }
 
 // Viewer is the user who asks, or whose connection does.
 type Viewer struct {

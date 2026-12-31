@@ -234,7 +234,7 @@ func TestMCPAgents(t *testing.T) {
 	admin, server := open(t, "admin"), aiMachine(t)
 	claude, codex := ready(t, admin, server, "claude"), ready(t, admin, server, "codex")
 	a := connect(t, "admin", "Agent", object{"all_servers": true, "all_accounts": false, "account_ids": []string{claude}, "capabilities": []string{"terminal", "agent"}})
-	chat := a.use("register_controller", object{"label": "Pemimpin agent"})["controller_id"].(string)
+	chat := a.use("register_controller", object{"label": "Pemimpin agent", "purpose": "Menguji"})["controller_id"].(string)
 
 	accounts := a.use("list_ai_accounts", nil)["accounts"].([]any)
 	if len(accounts) != 1 || accounts[0].(object)["id"] != claude || accounts[0].(object)["email"] != nil || accounts[0].(object)["limits"] == nil {
@@ -288,11 +288,25 @@ func TestMCPAgents(t *testing.T) {
 	a.use("send_keys", object{"controller_id": chat, "session_id": id, "keys": []string{"y", "Enter"}})
 	status("idle")
 
+	// The agent has an activity of its own in that of the chat, and a new one when the
+	// chat gives it something else to do.
+	a.use("set_purpose", object{"controller_id": chat, "purpose": "Yang lain"})
+	a.use("send_agent_prompt", prompt("empat"))
+	status("idle")
+	doing := admin.ok("GET", "/v1/activities?session_id="+id, nil).list(t)
+	if len(doing) != 2 || doing[0]["parent"].(object)["name"] != "Yang lain" || doing[0]["purpose"] != "lanjut" || doing[0]["open"] != true ||
+		doing[1]["parent"].(object)["name"] != "Menguji" || doing[1]["purpose"] != "uji" || doing[1]["ended_at"] == nil || doing[1]["agent"].(object)["provider"] != "claude" {
+		t.Errorf("activities of the agent = %v", doing)
+	}
+
 	link := a.use("request_login", object{"controller_id": chat, "account_id": claude, "server_id": server})
 	if !strings.HasPrefix(link["url"].(string), base+"/akun-ai/login?account="+claude) {
 		t.Errorf("login = %v", link)
 	}
 	a.use("close_session", object{"controller_id": chat, "session_id": id})
+	eventually(t, "the end of the activity", 10*time.Second, func() bool {
+		return admin.ok("GET", "/v1/activities/"+doing[0]["id"].(string), nil).object(t)["ended_at"] != nil
+	})
 	plain := a.use("open_session", object{"controller_id": chat, "server_id": server, "name": "biasa", "idempotency_key": "p"})["session_id"].(string)
 	a.fails("no_agent", "get_agent_status", object{"session_id": plain})
 	a.use("close_session", object{"controller_id": chat, "session_id": plain})
@@ -321,7 +335,7 @@ func TestMCPTasks(t *testing.T) {
 	admin, server := open(t, "admin"), aiMachine(t)
 	claude, codex := ready(t, admin, server, "claude"), ready(t, admin, server, "codex")
 	a := connect(t, "admin", "Tugas", fullAccess)
-	chat := a.use("register_controller", object{"label": "Pembagi tugas", "project_name": "Toko"})["controller_id"].(string)
+	chat := a.use("register_controller", object{"label": "Pembagi tugas", "project_name": "Toko", "purpose": "Menguji"})["controller_id"].(string)
 	if out, err := world.Machine("rm -rf /tmp/kerja; mkdir -p /tmp/kerja/a /tmp/kerja/b; chown -R jentera: /tmp/kerja"); err != nil {
 		t.Fatal(out)
 	}
@@ -360,6 +374,13 @@ func TestMCPTasks(t *testing.T) {
 		}
 	}
 	last := admin.tasks(list)["gabung"]
+	doing := admin.ok("GET", "/v1/activities?task_id="+last["id"].(string), nil).list(t)
+	if len(doing) != 1 || doing[0]["purpose"] != "gabung" || doing[0]["parent"].(object)["name"] != "Menguji" || doing[0]["ended_at"] == nil {
+		t.Errorf("activities of the last task = %v", doing)
+	}
+	if ran := admin.ok("GET", "/v1/audit?action=command.run&activity_id="+doing[0]["id"].(string), nil).list(t); len(ran) != 1 {
+		t.Errorf("the check is recorded as %v", ran)
+	}
 	if check := last["check"].(object); last["status"] != "done" || check["exit_code"] != 0.0 || !strings.Contains(check["output"].(string), "b/hasil.txt") || last["summary"] != "Selesai: gabungkan" || last["usage"] == nil {
 		t.Errorf("the last task = %v", last)
 	}
@@ -452,7 +473,7 @@ func TestMCPTasks(t *testing.T) {
 	b := connect(t, "admin", "Tetangga", fullAccess)
 	b.fails("not_allowed", "wait_for_tasks", object{"task_list_id": list})
 	b.fails("not_allowed", "get_task", object{"task_id": failed["id"]})
-	chatB := b.use("register_controller", object{"label": "Lain"})["controller_id"].(string)
+	chatB := b.use("register_controller", object{"label": "Lain", "purpose": "Menguji"})["controller_id"].(string)
 	asked := b.use("request_access", object{"controller_id": chatB, "kind": "task_list", "id": list, "reason": "melanjutkan"})
 	admin.ok("POST", "/v1/access-requests/"+asked["id"].(string)+"/approve", nil)
 	b.use("wait_for_tasks", object{"task_list_id": list})

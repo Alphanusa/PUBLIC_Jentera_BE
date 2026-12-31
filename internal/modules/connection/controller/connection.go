@@ -20,18 +20,24 @@ type AccessInput struct {
 	Capabilities []string    `json:"capabilities" validate:"dive,oneof=terminal files agent"`
 	AllAccounts  *bool       `json:"all_accounts"`
 	AccountIDs   []uuid.UUID `json:"account_ids" validate:"max=1000"`
+	AllMCPs      bool        `json:"all_mcps"`
+	MCPIDs       []uuid.UUID `json:"mcp_ids" validate:"max=1000"`
 }
 
 // Access returns the input with its defaults.
 func (in AccessInput) Access() connection.Access {
 	return connection.Access{AllServers: in.AllServers, ServerIDs: in.ServerIDs, Folders: in.Folders, Capabilities: in.Capabilities,
-		AllAccounts: in.AllAccounts == nil || *in.AllAccounts, AccountIDs: in.AccountIDs}
+		AllAccounts: in.AllAccounts == nil || *in.AllAccounts, AccountIDs: in.AccountIDs, AllMCPs: in.AllMCPs, MCPIDs: in.MCPIDs}
 }
 
 type patchConnection struct {
 	Label         *string                 `json:"label" validate:"omitempty,min=1,max=100"`
 	Access        *AccessInput            `json:"access"`
 	ChatAccountID types.Field[*uuid.UUID] `json:"chat_account_id"`
+}
+
+type postApproveAccess struct {
+	Always bool `json:"always"`
 }
 
 type patchProject struct {
@@ -91,11 +97,17 @@ func Register(api fiber.Router, svc *connection.Service, auth *authmw.Auth) {
 		return c.JSON(types.Response{Message: "Permintaan akses", Data: list})
 	})
 	api.Post("/access-requests/:id/approve", manage, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
-		request, err := svc.Decide(c.Context(), Viewer(c), p.Id, true)
+		var body postApproveAccess
+		if len(c.Body()) > 0 { // it is optional
+			if err := c.Bind().Body(&body); err != nil {
+				return "", nil, err
+			}
+		}
+		request, err := svc.Decide(c.Context(), Viewer(c), p.Id, true, body.Always)
 		return "Akses diberikan", request, err
 	}))
 	api.Post("/access-requests/:id/deny", manage, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
-		request, err := svc.Decide(c.Context(), Viewer(c), p.Id, false)
+		request, err := svc.Decide(c.Context(), Viewer(c), p.Id, false, false)
 		return "Permintaan ditolak", request, err
 	}))
 

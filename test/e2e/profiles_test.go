@@ -135,7 +135,7 @@ func TestAskFirst(t *testing.T) {
 	admin.ok("PATCH", "/v1/ai/accounts/"+claude, object{"note": " API key berbayar ", "ask_first": true})
 	defer admin.ok("PATCH", "/v1/ai/accounts/"+claude, object{"note": "", "ask_first": false})
 	a := connect(t, "admin", "Penanya", fullAccess)
-	chat := a.use("register_controller", object{"label": "Izin profil"})["controller_id"].(string)
+	chat := a.use("register_controller", object{"label": "Izin profil", "purpose": "Menguji"})["controller_id"].(string)
 
 	seen := a.use("list_ai_accounts", nil)["accounts"].([]any)
 	at := slices.IndexFunc(seen, func(v any) bool { return v.(object)["id"] == claude })

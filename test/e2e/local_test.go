@@ -213,7 +213,7 @@ func testLocalApps(t *testing.T, me *browser, jentera *local.Jentera, asked, tol
 	if len(connections) != 1 || connections[0]["label"] != "Claude Code" || connections[0]["app"].(object)["name"] != "claude-code" {
 		t.Fatalf("connections = %v", connections)
 	}
-	chat := a.use("register_controller", object{"label": "Lokal", "project_name": "Toko"})["controller_id"].(string)
+	chat := a.use("register_controller", object{"label": "Lokal", "project_name": "Toko", "purpose": "Menguji"})["controller_id"].(string)
 	session := a.use("open_session", object{"controller_id": chat, "server_id": server, "name": "lewat stdio"})["session_id"].(string)
 	a.use("send_input", object{"controller_id": chat, "session_id": session, "text": "echo hasil-$((40+2))", "enter": true})
 	a.waits(session, "", "hasil-42")

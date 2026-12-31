@@ -145,7 +145,7 @@ func (s *Service) record(ctx context.Context, action, outcome string, r *Record,
 	}
 	details["approval_id"] = r.ID
 	details["command"], _ = command(r.Argv)
-	entry := audit.Entry{Action: action, Outcome: outcome, Server: core.Ref{ID: r.ServerID, Name: r.ServerName}, Details: details}
+	entry := audit.Entry{Action: action, Outcome: outcome, Server: core.Ref{ID: r.ServerID, Name: r.ServerName}, Details: details, Activity: r.ActivityID, Step: r.StepID}
 	if session := core.RefOf(r.SessionID, r.SessionName); session != nil {
 		entry.Session = *session
 	}

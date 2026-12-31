@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 )
@@ -42,8 +43,9 @@ func (s *Server) addContext() {
 		Label        string  `json:"label,omitempty" jsonschema:"what this chat is about, e.g. its title; needed without controller_id"`
 		ProjectName  string  `json:"project_name,omitempty" jsonschema:"the project or folder this chat belongs to in your app, if any; with controller_id, the project that a chat without one now gets"`
 		Summary      *string `json:"summary,omitempty" jsonschema:"what a later chat has to know: the goal, decisions, and paths of documents. Replaces the stored one. No secrets"`
+		Purpose      string  `json:"purpose,omitempty" jsonschema:"what you are going to do now, in one short sentence for the user; the same as set_purpose"`
 	}
-	add(s, tool{name: "register_controller", title: "Register this chat", about: "Registers this chat, or finds it again by its label and project, and returns its controller_id and its work_folder, which is inside the project_folder of each server. Call it first in every chat. Also updates the summary that later chats can read."},
+	add(s, tool{name: "register_controller", title: "Register this chat", free: true, about: "Registers this chat, or finds it again by its label and project, and returns its controller_id and its work_folder, which is inside the project_folder of each server. Call it first in every chat. Also updates the summary that later chats can read."},
 		func(ctx context.Context, c *call, in registerIn) (any, error) {
 			if len(in.Label) > 200 || len(in.ProjectName) > 200 || in.Summary != nil && len(*in.Summary) > 20000 {
 				return nil, bad("label and project_name may have 200 characters, summary 20000")
@@ -60,10 +62,50 @@ func (s *Server) addContext() {
 			if err != nil {
 				return nil, err
 			}
+			if in.Purpose != "" {
+				via := core.Via{Connection: c.Ref(), Chat: &core.Ref{ID: chat.ID, Name: chat.Label}}
+				if _, err := s.Audit.Begin(core.WithVia(ctx, via), in.Purpose); err != nil {
+					return nil, err
+				}
+			}
 			return struct {
 				chatView
 				Access any `json:"access"`
 			}{viewChat(chat), c.Connection.Access}, nil
+		})
+
+	type purposeIn struct {
+		controller
+		Purpose string `json:"purpose,omitempty" jsonschema:"what you are going to do and what for, in one short sentence of the user's language; the purpose before it is over then"`
+		Step    string `json:"step,omitempty" jsonschema:"the part you start now, in a few words, e.g. \"bikin navbar\"; alone it is a next step of the same purpose"`
+	}
+	add(s, tool{name: "set_purpose", title: "Say what you will do", free: true, about: "Tells the user what you are going to do, before you do it. What you do after it is shown to them under this purpose, and under this step when you give one. Call it again with another purpose when you start something else, or with only a step for the next part."},
+		func(ctx context.Context, c *call, in purposeIn) (any, error) {
+			if in.Purpose == "" && in.Step == "" {
+				return nil, bad("purpose or step is needed")
+			}
+			if in.Purpose != "" {
+				var err error
+				if ctx, err = s.Audit.Begin(ctx, in.Purpose); err != nil {
+					return nil, err
+				}
+			}
+			doing, err := s.Audit.Latest(ctx, c.chat.ID)
+			if err != nil {
+				return nil, err
+			}
+			if doing == nil || !doing.Open() {
+				return nil, audit.ErrPurpose
+			}
+			result := map[string]any{"purpose": doing.Purpose}
+			if in.Step != "" {
+				step, err := s.Audit.Step(ctx, doing.ID, in.Step, true)
+				if err != nil {
+					return nil, err
+				}
+				result["step"] = step.Name
+			}
+			return result, nil
 		})
 
 	add(s, tool{name: "get_controller", title: "This chat", about: "The stored label, project, and summary of a registered chat, and what this connection may do.", reads: true},
@@ -134,13 +176,14 @@ func (s *Server) addContext() {
 
 	type accessIn struct {
 		controller
-		Kind   string `json:"kind" jsonschema:"server, folder, session, or task_list"`
-		ID     string `json:"id,omitempty" jsonschema:"of the server, session, or task list"`
+		Kind   string `json:"kind" jsonschema:"server, folder, session, task_list, or mcp"`
+		ID     string `json:"id,omitempty" jsonschema:"of the server, session, task list, or MCP server"`
 		Server string `json:"server_name,omitempty" jsonschema:"instead of id, for a server that list_servers does not show"`
+		MCP    string `json:"mcp_name,omitempty" jsonschema:"instead of id, for an MCP server that list_mcps does not show, e.g. Penpot"`
 		Folder string `json:"folder,omitempty" jsonschema:"full path, for kind folder"`
 		Reason string `json:"reason" jsonschema:"why you need it, for the user"`
 	}
-	add(s, tool{name: "request_access", title: "Ask for access", about: "Asks the user to open a server, a folder, or a session or task list of another connection to this connection. The user decides in Jentera; poll get_access_request, or go on with other work."},
+	add(s, tool{name: "request_access", title: "Ask for access", about: "Asks the user to open a server, a folder, an MCP server, or a session or task list of another connection to this connection. The user decides in Jentera; poll get_access_request, or go on with other work."},
 		func(ctx context.Context, c *call, in accessIn) (any, error) {
 			if in.Reason == "" || len(in.Reason) > 1000 {
 				return nil, bad("reason is needed, with at most 1000 characters")
@@ -174,8 +217,17 @@ func (s *Server) addContext() {
 				if object, err = s.object(ctx, in.Kind, id); err != nil {
 					return nil, err
 				}
+			case connection.KindMCP:
+				m, err := s.mcpNamed(ctx, c, in.ID, in.MCP)
+				if err != nil {
+					return nil, err
+				}
+				if c.MCP(m.ID) {
+					return map[string]any{"status": "already_allowed", "mcp_id": m.ID}, nil
+				}
+				object = &m
 			default:
-				return nil, bad("kind must be server, folder, session, or task_list")
+				return nil, bad("kind must be server, folder, session, task_list, or mcp")
 			}
 			return s.Connections.RequestAccess(ctx, c.Grant, c.chat, connection.Ask{Kind: in.Kind, Object: object, Folder: folder, Reason: in.Reason})
 		})
@@ -183,13 +235,17 @@ func (s *Server) addContext() {
 	type requestIn struct {
 		RequestID string `json:"request_id"`
 	}
-	add(s, tool{name: "get_access_request", title: "Answer to a request", about: "Whether the user has answered a request_access, a request_handover, or the question about an account with ask_first.", reads: true},
+	add(s, tool{name: "get_access_request", title: "Answer to a request", about: "Whether the user has answered a request_access, a request_handover, or the question about an account with ask_first or a tool of an MCP server.", reads: true},
 		func(ctx context.Context, c *call, in requestIn) (any, error) {
 			id, err := parseID("request_id", in.RequestID)
 			if err != nil {
 				return nil, err
 			}
-			return s.Connections.AccessStatus(ctx, c.Grant, id)
+			request, err := s.Connections.AccessStatus(ctx, c.Grant, id)
+			if err == nil {
+				request.Arguments = nil // the model wrote them, and they may be long
+			}
+			return request, err
 		})
 }
 

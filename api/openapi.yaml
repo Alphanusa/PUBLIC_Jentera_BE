@@ -45,6 +45,8 @@ tags:
     description: Izin sudo
   - name: connections
     description: Aplikasi AI yang tersambung lewat MCP, chat, dan project
+  - name: mcps
+    description: Pusat MCP, yaitu MCP dari luar yang dipakai leader dan agent lewat Jentera
   - name: tasks
     description: Tugas yang dibagi AI ke Codex dan Claude Code
   - name: ai
@@ -1411,6 +1413,10 @@ paths:
         - { name: session_id, in: query, schema: { type: string, format: uuid } }
         - { name: action, in: query, schema: { $ref: "#/components/schemas/AuditAction" } }
         - { name: outcome, in: query, schema: { $ref: "#/components/schemas/AuditOutcome" } }
+        - { name: activity_id, in: query, schema: { type: string, format: uuid } }
+        - { name: step_id, in: query, schema: { type: string, format: uuid } }
+        - { name: mcp_id, in: query, schema: { type: string, format: uuid } }
+        - { name: notable, in: query, description: "`true`: hanya yang gagal, ditolak, menghapus, atau butuh izin", schema: { type: boolean } }
       responses:
         "200":
           description: Daftar kejadian
@@ -1424,6 +1430,52 @@ paths:
                   data: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } }
                   meta: { $ref: "#/components/schemas/PageMeta" }
         "403": { $ref: "#/components/responses/Error" }
+  /v1/activities:
+    get:
+      tags: [audit]
+      operationId: listActivities
+      summary: Kegiatan AI, menurut tujuannya
+      description: |
+        Butuh `session:read`. Urut dari yang terakhir dimulai. Satu kegiatan adalah satu tujuan yang disebut AI, dengan jumlah
+        semua yang dilakukan untuk itu. Rinciannya di `/v1/audit?activity_id=ID`, dan bisa sudah terhapus lebih dulu.
+      parameters:
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Size" }
+        - { name: filter_date_start, in: query, schema: { type: string, format: date-time } }
+        - { name: filter_date_end, in: query, schema: { type: string, format: date-time } }
+        - { name: connection_id, in: query, schema: { type: string, format: uuid } }
+        - { name: chat_id, in: query, schema: { type: string, format: uuid } }
+        - { name: parent_id, in: query, description: Kegiatan agent yang dimulai dari kegiatan ini, schema: { type: string, format: uuid } }
+        - { name: session_id, in: query, schema: { type: string, format: uuid } }
+        - { name: task_id, in: query, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: Daftar kegiatan, tanpa `steps`
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data, meta]
+                properties:
+                  message: { type: string }
+                  data: { type: array, items: { $ref: "#/components/schemas/Activity" } }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/activities/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [audit]
+      operationId: getActivity
+      summary: Satu kegiatan AI dengan langkahnya
+      description: Butuh `session:read`.
+      responses:
+        "200":
+          description: Kegiatan
+          content:
+            application/json:
+              schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/Activity" } } }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/events:
     get:
       tags: [system]
@@ -1714,8 +1766,17 @@ paths:
       description: |
         Butuh `mcp:manage`. Untuk `server` dan `folder`, akses koneksi ditambah. Untuk `session` dan `task_list`,
         hanya objek itu yang dibuka. Untuk `handover`, kendali sesi pindah dari user ke chat itu. Untuk `account`, AI boleh
-        memakai akun itu satu kali dalam 24 jam, atau untuk satu tugas; izin koneksinya tidak berubah.
-        `409 already_decided` kalau sudah dijawab.
+        memakai akun itu satu kali dalam 24 jam, atau untuk satu tugas; izin koneksinya tidak berubah. Untuk `mcp`, MCP itu
+        ditambahkan ke akses koneksi. Untuk `mcp_call`, hanya panggilan itu yang dijalankan, persis seperti di `arguments`. Untuk
+        `mcp_pause`, AI boleh lanjut. `409 already_decided` kalau sudah dijawab.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                always: { type: boolean, default: false, description: "Untuk `mcp_call`: tool itu tidak ditanyakan lagi, yaitu aturannya menjadi `allow`" }
       responses:
         "200": { $ref: "#/components/responses/AccessRequest" }
         "403": { $ref: "#/components/responses/Error" }
@@ -1728,11 +1789,172 @@ paths:
       tags: [connections]
       operationId: denyAccessRequest
       summary: Tolak permintaan akses
-      description: Butuh `mcp:manage`. `409 already_decided` kalau sudah dijawab.
+      description: |
+        Butuh `mcp:manage`. Menolak `mcp_pause` menghentikan pekerjaannya: sesi agent diakhiri, dan aplikasi AI tidak bisa memakai
+        MCP lagi untuk tujuan itu. `409 already_decided` kalau sudah dijawab.
       responses:
         "200": { $ref: "#/components/responses/AccessRequest" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /v1/mcps:
+    get:
+      tags: [mcps]
+      operationId: listMCPs
+      summary: MCP yang terdaftar
+      description: |
+        Butuh `mcp:manage`. MCP milik user ini (`admin`: semua). Hanya koneksi milik `owner` yang bisa memakainya. Perubahannya
+        dikirim sebagai event `mcp.updated` berisi `id`.
+      responses:
+        "200":
+          description: Daftar MCP
+          content:
+            application/json:
+              schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { type: array, items: { $ref: "#/components/schemas/MCP" } } } }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [mcps]
+      operationId: createMCP
+      summary: Tambah MCP
+      description: |
+        Butuh `mcp:manage`. Jentera langsung mencobanya, dengan Streamable HTTP lalu SSE. MCP tetap ditambahkan kalau belum bisa
+        dipakai; alasannya di `status` dan `problem`. `400 bad_url`, `400 bad_header`, dan `400 mcp_is_jentera`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, url]
+              properties:
+                name: { type: string, maxLength: 100 }
+                url: { type: string, maxLength: 2000, description: "Harus `https`. Semua yang ada setelah `?` dianggap kunci, dan disimpan terenkripsi" }
+                note: { type: string, maxLength: 1000, description: "Untuk AI: kapan memakai MCP ini" }
+                header: { type: string, maxLength: 100, default: Authorization, description: Header yang membawa `key` }
+                key: { type: string, maxLength: 8000, description: "Kunci. Di `Authorization`, kunci tanpa spasi dikirim sebagai `Bearer`" }
+                client_id: { type: string, maxLength: 500, description: "Untuk login di MCP yang tidak menerima pendaftaran otomatis. Redirect URI-nya `PUBLIC_URL/koneksi/mcp/masuk`" }
+                client_secret: { type: string, maxLength: 2000 }
+      responses:
+        "201": { $ref: "#/components/responses/MCP" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+  /v1/mcps/login:
+    post:
+      tags: [mcps]
+      operationId: finishMCPLogin
+      summary: Akhir login MCP
+      description: |
+        Butuh `mcp:manage`, dan harus user yang memulai login. Dipanggil halaman web `/koneksi/mcp/masuk` dengan isi alamat yang
+        dibuka MCP itu. `404 login_expired`, `409 login_failed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [state]
+              properties:
+                state: { type: string }
+                code: { type: string, description: Kosong kalau user menolak di sana }
+                iss: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/MCP" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/mcps/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [mcps]
+      operationId: getMCP
+      summary: Detail MCP
+      description: Butuh `mcp:manage`.
+      responses:
+        "200": { $ref: "#/components/responses/MCP" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [mcps]
+      operationId: updateMCP
+      summary: Ubah MCP
+      description: |
+        Butuh `mcp:manage`, dan hanya pemiliknya (`403 not_owner`). Kunci dan login dihapus kalau `url` pindah ke host lain.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                url: { type: string, maxLength: 2000 }
+                note: { type: string, maxLength: 1000 }
+                header: { type: string, maxLength: 100 }
+                key: { type: string, maxLength: 8000, description: Kosong menghapus kuncinya }
+                client_id: { type: string, maxLength: 500 }
+                client_secret: { type: string, maxLength: 2000 }
+                changing: { $ref: "#/components/schemas/MCPRule" }
+                rules:
+                  type: object
+                  description: "Aturan per nama tool. Yang tidak disebut tidak berubah, dan teks kosong kembali ke aturan umum"
+                  additionalProperties: { type: string, enum: [allow, ask, "off", ""] }
+                call_limit: { type: [integer, "null"], minimum: 1, maximum: 1000000 }
+                restore_points: { type: boolean }
+      responses:
+        "200": { $ref: "#/components/responses/MCP" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [mcps]
+      operationId: deleteMCP
+      summary: Hapus MCP
+      description: Butuh `mcp:manage`. Kunci dan loginnya ikut terhapus, dan AI langsung tidak bisa memakainya.
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/mcps/{id}/check:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [mcps]
+      operationId: checkMCP
+      summary: Periksa MCP dan baca ulang daftar tool-nya
+      description: Butuh `mcp:manage`.
+      responses:
+        "200": { $ref: "#/components/responses/MCP" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/mcps/{id}/login:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [mcps]
+      operationId: startMCPLogin
+      summary: Mulai login MCP lewat browser
+      description: |
+        Butuh `mcp:manage`, dan hanya pemiliknya. Buka `url` di browser yang sama dalam 10 menit. `url` kosong berarti MCP itu
+        tidak meminta login. `409 login_unsupported` di workspace Lokal, `409 login_failed` kalau MCP itu tidak bisa memulai login.
+      responses:
+        "200":
+          description: Alamat untuk dibuka
+          content:
+            application/json:
+              schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { type: object, required: [url], properties: { url: { type: string } } } } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/agent-mcp/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [mcps]
+      operationId: agentMCP
+      summary: Alamat MCP untuk agent
+      description: |
+        Dipanggil Codex dan Claude Code yang dijalankan AI, bukan frontend. MCP Streamable HTTP tanpa sesi. Token-nya milik satu
+        sesi agent dan mati bersama sesi itu. Jawaban bisa lama, karena panggilan bisa menunggu izin user.
+      security: []
+      responses:
+        "200": { description: Jawaban MCP }
+        "401": { description: "Token salah, atau sesinya sudah berakhir" }
   /v1/projects:
     get:
       tags: [connections]
@@ -2459,6 +2681,11 @@ components:
       content:
         application/json:
           schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/Connection" } } }
+    MCP:
+      description: MCP
+      content:
+        application/json:
+          schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/MCP" } } }
     AccessRequest:
       description: Permintaan akses
       content:
@@ -2871,6 +3098,7 @@ components:
         - session.interrupt
         - session.terminate
         - session.end
+        - session.input
         - sudo.request
         - sudo.approve
         - sudo.deny
@@ -2897,6 +3125,13 @@ components:
         - task.retry
         - task.cancel
         - agent.start
+        - agent.prompt
+        - mcp.create
+        - mcp.update
+        - mcp.delete
+        - mcp.login
+        - mcp.call
+        - mcp.restore_point
         - ai_account.create
         - ai_account.update
         - ai_account.delete
@@ -2924,7 +3159,7 @@ components:
       enum: [success, denied, failed]
     AuditEvent:
       type: object
-      required: [id, created_at, action, outcome, actor, server, session, details, ip, request_id]
+      required: [id, created_at, action, outcome, actor, server, session, activity_id, step_id, notable, details, ip, request_id]
       properties:
         id: { type: string, format: uuid }
         created_at: { type: string, format: date-time }
@@ -2937,12 +3172,122 @@ components:
           oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
         session:
           oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+        activity_id: { type: [string, "null"], format: uuid, description: Kegiatan AI yang memuat tindakan ini }
+        step_id: { type: [string, "null"], format: uuid }
+        notable: { type: boolean, description: "Gagal, ditolak, menghapus sesuatu, atau butuh izin" }
         details:
           type: object
-          description: "Tambahan per tindakan, misalnya `command`, `reason`, `note`, atau `fields`"
+          description: |
+            Tambahan per tindakan, misalnya `command`, `reason`, `note`, atau `fields`. `mcp.call` punya `mcp`, `tool`, `arguments`
+            (dipotong, dan tanpa yang tampak seperti rahasia), `duration_ms`, dan `error`.
           additionalProperties: true
         ip: { type: string }
         request_id: { type: string }
+    ActivityTally:
+      type: object
+      description: Yang dicatat Jentera
+      required: [total, failed, notable, summary]
+      properties:
+        total: { type: integer }
+        failed: { type: integer }
+        notable: { type: integer, description: "Yang gagal, ditolak, menghapus sesuatu, atau butuh izin" }
+        summary:
+          type: array
+          description: Per jenis tindakan, terbanyak dulu
+          items:
+            type: object
+            required: [action, server, mcp, total, failed]
+            properties:
+              action: { $ref: "#/components/schemas/AuditAction" }
+              server: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+              mcp: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+              total: { type: integer }
+              failed: { type: integer }
+    Activity:
+      description: Satu tujuan AI dengan semua yang dilakukan untuk itu
+      allOf:
+        - $ref: "#/components/schemas/ActivityTally"
+        - type: object
+          required: [id, purpose, actor, connection, chat, parent, agent, step, started_at, last_at, open, ended_at]
+          properties:
+            id: { type: string, format: uuid }
+            purpose: { type: string, description: "Pernyataan AI, bukan bukti" }
+            actor: { $ref: "#/components/schemas/Ref" }
+            connection: { $ref: "#/components/schemas/Ref" }
+            chat: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+            parent:
+              description: Kegiatan yang memulai agent ini, dengan tujuannya sebagai `name`
+              oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+            agent:
+              description: null berarti dikerjakan chat itu sendiri
+              oneOf:
+                - type: object
+                  required: [provider, session, task]
+                  properties:
+                    provider: { $ref: "#/components/schemas/AIProvider" }
+                    session: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+                    task: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+                - type: "null"
+            step:
+              description: Langkah terakhir
+              oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+            started_at: { type: string, format: date-time }
+            last_at: { type: string, format: date-time }
+            open: { type: boolean, description: Masih berjalan }
+            ended_at: { type: [string, "null"], format: date-time }
+            steps:
+              type: array
+              description: "Hanya di `/v1/activities/{id}`, menurut waktu mulainya. Yang tanpa `id` berisi tindakan di luar langkah."
+              items:
+                allOf:
+                  - $ref: "#/components/schemas/ActivityTally"
+                  - type: object
+                    required: [id, name, started_at]
+                    properties:
+                      id: { type: [string, "null"], format: uuid }
+                      name: { type: string }
+                      started_at: { type: [string, "null"], format: date-time }
+    MCPRule:
+      type: string
+      enum: [allow, ask, "off"]
+      description: "`allow` langsung boleh, `ask` setiap panggilan menunggu izin user, `off` tidak terlihat oleh AI"
+    MCP:
+      type: object
+      required: [id, name, url, note, owner, auth, key_in_url, header, status, problem, checked_at, changing, call_limit, restore_points, tools, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        url: { type: string, description: Tanpa kunci di alamatnya }
+        note: { type: string }
+        owner: { $ref: "#/components/schemas/Ref" }
+        auth: { type: string, enum: [none, header, oauth], description: "Cara masuk. `none` juga untuk kunci di alamat, lihat `key_in_url`" }
+        key_in_url: { type: boolean }
+        header: { type: [string, "null"], description: Header yang membawa kunci }
+        status:
+          type: string
+          enum: [ready, login_needed, failed]
+          description: "`login_needed`: panggil `/v1/mcps/{id}/login`, atau isi kunci. `failed`: alasannya di `problem`"
+        problem: { type: [string, "null"] }
+        checked_at: { type: [string, "null"], format: date-time }
+        changing:
+          description: Aturan untuk tool yang tidak menyatakan bahwa ia hanya membaca
+          $ref: "#/components/schemas/MCPRule"
+        call_limit: { type: [integer, "null"], description: "Setelah panggilan sebanyak ini untuk satu tujuan, AI dijeda sampai user menjawab. null berarti tanpa batas." }
+        restore_points: { type: [boolean, "null"], description: "Menyimpan versi file sebelum perubahan pertama. null berarti MCP ini tidak mendukungnya." }
+        tools:
+          type: array
+          items:
+            type: object
+            required: [name, title, description, read_only, destructive, rule, chosen]
+            properties:
+              name: { type: string }
+              title: { type: string }
+              description: { type: string }
+              read_only: { type: boolean, description: "Menurut MCP itu, jadi bisa salah" }
+              destructive: { type: boolean, description: "Menurut MCP itu, jadi bisa salah" }
+              rule: { $ref: "#/components/schemas/MCPRule" }
+              chosen: { type: boolean, description: Dipilih user untuk tool ini }
+        created_at: { type: string, format: date-time }
     ConnectionCapability:
       type: string
       description: |
@@ -2966,9 +3311,11 @@ components:
         capabilities: { type: array, items: { $ref: "#/components/schemas/ConnectionCapability" } }
         all_accounts: { type: boolean, default: true, description: "Semua akun AI yang boleh dipakai user ini" }
         account_ids: { type: array, description: "Diabaikan kalau `all_accounts` true", items: { type: string, format: uuid } }
+        all_mcps: { type: boolean, default: false, description: "Semua MCP milik pemilik koneksi, termasuk yang ditambahkan nanti" }
+        mcp_ids: { type: array, description: "Diabaikan kalau `all_mcps` true", items: { type: string, format: uuid } }
     ConnectionAccess:
       type: object
-      required: [all_servers, servers, folders, capabilities, all_accounts, accounts]
+      required: [all_servers, servers, folders, capabilities, all_accounts, accounts, all_mcps, mcps]
       properties:
         all_servers: { type: boolean }
         servers: { type: array, items: { $ref: "#/components/schemas/Ref" } }
@@ -2976,6 +3323,8 @@ components:
         capabilities: { type: array, items: { $ref: "#/components/schemas/ConnectionCapability" } }
         all_accounts: { type: boolean }
         accounts: { type: array, items: { $ref: "#/components/schemas/Ref" } }
+        all_mcps: { type: boolean }
+        mcps: { type: array, items: { $ref: "#/components/schemas/Ref" } }
     App:
       type: object
       description: Aplikasi AI. Nama berasal dari aplikasi itu sendiri dan bisa ditiru, jadi selalu tampilkan `host` bersamanya.
@@ -3014,23 +3363,30 @@ components:
         expires_at: { type: string, format: date-time }
     AccessRequest:
       type: object
-      required: [id, connection, chat, kind, server, folder, session, task_list, account, task, reason, status, decided_by, decided_at, created_at]
+      required: [id, connection, chat, kind, server, folder, session, task_list, account, task, mcp, tool, arguments, purpose, step, reason, status, decided_by, decided_at, created_at]
       properties:
         id: { type: string, format: uuid }
         connection: { $ref: "#/components/schemas/Ref" }
         chat: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         kind:
           type: string
-          enum: [server, folder, session, task_list, handover, account]
+          enum: [server, folder, session, task_list, handover, account, mcp, mcp_call, mcp_pause]
           description: |
             `account` berarti AI mau memakai `account` sekali, di `server` dan `folder`, untuk `task` kalau ada. Permintaan ini
-            muncul untuk akun dengan `ask_first`.
+            muncul untuk akun dengan `ask_first`. `mcp` berarti koneksi itu mau memakai `mcp`. `mcp_call` satu panggilan `tool` dengan
+            `arguments` itu, dan `mcp_pause` pertanyaan apakah AI yang muter-muter boleh lanjut, dengan alasan dari Jentera di `reason`.
+            Di keduanya, `session` adalah agent yang meminta, atau null kalau chat itu sendiri.
         server: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         folder: { type: [string, "null"] }
         session: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         task_list: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         account: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         task: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        mcp: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        tool: { type: [string, "null"] }
+        arguments: { type: [string, "null"], description: "Isi panggilan sebagai JSON, lengkap. null setelah dijawab atau dipakai." }
+        purpose: { type: [string, "null"], description: "Yang sedang dikerjakan AI, menurut AI itu sendiri" }
+        step: { type: [string, "null"] }
         reason: { type: string, description: "Pernyataan AI, bukan bukti" }
         status:
           type: string
@@ -3113,7 +3469,7 @@ components:
       enum: [queued, running, waiting_input, waiting_login, checking, review, done, failed, cancelled]
     Task:
       type: object
-      required: [id, list_id, title, instructions, criteria, check_command, server, working_directory, branch, provider, account, account_reason, backup_account, model, model_used, model_reason, effort, max_minutes, depends_on, status, waiting_for, attempt, session, summary, links, error, check, usage, position, started_at, ended_at, created_at]
+      required: [id, list_id, title, instructions, criteria, check_command, server, working_directory, branch, provider, account, account_reason, backup_account, model, model_used, model_reason, effort, mcps, max_minutes, depends_on, status, waiting_for, attempt, session, summary, links, error, check, usage, position, started_at, ended_at, created_at]
       properties:
         id: { type: string, format: uuid }
         list_id: { type: string, format: uuid }
@@ -3135,6 +3491,7 @@ components:
         model_used: { type: [string, "null"], description: Yang benar-benar dipakai menurut CLI }
         model_reason: { type: string }
         effort: { type: [string, "null"] }
+        mcps: { type: array, items: { $ref: "#/components/schemas/Ref" }, description: MCP dari pusat MCP yang boleh dipakai agent tugas ini }
         max_minutes: { type: integer, description: Batas waktu agent bekerja tanpa jeda }
         depends_on: { type: array, items: { type: string, format: uuid }, description: Tugas di daftar yang sama yang harus `done` dulu }
         status: { $ref: "#/components/schemas/TaskStatus" }
@@ -3311,7 +3668,7 @@ components:
         created_at: { type: string, format: date-time }
     AIRun:
       type: object
-      required: [id, session, server, provider, account, model, model_used, effort, state, chat, task, started_by, usage, started_at, ended_at]
+      required: [id, session, server, provider, account, model, model_used, effort, state, chat, task, mcps, started_by, usage, started_at, ended_at]
       properties:
         id: { type: string, format: uuid }
         session: { $ref: "#/components/schemas/Ref" }
@@ -3330,6 +3687,7 @@ components:
           enum: [starting, working, waiting_input, idle, logged_out, limited, finished, failed, unknown]
         chat: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         task: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
+        mcps: { type: array, items: { $ref: "#/components/schemas/Ref" }, description: MCP dari pusat MCP yang boleh dipakai agent ini }
         started_by: { $ref: "#/components/schemas/Ref" }
         usage: { oneOf: [{ $ref: "#/components/schemas/AIUsage" }, { type: "null" }] }
         started_at: { type: string, format: date-time }

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/alphanusa/public_jentera_be/core"
 )
 
 // What a list can be.
@@ -46,6 +48,7 @@ type ListRecord struct {
 	ID             uuid.UUID
 	ConnectionID   uuid.UUID
 	ChatID         uuid.UUID
+	ActivityID     *uuid.UUID // of the chat, for which the tasks are (package audit)
 	IdempotencyKey *string
 	Title          string
 	Status         string
@@ -91,6 +94,7 @@ type Record struct {
 	Model             string
 	ModelReason       string
 	Effort            *string
+	MCPs              []core.Ref  `gorm:"column:mcps;serializer:json"` // of the hub, that its agent may use
 	MaxMinutes        int         // that an agent may work without a pause
 	DependsOn         []uuid.UUID `gorm:"serializer:json"`
 	Status            string
