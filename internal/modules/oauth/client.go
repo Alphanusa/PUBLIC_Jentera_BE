@@ -6,13 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -37,40 +34,9 @@ const (
 	documentSize    = 64 << 10
 )
 
-// notPublic are address ranges that netip does not call private but that still lead
-// into someone's own network, or hide another address.
-var notPublic = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("2001::/32"),
-}
-
-func public(ip netip.Addr) bool {
-	ip = ip.Unmap()
-	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !slices.ContainsFunc(notPublic, func(p netip.Prefix) bool { return p.Contains(ip) })
-}
-
 // NewDocumentClient returns the HTTP client that reads the description of an app from
-// an address that anyone can send. It connects to public addresses only, checked after
-// the name was resolved, and follows no redirect.
-func NewDocumentClient() *http.Client {
-	dialer := &net.Dialer{Timeout: documentTimeout, Control: func(_, address string, _ syscall.RawConn) error {
-		ip, err := netip.ParseAddrPort(address)
-		if err != nil {
-			return err
-		}
-		if !public(ip.Addr()) {
-			return fmt.Errorf("%s is not a public address", ip.Addr())
-		}
-		return nil
-	}}
-	return &http.Client{
-		Timeout: documentTimeout,
-		// No Proxy: a proxy would resolve the name itself, past the check above.
-		Transport:     &http.Transport{DialContext: dialer.DialContext, TLSHandshakeTimeout: documentTimeout, DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-}
+// an address that anyone can send.
+func NewDocumentClient() *http.Client { return core.PublicClient(documentTimeout, false) }
 
 // client returns the app with this client_id: an address of its description, or the id
 // it got when it registered itself.

@@ -118,6 +118,18 @@ type Record struct {
 // Over reports whether nothing more happens to the task by itself.
 func (t *Record) Over() bool { return t.Status == Done || t.Status == Cancelled || t.Status == Failed }
 
+// Moves reports whether the task goes on without the AI that made it: it runs, or waits for
+// something else than an earlier task.
+func (t *Record) Moves() bool {
+	switch t.Status {
+	case Running, WaitingInput, WaitingLogin, Checking:
+		return true
+	case Queued:
+		return t.WaitingFor == nil || *t.WaitingFor != ForTasks
+	}
+	return false
+}
+
 // Filter narrows a list of lists; a zero field matches every list.
 type Filter struct {
 	ConnectionID uuid.UUID

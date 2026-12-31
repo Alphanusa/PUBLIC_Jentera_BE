@@ -30,6 +30,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
+	"github.com/alphanusa/public_jentera_be/core/wake"
 )
 
 // maxWait is how long one call may wait. Apps and proxies give up after 30 to 60 seconds.
@@ -61,6 +62,7 @@ type Deps struct {
 	AI          *ai.Service
 	Tasks       *task.Service
 	MCPs        *mcphub.Service
+	Wake        *wake.Service
 	Audit       *audit.Service
 	AuditLog    AuditLog
 	Name        string // of this Jentera
@@ -83,7 +85,12 @@ type Server struct {
 
 func New(deps Deps) *Server {
 	s := &Server{Deps: deps, once: map[string]*answer{}}
-	s.sdk = sdk.NewServer(&sdk.Implementation{Name: "jentera", Title: "Jentera " + deps.Name, Version: deps.Version}, &sdk.ServerOptions{Instructions: instructions})
+	can := &sdk.ServerCapabilities{}
+	can.AddExtension(tasksExtension, nil)
+	if s.events() {
+		can.AddExtension(eventsExtension, nil)
+	}
+	s.sdk = sdk.NewServer(&sdk.Implementation{Name: "jentera", Title: "Jentera " + deps.Name, Version: deps.Version}, &sdk.ServerOptions{Instructions: instructions, Capabilities: can})
 	s.addContext()
 	s.addServers()
 	s.addSessions()
@@ -93,6 +100,7 @@ func New(deps Deps) *Server {
 	s.addTasks()
 	s.addReviews()
 	s.addHub()
+	s.addWake()
 	return s
 }
 
@@ -105,8 +113,9 @@ const instructions = `Jentera runs terminals, commands, and AI coding agents on 
 5. A user can take control of a session at any time. Then wait, or use request_handover.
 6. Divide larger work into small tasks with create_tasks. You choose the account and model of each from list_ai_accounts and list_models; nothing is chosen or replaced for you. When an account hits a limit, decide yourself what to do.
 7. When a tool says that AI is stopped, stop, and tell the user.
-8. list_mcps shows other MCP servers that you may use through Jentera. For work with many calls, such as a design in Penpot, give the server to an agent with mcps of start_agent or create_tasks. It calls the server itself, so nothing of it passes through you.
-9. Keep all work in one place, unless the user or existing work says otherwise. list_servers shows the project_folder of each server, and register_controller the work_folder of this chat inside it. Leave working_directory empty to start in that work folder; Jentera makes it.
+8. After you start agents or tasks, call wait_for_work instead of asking for their state again and again. Your app may run it in the background and wake this chat when something is ready. If your app can subscribe to MCP events, as ChatGPT can, offer the user once per chat to subscribe this chat to work.ready with its controller_id, before the work starts.
+9. list_mcps shows other MCP servers that you may use through Jentera. For work with many calls, such as a design in Penpot, give the server to an agent with mcps of start_agent or create_tasks. It calls the server itself, so nothing of it passes through you.
+10. Keep all work in one place, unless the user or existing work says otherwise. list_servers shows the project_folder of each server, and register_controller the work_folder of this chat inside it. Leave working_directory empty to start in that work folder; Jentera makes it.
    - A git repository gets its own folder in the work folder: <work_folder>/<repository>. Before you clone, look whether it is there already, with get_work_context and in the work folder, and use that one.
    - Notes go to <work_folder>/catatan, never into a repository that did not ask for them.
    - Docker compose files stay in their repository. Without one they go to <work_folder>/<service>.
@@ -148,9 +157,9 @@ func (s *Server) Serve(ctx context.Context, stream io.ReadWriteCloser) error {
 }
 
 // grant returns what the app behind a request may do.
-func (s *Server) grant(ctx context.Context, req *sdk.CallToolRequest) (*connection.Grant, error) {
-	if req.Extra != nil && req.Extra.TokenInfo != nil {
-		return req.Extra.TokenInfo.Extra["grant"].(*connection.Grant), nil
+func (s *Server) grant(ctx context.Context, req request) (*connection.Grant, error) {
+	if extra := req.GetExtra(); extra != nil && extra.TokenInfo != nil {
+		return extra.TokenInfo.Extra["grant"].(*connection.Grant), nil
 	}
 	name := ""
 	if app := req.ClientInfo(); app != nil {

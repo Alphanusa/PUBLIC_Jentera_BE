@@ -190,6 +190,7 @@ type RunFilter struct {
 	Active     *bool
 	SessionIDs []uuid.UUID
 	TaskIDs    []uuid.UUID
+	ChatID     uuid.UUID
 	MCPToken   []byte // its hash
 }
 

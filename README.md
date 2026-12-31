@@ -159,6 +159,7 @@ core/                 Inti: semua yang tidak butuh HTTP, login, atau database te
 ├── action/           Command tanpa terminal dan catatan langkah AI
 ├── ai/               Akun Codex dan Claude Code, login, limit, dan agent yang berjalan
 ├── task/             Tugas dari AI yang memimpin, dan antreannya
+├── wake/             Kabar untuk chat yang pekerjaannya siap, dan webhook-nya
 ├── audit/            Catatan audit
 └── permission/       Nama permission
 local/                Workspace Lokal: Jentera di dalam aplikasi desktop, satu user tanpa login

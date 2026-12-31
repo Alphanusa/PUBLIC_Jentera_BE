@@ -204,6 +204,9 @@ func (r *Repository) runs(ctx context.Context, filter ai.RunFilter) *gorm.DB {
 	if filter.TaskIDs != nil {
 		query = query.Where("task_id IN ?", filter.TaskIDs)
 	}
+	if filter.ChatID != uuid.Nil {
+		query = query.Where("chat_id = ?", filter.ChatID)
+	}
 	if filter.MCPToken != nil {
 		query = query.Where("mcp_token_hash = ?", filter.MCPToken)
 	}

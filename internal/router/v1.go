@@ -27,6 +27,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
+	"github.com/alphanusa/public_jentera_be/core/wake"
 	"github.com/alphanusa/public_jentera_be/internal/common"
 	"github.com/alphanusa/public_jentera_be/internal/common/types"
 	actioncontroller "github.com/alphanusa/public_jentera_be/internal/modules/action/controller"
@@ -62,6 +63,7 @@ import (
 	taskrepo "github.com/alphanusa/public_jentera_be/internal/modules/task/repository"
 	terminalcontroller "github.com/alphanusa/public_jentera_be/internal/modules/terminal/controller"
 	terminalrepo "github.com/alphanusa/public_jentera_be/internal/modules/terminal/repository"
+	wakerepo "github.com/alphanusa/public_jentera_be/internal/modules/wake/repository"
 )
 
 // RouterV1 builds every module and registers its routes under /v1.
@@ -139,15 +141,35 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 			m.MCPs.Ended(ctx, r)
 		}
 	})
+	m.Wake = wake.New(wake.Deps{Repo: wakerepo.New(deps.DB), Vault: deps.Vault, Stopped: func() bool { return m.Emergency.Check() != nil }, Local: common.IsDevelopment(),
+		Allowed: func(ctx context.Context, id uuid.UUID) error {
+			g, err := connections.Look(ctx, id)
+			if err != nil {
+				return err
+			}
+			return g.Active()
+		}})
+	m.AI.OnRun(func(ctx context.Context, r *ai.RunRecord) {
+		if n, ok := runNotice(r); ok {
+			m.Wake.Add(ctx, n)
+		}
+	})
 	m.Tasks = task.New(task.Deps{Repo: taskrepo.New(deps.DB), AI: m.AI, Terminals: m.Terminals, Servers: m.Servers, Actions: m.Actions, Connections: connections,
 		Emergency: m.Emergency, Audit: m.Audit, Events: m.hub, MCPs: m.MCPs.ForAgent, Notify: func(ctx context.Context, ownerID uuid.UUID, l *task.ListRecord, t *task.Record) {
-			setup.notify(ctx, taskNotification(ownerID, l, t))
+			if n, ok := taskNotice(ctx, l, t); ok {
+				m.Wake.Add(ctx, n)
+			}
+			byPerson := core.Actor(ctx).ID != uuid.Nil && core.ViaFrom(ctx).Connection.ID == uuid.Nil
+			if t != nil || !byPerson { // who ends a list in the web app knows that
+				setup.notify(ctx, taskNotification(ownerID, l, t))
+			}
 		}})
 	m.AI.Queued(taskrepo.New(deps.DB).Queued)
 	m.Emergency.OnStop(m.Tasks)
 	connections.OnRevoked(func(ctx context.Context, id uuid.UUID) {
 		m.Tasks.ConnectionEnded(ctx, id)
 		m.Actions.StopConnection(id)
+		m.Wake.ConnectionEnded(ctx, id)
 	})
 	m.AI.Chats(connectionRepo.ChatAccounts)
 
@@ -161,7 +183,7 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 // toolDeps returns what the MCP tools need, except what knows the apps.
 func toolDeps(deps Deps, setup setup, m *Modules, connections *connection.Service) mcp.Deps {
 	return mcp.Deps{Files: m.files, Connections: connections, Servers: m.Servers, Terminals: m.Terminals, Sessions: terminalrepo.New(deps.DB).Recent,
-		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, Tasks: m.Tasks, MCPs: m.MCPs, AuditLog: auditrepo.New(deps.DB).OfConnection,
+		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, Tasks: m.Tasks, MCPs: m.MCPs, Wake: m.Wake, AuditLog: auditrepo.New(deps.DB).OfConnection,
 		Audit: m.Audit, Name: setup.name, Version: api.Version(), URL: setup.publicURL,
 		LoginWanted: func(ctx context.Context, userID, accountID uuid.UUID, what, page string) {
 			setup.notify(ctx, pushservice.Notification{UserID: userID, Kind: pushservice.KindAILogin, ID: accountID, Title: "AI meminta login akun", Body: what, Path: page})
@@ -253,6 +275,39 @@ func notifyRun(ctx context.Context, setup setup, r *ai.RunRecord) {
 		return
 	}
 	setup.notify(ctx, n)
+}
+
+// runNotice tells the chat that started an agent that it needs the chat. Tasks tell of
+// their agents themselves.
+func runNotice(r *ai.RunRecord) (wake.Notice, bool) {
+	if r.TaskID != nil || r.ChatID == nil || r.ConnectionID == nil || r.SessionID == nil {
+		return wake.Notice{}, false
+	}
+	switch r.State {
+	case ai.WaitingInput, ai.Limited, ai.LoggedOut, ai.Failed:
+	case ai.Idle:
+		if r.Turns == 0 {
+			return wake.Notice{}, false
+		}
+	case ai.Unknown: // a PC tells of an agent only that it ended
+		if r.EndedAt == nil || r.Turns > 0 {
+			return wake.Notice{}, false
+		}
+	default:
+		return wake.Notice{}, false
+	}
+	return wake.Notice{ConnectionID: *r.ConnectionID, ChatID: *r.ChatID, About: wake.Agent, ObjectID: *r.SessionID, Title: r.SessionName, Status: r.State, CreatedAt: r.StateAt}, true
+}
+
+// taskNotice tells the chat that made a list the same as taskNotification tells the user,
+// unless the chat itself did it.
+func taskNotice(ctx context.Context, l *task.ListRecord, t *task.Record) (wake.Notice, bool) {
+	n := wake.Notice{ConnectionID: l.ConnectionID, ChatID: l.ChatID, About: wake.TaskList, ObjectID: l.ID, Title: l.Title, Status: l.Status, CreatedAt: time.Now()}
+	if t != nil {
+		n.About, n.ObjectID, n.ListID, n.Title, n.Status = wake.Task, t.ID, &l.ID, t.Title, t.Status
+	}
+	by := core.ViaFrom(ctx).Chat
+	return n, by == nil || by.ID != l.ChatID
 }
 
 // taskNotification tells the owner of a list what a task waits for. Without a task the

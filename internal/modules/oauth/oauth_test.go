@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"net/url"
 	"strings"
 	"testing"
@@ -331,11 +330,5 @@ func TestClientDocument(t *testing.T) {
 	f.svc.documents = NewDocumentClient()
 	if _, err := f.svc.client(f.ctx, app.URL+"/app.json"); !errors.Is(err, errAppUnreachable) || !strings.Contains(err.Error(), "not a public address") {
 		t.Errorf("a private address: %v", err)
-	}
-	for ip, want := range map[string]bool{"1.1.1.1": true, "10.0.0.1": false, "169.254.169.254": false, "::ffff:127.0.0.1": false, "100.64.0.1": false,
-		"fd00::1": false, "64:ff9b::a00:1": false, "2606:4700::1111": true, "0.0.0.0": false} {
-		if public(netip.MustParseAddr(ip)) != want {
-			t.Errorf("public(%s) = %v", ip, !want)
-		}
 	}
 }
