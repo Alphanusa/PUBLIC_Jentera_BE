@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"regexp"
 	"strconv"
@@ -91,6 +92,7 @@ for dir in "$HOME"/.jentera/ai/*/; do
 done
 exit 0`
 
+// Without "exit 0", a computer where no account has a folder yet would count as a failure.
 const lookWindows = `
 "home` + "`t" + `$HOME"
 $env:PATH = "$HOME\.local\bin;$env:PATH"
@@ -100,7 +102,8 @@ foreach ($name in 'codex', 'claude') {
 }
 if (Test-Path "$HOME\.codex") { "own` + "`t" + `codex" }
 if ((Test-Path "$HOME\.claude") -or (Test-Path "$HOME\.claude.json")) { "own` + "`t" + `claude" }
-Get-ChildItem "$HOME\.jentera\ai" -Directory -ErrorAction SilentlyContinue | ForEach-Object { "folder` + "`t" + `$($_.Name)" }`
+Get-ChildItem "$HOME\.jentera\ai" -Directory -ErrorAction SilentlyContinue | ForEach-Object { "folder` + "`t" + `$($_.Name)" }
+exit 0`
 
 func lookAt(ctx context.Context, conn Runner, platform string) (*survey, error) {
 	script := look
@@ -243,6 +246,18 @@ func (t *tail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// exitError tells how a command failed.
+func exitError(code int, stderr *tail) error {
+	why := strings.TrimSpace(stderr.String())
+	if why == "" {
+		why = "no error message"
+	}
+	if code > math.MaxInt32 { // Windows has no negative codes: -1 comes as 4294967295
+		code -= 1 << 32
+	}
+	return fmt.Errorf("exit code %d: %s", code, why)
+}
+
 // output runs a command to its end and returns what it wrote.
 func output(ctx context.Context, conn Runner, in server.ExecInput) (string, error) {
 	var stdout bytes.Buffer
@@ -252,7 +267,7 @@ func output(ctx context.Context, conn Runner, in server.ExecInput) (string, erro
 		return "", err // a command that ctx cut off may still be writing to stdout
 	}
 	if code != 0 {
-		err = fmt.Errorf("exit code %d: %s", code, strings.TrimSpace(stderr.String()))
+		err = exitError(code, &stderr)
 	}
 	return stdout.String(), err
 }
@@ -287,7 +302,7 @@ func talk(ctx context.Context, conn Runner, in server.ExecInput, input <-chan st
 		var stderr tail
 		code, err := conn.Exec(ctx, in, stdout, &stderr)
 		if err == nil && code != 0 {
-			err = fmt.Errorf("exit code %d: %s", code, strings.TrimSpace(stderr.String()))
+			err = exitError(code, &stderr)
 		}
 		_ = stdout.Close()
 		_ = stdin.Close()
