@@ -29,6 +29,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/mcphub"
 	"github.com/alphanusa/public_jentera_be/core/role"
 	"github.com/alphanusa/public_jentera_be/core/server"
+	"github.com/alphanusa/public_jentera_be/core/skill"
 	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 	"github.com/alphanusa/public_jentera_be/core/wake"
@@ -63,6 +64,7 @@ type Deps struct {
 	AI          *ai.Service
 	Tasks       *task.Service
 	MCPs        *mcphub.Service
+	Skills      *skill.Service
 	Wake        *wake.Service
 	Audit       *audit.Service
 	AuditLog    AuditLog
@@ -101,6 +103,7 @@ func New(deps Deps) *Server {
 	s.addTasks()
 	s.addReviews()
 	s.addHub()
+	s.addSkills()
 	s.addWake()
 	return s
 }

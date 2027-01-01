@@ -232,11 +232,20 @@ func testLocalApps(t *testing.T, me *browser, jentera *local.Jentera, asked, tol
 	}
 	me.ok("POST", "/v1/sessions/"+mine+"/terminate", nil)
 
+	// A skill is there for the chat after the user agreed.
+	a.use("save_skill", object{"controller_id": chat, "name": "commit", "about": "Pesan commit", "text": "Pendek.", "reason": "uji", "files": []object{{"path": "a.sh", "text": "true"}}})
+	waiting := me.ok("GET", "/v1/skills", nil).object(t)["skills"].([]any)[0].(object)
+	commit := "/v1/skills/" + waiting["id"].(string)
+	me.ok("PUT", commit, object{"name": "commit", "about": "Pesan commit", "needs": "", "worker": "chosen", "leader": true, "content": me.ok("GET", commit, nil).object(t)["proposed"]})
+	if o := a.use("get_skills", object{"name": "commit"}); waiting["active"] != false || o["text"] != "Pendek." || o["waits_for_user"] != nil || len(o["files"].([]any)) != 1 {
+		t.Errorf("the skill = %v, before %v", o, waiting)
+	}
+
 	// The queue goes on by itself.
 	claude := ready(t, me, server, "claude")
 	task := func(title, check string, after ...string) object {
 		return object{"key": title, "title": title, "account_id": claude, "model": "sonnet", "server_id": server, "working_directory": "/tmp/uji-lokal",
-			"instructions": "TULIS " + title, "check_command": check, "depends_on": after}
+			"instructions": "TULIS " + title, "check_command": check, "depends_on": after, "skills": []string{"commit"}}
 	}
 	list := a.use("create_tasks", object{"controller_id": chat, "title": "Uji lokal", "idempotency_key": "lokal",
 		"tasks": []object{task("satu", "test -f hasil.txt"), task("dua", "true", "satu")}})["task_list_id"].(string)

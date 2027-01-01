@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/alphanusa/public_jentera_be/core/server"
 )
 
@@ -85,5 +87,19 @@ func TestMachine(t *testing.T) {
 				t.Errorf("%s: %q is in %s", test.name, text, got)
 			}
 		}
+	}
+}
+
+func TestSkillGuide(t *testing.T) {
+	windows := program{provider: Claude, platform: server.PlatformWindows}
+	dir := windows.skillsAt(`C:\Users\a`, uuid.Nil)
+	got := windows.skillGuide(dir, []Skill{{Name: "satu", About: "Pertama.", Always: true}, {Name: "dua", About: "Kedua.", Needs: "Python 3", Files: make([]SkillFile, 2)}})
+	want := "\nRead these guides of the user before you start, and follow them in the whole task:\n- satu: Pertama. File: " + dir + `\satu\SKILL.md` +
+		"\n\nYour leader chose these guides of the user for the task. Read one when you come to the work that it is for:\n- dua: Kedua. Needs: Python 3 File: " + dir + `\dua\SKILL.md` + "\nA path in a guide"
+	if !strings.HasPrefix(got, want) || !strings.HasPrefix(dir, `C:\Users\a\.jentera\runs\`) {
+		t.Errorf("guide = %s\nwant %s", got, want)
+	}
+	if none := windows.skillGuide(dir, nil); none != "" {
+		t.Errorf("without skills: %s", none)
 	}
 }

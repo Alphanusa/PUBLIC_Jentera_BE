@@ -49,6 +49,8 @@ tags:
     description: Pusat MCP, yaitu MCP dari luar yang dipakai leader dan agent lewat Jentera
   - name: git
     description: Login git untuk semua terminal dan agent, lewat GitHub App milik user
+  - name: skills
+    description: Skill milik user untuk leader dan agent
   - name: tasks
     description: Tugas yang dibagi AI ke Codex dan Claude Code
   - name: ai
@@ -2050,6 +2052,158 @@ paths:
         "200": { $ref: "#/components/responses/GitApp" }
         "404": { $ref: "#/components/responses/Error" }
         "502": { $ref: "#/components/responses/Error" }
+  /v1/skills:
+    get:
+      tags: [skills]
+      operationId: listSkills
+      summary: Skill milik user ini, dan panduan peran bawaan
+      description: |
+        Butuh `mcp:manage`. Skill milik user lain tidak pernah terlihat, juga untuk `admin`. Isi filenya ada di
+        `GET /v1/skills/{id}`. Perubahannya dikirim sebagai event `skill.updated` berisi `id`.
+      responses:
+        "200":
+          description: Daftar skill, urut nama
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data]
+                properties:
+                  message: { type: string }
+                  data:
+                    type: object
+                    required: [skills, roles]
+                    properties:
+                      skills: { type: array, items: { $ref: "#/components/schemas/Skill" } }
+                      roles:
+                        type: object
+                        description: Panduan bawaan Jentera, yang tidak bisa diubah
+                        required: [leader, worker]
+                        properties:
+                          leader: { type: string }
+                          worker: { type: string }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [skills]
+      operationId: createSkill
+      summary: Tambah skill
+      description: Butuh `mcp:manage`. Skill langsung aktif. `409 name_taken`, atau `409 too_many_skills` kalau sudah ada 50.
+      requestBody: { $ref: "#/components/requestBodies/Skill" }
+      responses:
+        "201": { $ref: "#/components/responses/Skill" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/skills/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [skills]
+      operationId: getSkill
+      summary: Satu skill dengan semua filenya
+      description: Butuh `mcp:manage`.
+      responses:
+        "200": { $ref: "#/components/responses/Skill" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [skills]
+      operationId: updateSkill
+      summary: Ubah skill, atau setujui usulan leader
+      description: |
+        Butuh `mcp:manage`. Semua isian wajib dikirim. Yang dikirim menjadi isi skill, dan usulannya dihapus. Jadi menyetujui
+        usulan berarti mengirim isi usulan yang dilihat user, boleh dengan perubahan. Agent yang sedang berjalan tetap memakai
+        isi lama.
+      requestBody: { $ref: "#/components/requestBodies/Skill" }
+      responses:
+        "200": { $ref: "#/components/responses/Skill" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [skills]
+      operationId: deleteSkill
+      summary: Hapus skill
+      description: Butuh `mcp:manage`. Tugas yang masih antre dan memilih skill ini dimulai tanpa skill itu.
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/skills/{id}/enabled:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    put:
+      tags: [skills]
+      operationId: enableSkill
+      summary: Nonaktifkan skill, atau aktifkan lagi
+      description: |
+        Butuh `mcp:manage`. Skill yang nonaktif tetap tersimpan, tetapi tidak terlihat oleh leader maupun agent, dan leader tidak
+        bisa mengusulkan perubahannya. Tugas yang masih antre dan memilih skill ini dimulai tanpa skill itu.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [enabled], properties: { enabled: { type: boolean } } }
+      responses:
+        "200": { $ref: "#/components/responses/Skill" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/skills/{id}/files/content:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [skills]
+      operationId: readSkillFile
+      summary: Baca satu file skill, untuk editor di komputer user
+      description: |
+        Butuh `mcp:manage`. Isi mentah, selalu `application/octet-stream`, dengan `ETag` yang dikirim balik lewat `If-Match` saat
+        menyimpan. Hanya untuk skill yang aktif, bukan usulan.
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string }, description: "`SKILL.md`, atau path dari `content.files`" }
+      responses:
+        "200":
+          description: Isi file
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/octet-stream: { schema: { type: string, format: binary } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [skills]
+      operationId: writeSkillFile
+      summary: Ganti isi satu file skill
+      description: |
+        Butuh `mcp:manage`. Filenya harus sudah ada di skill. `If-Match` berisi `ETag` dari saat membaca, atau `*` untuk menimpa apa
+        pun isinya. `409 file_changed` kalau isinya sudah berubah. Usulan leader tetap menunggu. Jawabannya membawa `ETag` yang baru.
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string }, description: "`SKILL.md`, atau path dari `content.files`" }
+        - { name: If-Match, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream: { schema: { type: string, format: binary } }
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /v1/skills/{id}/proposal:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    delete:
+      tags: [skills]
+      operationId: rejectSkillProposal
+      summary: Tolak usulan leader
+      description: Butuh `mcp:manage`. Skill yang belum pernah disetujui ikut terhapus. `409 no_proposal` kalau usulannya sudah tidak ada.
+      responses:
+        "200": { $ref: "#/components/responses/Message" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /v1/agent-mcp/{id}:
     parameters:
       - $ref: "#/components/parameters/Id"
@@ -2712,6 +2866,35 @@ components:
     Id: { name: id, in: path, required: true, schema: { type: string, format: uuid } }
     Page: { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
     Size: { name: size, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 10 } }
+  requestBodies:
+    Skill:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [name, about, needs, worker, leader, content]
+            properties:
+              name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,63}$" }
+              about: { type: string, maxLength: 1024 }
+              needs: { type: string, maxLength: 500 }
+              worker: { $ref: "#/components/schemas/SkillWorker" }
+              leader: { type: boolean }
+              content:
+                type: object
+                description: Paling banyak 200 file, dan 2 MB untuk semuanya
+                required: [text, files]
+                properties:
+                  text: { type: string, description: Paling besar 64 KB }
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      required: [path]
+                      properties:
+                        path: { type: string, maxLength: 200, description: "Path di dalam folder skill, seperti `scripts/check.sh`" }
+                        text: { type: string }
+                        data: { type: string, format: byte, description: "Untuk file yang bukan teks, sebagai ganti `text`" }
   responses:
     Message:
       description: Berhasil
@@ -2800,6 +2983,11 @@ components:
       content:
         application/json:
           schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/GitApp" } } }
+    Skill:
+      description: Skill
+      content:
+        application/json:
+          schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { $ref: "#/components/schemas/SkillDetail" } } }
     AccessRequest:
       description: Permintaan akses
       content:
@@ -3244,6 +3432,13 @@ components:
         - git.connect
         - git.disconnect
         - git.token
+        - skill.create
+        - skill.update
+        - skill.delete
+        - skill.enable
+        - skill.disable
+        - skill.propose
+        - skill.reject
         - ai_account.create
         - ai_account.update
         - ai_account.delete
@@ -3477,6 +3672,71 @@ components:
         callback_local: { type: boolean, description: "Kembali ke `localhost`, jadi identitas aplikasinya tidak bisa dipastikan" }
         existing: { type: array, description: Koneksi milik user ini dari aplikasi yang sama. Tawarkan memperbarui atau membuat baru., items: { $ref: "#/components/schemas/Connection" } }
         expires_at: { type: string, format: date-time }
+    SkillWorker:
+      type: string
+      description: |
+        Kapan agent yang dimulai leader mendapat skill ini. `chosen` kalau leader memilihnya untuk tugas itu, `always` di setiap tugas,
+        `never` tidak pernah.
+      enum: [chosen, always, never]
+    Skill:
+      type: object
+      required: [id, name, about, needs, worker, leader, enabled, active, scripts, proposal, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, description: Juga nama foldernya di server }
+        about: { type: string, description: "Kegunaannya dalam satu kalimat. Hanya ini, `needs`, dan namanya yang masuk konteks AI sebelum skill dibaca, paling banyak 300 karakter." }
+        needs: { type: string, description: "Yang harus ada di server, misalnya Python 3 atau Linux. Boleh kosong." }
+        worker: { $ref: "#/components/schemas/SkillWorker" }
+        leader: { type: boolean, description: Leader juga melihat nama dan kegunaannya di setiap chat baru }
+        enabled: { type: boolean, description: "`false` kalau user menonaktifkannya. AI tidak melihatnya sama sekali." }
+        active: { type: boolean, description: "`false` untuk skill baru dari leader yang belum disetujui. Skill itu belum dipakai siapa pun." }
+        scripts: { type: boolean, description: Ada file yang bisa dijalankan }
+        proposal:
+          description: Yang diusulkan leader dan menunggu persetujuan user
+          oneOf:
+            - type: object
+              required: [about, needs, worker, scripts, reason, chat, app, created_at]
+              properties:
+                about: { type: string }
+                needs: { type: string }
+                worker: { $ref: "#/components/schemas/SkillWorker" }
+                scripts: { type: boolean }
+                reason: { type: string, description: Alasan dari leader }
+                chat: { $ref: "#/components/schemas/Ref" }
+                app: { $ref: "#/components/schemas/Ref" }
+                created_at: { type: string, format: date-time }
+            - type: "null"
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    SkillDetail:
+      allOf:
+        - $ref: "#/components/schemas/Skill"
+        - type: object
+          required: [content, proposed]
+          properties:
+            content: { $ref: "#/components/schemas/SkillContent" }
+            proposed:
+              description: Isi dari `proposal`
+              oneOf:
+                - $ref: "#/components/schemas/SkillContent"
+                - type: "null"
+    SkillContent:
+      type: object
+      required: [text, files]
+      properties:
+        text: { type: string, description: "Isi `SKILL.md`, tanpa front matter. Kosong kalau `active` false." }
+        files:
+          type: array
+          description: File lain di foldernya, urut path
+          items:
+            type: object
+            required: [path, size, script]
+            properties:
+              path: { type: string }
+              text: { type: string }
+              data: { type: string, format: byte, description: "Untuk file yang bukan teks, sebagai ganti `text`" }
+              size: { type: integer, description: Ukuran dalam byte }
+              script: { type: boolean, description: "Bisa dijalankan, dilihat dari nama dan awal isinya" }
     GitApp:
       type: object
       description: GitHub App yang dibuat user dari Jentera. Kuncinya tidak pernah keluar dari Jentera.
@@ -3613,7 +3873,7 @@ components:
       enum: [queued, running, waiting_input, waiting_login, checking, review, done, failed, cancelled]
     Task:
       type: object
-      required: [id, list_id, title, instructions, criteria, check_command, server, working_directory, branch, provider, account, account_reason, backup_account, model, model_used, model_reason, effort, mcps, max_minutes, depends_on, status, waiting_for, attempt, session, summary, links, error, check, usage, position, started_at, ended_at, created_at]
+      required: [id, list_id, title, instructions, criteria, check_command, server, working_directory, branch, provider, account, account_reason, backup_account, model, model_used, model_reason, effort, mcps, skills, max_minutes, depends_on, status, waiting_for, attempt, session, summary, links, error, check, usage, position, started_at, ended_at, created_at]
       properties:
         id: { type: string, format: uuid }
         list_id: { type: string, format: uuid }
@@ -3636,6 +3896,7 @@ components:
         model_reason: { type: string }
         effort: { type: [string, "null"] }
         mcps: { type: array, items: { $ref: "#/components/schemas/Ref" }, description: MCP dari pusat MCP yang boleh dipakai agent tugas ini }
+        skills: { type: array, items: { type: string }, description: "Nama skill yang dipilih leader untuk tugas ini. Yang `always` tidak disebut." }
         max_minutes: { type: integer, description: Batas waktu agent bekerja tanpa jeda }
         depends_on: { type: array, items: { type: string, format: uuid }, description: Tugas di daftar yang sama yang harus `done` dulu }
         status: { $ref: "#/components/schemas/TaskStatus" }
@@ -3970,7 +4231,7 @@ components:
       type: string
       description: |
         `approval` permintaan sudo menunggu, hanya sampai ke pemilik `sudo:approve`, atau AI meminta akses
-        maupun kendali sesi, hanya sampai ke pemilik koneksinya yang punya `mcp:manage`. `agent_waiting` AI
+        maupun kendali sesi, atau mengusulkan skill, hanya sampai ke pemilik koneksinya yang punya `mcp:manage`. `agent_waiting` AI
         menunggu jawaban, `agent_done` selesai, `agent_failed` gagal. `ai_login` akun AI hampir atau
         sudah ter-logout.
       enum: [approval, agent_waiting, agent_done, agent_failed, ai_login]

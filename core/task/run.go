@@ -408,11 +408,15 @@ func (s *Service) start(ctx context.Context, t Record, g *connection.Grant, acco
 		ids[i] = m.ID
 	}
 	var session *terminal.Session
+	var skills []ai.Skill
 	mcps, err := s.MCPs(ctx, g, ids)
+	if err == nil {
+		skills, err = s.Skills(ctx, g.Connection.OwnerID, t.Skills)
+	}
 	if err == nil {
 		session, err = s.AI.Run(ctx, viewer(g), ai.StartInput{ServerID: t.ServerID, AccountID: account, Model: t.Model, Effort: effort, Name: t.Title, Purpose: "Tugas: " + t.Title,
 			Folder: t.WorkingDirectory, Prompt: t.prompt(), Cols: 120, Rows: 40, Task: &core.Ref{ID: t.ID, Name: t.Title}, Resume: t.Conversation,
-			Approved: t.ApprovedAccountID != nil && *t.ApprovedAccountID == account, MCPs: mcps})
+			Approved: t.ApprovedAccountID != nil && *t.ApprovedAccountID == account, MCPs: mcps, Skills: skills})
 	}
 	entry := action.Entry{Kind: action.KindPrompt, Server: &core.Ref{ID: t.ServerID, Name: t.ServerName}, Content: t.prompt(), Purpose: "Tugas: " + t.Title}
 	if session != nil {

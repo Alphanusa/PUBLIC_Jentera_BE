@@ -127,6 +127,8 @@ type StartInput struct {
 	Resume string
 	// MCPs are the MCP servers of the hub that the agent gets, and no others.
 	MCPs []MCP
+	// Skills are what the agent gets to read.
+	Skills []Skill
 }
 
 // MCP is an MCP server of the hub (package mcphub) for one run.
@@ -364,6 +366,9 @@ func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (context.Con
 		return ctx, nil, err
 	}
 	command, env, err := p.command(ctx, conn, found.home, found.folders[account.folder()].key, run, in, token, on)
+	if err == nil {
+		err = putSkills(ctx, conn, p.skillsAt(found.home, run.ID), in.Skills)
+	}
 	if err != nil {
 		undo()
 		return ctx, nil, failed("Preparing a run failed", in.ServerID, err)
@@ -516,9 +521,10 @@ func (p program) codexHooks(ctx context.Context, conn Runner, folder string) []s
 func (p program) command(ctx context.Context, conn Runner, home string, key bool, run *RunRecord, in StartInput, token string, on *server.Server) (command []string, env map[string]string, err error) {
 	windows := p.platform == server.PlatformWindows
 	args, guide, prompt := []string{}, machine(on), in.Prompt
-	if run.ConnectionID != nil { // an agent that a person started works for that person
+	if run.ConnectionID != nil { // one that a person started has no leader
 		guide = role.Worker + "\n" + guide
 	}
+	guide += p.skillGuide(p.skillsAt(home, run.ID), in.Skills)
 	if p.provider == Codex {
 		if run.Conversation != "" {
 			args = append(args, "resume")
@@ -560,6 +566,9 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 			args = append(args, "--effort", *run.Effort)
 		}
 		args = append(args, p.guide(ctx, conn, in.Folder, guide)...)
+		if len(in.Skills) > 0 { // it asks before it reads outside its folder
+			args = append(args, "--allowedTools", "Read(~/.jentera/runs/"+run.ID.String()+"/skills/**)")
+		}
 	}
 	if windows {
 		if prompt != "" {

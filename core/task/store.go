@@ -95,6 +95,7 @@ type Record struct {
 	ModelReason       string
 	Effort            *string
 	MCPs              []core.Ref  `gorm:"column:mcps;serializer:json"` // of the hub, that its agent may use
+	Skills            []string    `gorm:"serializer:json"`             // names, that its agent gets
 	MaxMinutes        int         // that an agent may work without a pause
 	DependsOn         []uuid.UUID `gorm:"serializer:json"`
 	Status            string
