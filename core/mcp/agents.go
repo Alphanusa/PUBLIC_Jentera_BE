@@ -212,7 +212,7 @@ var next = map[string]string{
 	ai.Starting:     "It starts. Call wait_for_work once, or end your turn.",
 	ai.Working:      "Nothing is asked of you. Do not ask for the state again and again: call wait_for_work once, or end your turn.",
 	ai.WaitingInput: "The agent shows a question: about a permission, a new folder that it has to trust, or its task. Read it with read_output. Answer with send_keys only what is within the task; else ask the user.",
-	ai.Idle:         "The turn is over. last_message of get_agent_status is its answer. Continue with send_agent_prompt, or close the session when the work is done.",
+	ai.Idle:         "The turn is over. last_message of get_agent_status is its report, or a question to you. Check the work. Continue with send_agent_prompt, or close the session when the work is done.",
 	ai.LoggedOut:    "The provider refused the login. Use request_login and give the user its link. The account is not replaced by another.",
 	ai.Limited:      "The account hit a limit of its provider. Decide: wait for the reset in limits, start elsewhere with another account, or ask the user.",
 	ai.Finished:     "The program ended.",

@@ -12,6 +12,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/action"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/connection"
+	"github.com/alphanusa/public_jentera_be/core/role"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 )
 
@@ -53,7 +54,7 @@ func (s *Server) addContext() {
 		Summary      *string `json:"summary,omitempty" jsonschema:"what a later chat has to know: the goal, decisions, and paths of documents. Replaces the stored one. No secrets"`
 		Purpose      string  `json:"purpose,omitempty" jsonschema:"what you are going to do now, in one short sentence for the user; the same as set_purpose"`
 	}
-	add(s, tool{name: "register_controller", title: "Register this chat", free: true, about: "Registers this chat, or finds it again by its label and project, and returns its controller_id and its work_folder, which is inside the project_folder of each server. Call it first in every chat. Also updates the summary that later chats can read."},
+	add(s, tool{name: "register_controller", title: "Register this chat", free: true, about: "Registers this chat, or finds it again by its label and project, and returns its controller_id and its work_folder, which is inside the project_folder of each server. Call it first in every chat, and follow your_role in the answer. Also updates the summary that later chats can read."},
 		func(ctx context.Context, c *call, in registerIn) (any, error) {
 			if len(in.Label) > 200 || len(in.ProjectName) > 200 || in.Summary != nil && len(*in.Summary) > 20000 {
 				return nil, bad("label and project_name may have 200 characters, summary 20000")
@@ -76,10 +77,15 @@ func (s *Server) addContext() {
 					return nil, err
 				}
 			}
+			guide := ""
+			if in.ControllerID == "" && c.Can(connection.Agent) { // with an id, the chat has it already
+				guide = role.Leader
+			}
 			return struct {
 				chatView
-				Access any `json:"access"`
-			}{viewChat(chat), c.Connection.Access}, nil
+				Access any    `json:"access"`
+				Role   string `json:"your_role,omitempty"`
+			}{viewChat(chat), c.Connection.Access, guide}, nil
 		})
 
 	type purposeIn struct {

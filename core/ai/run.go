@@ -15,6 +15,7 @@ import (
 
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/role"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 )
@@ -516,6 +517,7 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 		}
 		if run.ConnectionID != nil { // no apps of the ChatGPT account for what an AI starts
 			args = append(args, "-c", "features.apps=false")
+			args = append(args, p.guide(ctx, conn, in.Folder, role.Worker)...)
 		}
 		for _, m := range in.MCPs {
 			for _, setting := range []string{`url="` + m.URL + `"`, `bearer_token_env_var="` + tokenName + `"`, `default_tools_approval_mode="approve"`,
@@ -538,6 +540,9 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 		}
 		if run.Effort != nil {
 			args = append(args, "--effort", *run.Effort)
+		}
+		if run.ConnectionID != nil {
+			args = append(args, p.guide(ctx, conn, in.Folder, role.Worker)...)
 		}
 	}
 	if windows {

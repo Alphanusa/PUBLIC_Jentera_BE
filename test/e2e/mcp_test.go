@@ -211,7 +211,11 @@ func TestMCPAccess(t *testing.T) {
 	if len(servers) != 1 || servers[0].(object)["id"] != server || servers[0].(object)["description"] != "mesin uji AI" {
 		t.Errorf("servers = %v", servers)
 	}
-	chat := limited.use("register_controller", object{"label": "Uji akses", "project_name": "Proyek"})["controller_id"].(string)
+	registered := limited.use("register_controller", object{"label": "Uji akses", "project_name": "Proyek"})
+	chat := registered["controller_id"].(string)
+	if registered["your_role"] != nil { // it may start no agents, so there is nobody to lead
+		t.Errorf("the role of the chat = %v", registered["your_role"])
+	}
 	// Nothing is changed before the AI told what for.
 	limited.fails("purpose_required", "mkdir", object{"controller_id": chat, "server_id": server, "path": "/tmp/proyek/x"})
 	limited.fails("purpose_required", "set_purpose", object{"controller_id": chat, "step": "catatan"})

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/alphanusa/public_jentera_be/core/role"
 )
 
 func account(b *browser, id string) object {
@@ -157,6 +159,9 @@ func TestAIRuns(t *testing.T) {
 		admin.refused(409, "account_in_use", "DELETE", "/v1/ai/accounts/"+ids[provider], nil)
 		x := admin.terminal(id, "")
 		x.shows("Selesai: Tes 'satu' $HOME")
+		if told := startOf(t, "Tes .satu. .HOME"); strings.Contains(told, "You are a worker") {
+			t.Errorf("an agent that a person started has a leader: %s", told)
+		}
 		x.types("TANYA dulu\r")
 		admin.runState(id, "waiting_input")
 		x.types("y\r")
@@ -231,11 +236,28 @@ func ready(t *testing.T, admin *browser, server, provider string) string {
 	return ready(t, admin, server, provider)
 }
 
+// startOf returns what started the agent whose prompt has a line, which is a pattern.
+func startOf(t *testing.T, line string) string {
+	t.Helper()
+	out, err := world.Machine("cd /home/jentera/.jentera/runs && cat \"$(dirname \"$(grep -lx '" + line + "' */prompt | head -n 1)\")/start\"")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	return out
+}
+
 func TestMCPAgents(t *testing.T) {
 	admin, server := open(t, "admin"), aiMachine(t)
 	claude, codex := ready(t, admin, server, "claude"), ready(t, admin, server, "codex")
 	a := connect(t, "admin", "Agent", object{"all_servers": true, "all_accounts": false, "account_ids": []string{claude}, "capabilities": []string{"terminal", "agent"}})
-	chat := a.use("register_controller", object{"label": "Pemimpin agent", "purpose": "Menguji"})["controller_id"].(string)
+	registered := a.use("register_controller", object{"label": "Pemimpin agent", "purpose": "Menguji"})
+	chat := registered["controller_id"].(string)
+	if registered["your_role"] != role.Leader {
+		t.Errorf("the role of the chat = %v", registered["your_role"])
+	}
+	if again := a.use("register_controller", object{"controller_id": chat, "summary": "Menguji"}); again["your_role"] != nil {
+		t.Errorf("the chat got its role again: %v", again["your_role"])
+	}
 
 	accounts := a.use("list_ai_accounts", nil)["accounts"].([]any)
 	if len(accounts) != 1 || accounts[0].(object)["id"] != claude || accounts[0].(object)["email"] != nil || accounts[0].(object)["limits"] == nil {
@@ -255,6 +277,9 @@ func TestMCPAgents(t *testing.T) {
 	}
 	if again := a.use("start_agent", start)["session_id"]; again != id {
 		t.Errorf("a repeated call started %v", again)
+	}
+	if told := startOf(t, "satu"); !strings.Contains(told, "'--append-system-prompt' "+"'"+role.Worker+"'") {
+		t.Errorf("the agent was not told its role: %s", told)
 	}
 	status := func(state string) object {
 		t.Helper()
@@ -409,6 +434,10 @@ func TestMCPTasks(t *testing.T) {
 	attempts := a.use("get_task", object{"task_id": last["id"]})["attempts"].([]any)
 	if len(attempts) != 1 || attempts[0].(object)["model_used"] != "claude-uji" {
 		t.Errorf("attempts = %v", attempts)
+	}
+
+	if told := startOf(t, "TULIS web"); !strings.Contains(told, `'developer_instructions="Aturan orang\n\nYou are a worker`) {
+		t.Errorf("Codex was not told its role besides what the person wrote: %s", told)
 	}
 
 	// A failed check stops what waits for it. Without a command somebody has to look.

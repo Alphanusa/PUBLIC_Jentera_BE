@@ -39,6 +39,8 @@ server() {
 			say "{\"id\":$id,\"result\":{}}" ;;
 		*'"model/list"'*)
 			say "{\"id\":$id,\"result\":{\"data\":[{\"model\":\"gpt-uji\",\"displayName\":\"GPT Uji\",\"description\":\"Model tiruan\",\"hidden\":false,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":\"high\"}]}]}}" ;;
+		*'"config/read"'*)
+			say "{\"id\":$id,\"result\":{\"config\":{\"developer_instructions\":\"Aturan orang\"}}}" ;;
 		*'"hooks/list"'*)
 			say "{\"id\":$id,\"result\":{\"data\":[{\"hooks\":[]}]}}" ;;
 		*'"id"'*) say "{\"id\":$id,\"result\":{}}" ;;
