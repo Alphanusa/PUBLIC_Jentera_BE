@@ -54,6 +54,18 @@ func plain(p []byte) string {
 	return strings.Join(lines, "\n")
 }
 
+// last returns the end of a text, at most max bytes, from the start of a line if one is near.
+func last(text string, max int) (end string, cut bool) {
+	if len(text) <= max {
+		return text, false
+	}
+	text = text[len(text)-max:]
+	if at := strings.IndexByte(text, '\n'); at >= 0 && at < max/2 {
+		text = text[at+1:]
+	}
+	return strings.ToValidUTF8(text, ""), true
+}
+
 // typed turns text into what a keyboard sends: Enter is a carriage return.
 func typed(text string) []byte {
 	return bytes.ReplaceAll(bytes.ReplaceAll([]byte(text), []byte("\r\n"), []byte("\r")), []byte("\n"), []byte("\r"))

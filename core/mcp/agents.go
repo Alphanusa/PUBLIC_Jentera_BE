@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -187,21 +188,31 @@ func (s *Server) agent(ctx context.Context, c *call, id string) (*ai.RunRecord, 
 	return r, err
 }
 
+// runView is what an agent is doing. Its session, server, and chat are not in it: who asks
+// named the session.
 type runView struct {
-	*ai.Run
-	Turns       int       `json:"turns"`
+	State      string    `json:"state"`
+	StateSince time.Time `json:"state_since"`
+	Next       string    `json:"what_next"`
+	Problem    *string   `json:"problem,omitempty"`
+	Turns      int       `json:"turns"`
+	// The rest is only there when the agent does not work: until then it is that of the
+	// turn before.
 	LastMessage string    `json:"last_message,omitempty"`
-	Problem     *string   `json:"problem,omitempty"`
-	StateSince  time.Time `json:"state_since"`
-	Next        string    `json:"what_next"`
+	Truncated   bool      `json:"truncated,omitempty"` // LastMessage is only the beginning
+	Account     *core.Ref `json:"account,omitempty"`
+	Model       string    `json:"model,omitempty"`
+	ModelUsed   *string   `json:"model_used,omitempty"`
+	Effort      *string   `json:"effort,omitempty"`
+	Usage       *ai.Usage `json:"usage,omitempty"`
 }
 
 // next tells what a state means for whoever leads the agent.
 var next = map[string]string{
-	ai.Starting:     "Wait.",
-	ai.Working:      "Wait. Nothing is asked of you.",
-	ai.WaitingInput: "The agent shows a question: about a permission, a new folder that it has to trust, or its task. Read it with read_output and screen true. Answer with send_keys only what is within the task; else ask the user.",
-	ai.Idle:         "The turn is over. last_message is its answer. Continue with send_agent_prompt, or close the session when the work is done.",
+	ai.Starting:     "It starts. Call wait_for_work once, or end your turn.",
+	ai.Working:      "Nothing is asked of you. Do not ask for the state again and again: call wait_for_work once, or end your turn.",
+	ai.WaitingInput: "The agent shows a question: about a permission, a new folder that it has to trust, or its task. Read it with read_output. Answer with send_keys only what is within the task; else ask the user.",
+	ai.Idle:         "The turn is over. last_message of get_agent_status is its answer. Continue with send_agent_prompt, or close the session when the work is done.",
 	ai.LoggedOut:    "The provider refused the login. Use request_login and give the user its link. The account is not replaced by another.",
 	ai.Limited:      "The account hit a limit of its provider. Decide: wait for the reset in limits, start elsewhere with another account, or ask the user.",
 	ai.Finished:     "The program ended.",
@@ -209,8 +220,19 @@ var next = map[string]string{
 	ai.Unknown:      "Jentera cannot tell what the agent does. Read its screen.",
 }
 
-func viewRun(r *ai.RunRecord) runView {
-	return runView{Run: ai.ViewRun(r), Turns: r.Turns, LastMessage: action.Cut(r.Message, 20_000), Problem: r.Problem, StateSince: r.StateAt, Next: next[r.State]}
+func viewRun(r *ai.RunRecord, full bool) runView {
+	v := runView{State: r.State, StateSince: r.StateAt, Next: next[r.State], Problem: r.Problem, Turns: r.Turns}
+	if r.Busy() && !full {
+		return v
+	}
+	run, limit := ai.ViewRun(r), maxBrief
+	if full {
+		limit = 20_000
+	}
+	v.LastMessage = action.Cut(r.Message, limit)
+	v.Truncated = utf8.RuneCountInString(r.Message) > limit
+	v.Account, v.Model, v.ModelUsed, v.Effort, v.Usage = &run.Account, run.Model, run.ModelUsed, run.Effort, run.Usage
+	return v
 }
 
 // paste types a text as one piece, so that its line breaks do not send it.
@@ -305,9 +327,9 @@ func (s *Server) addAgents() {
 		Prompt           string   `json:"prompt,omitempty" jsonschema:"the first task, complete: the agent knows nothing of this chat"`
 		Name             string   `json:"name,omitempty" jsonschema:"short name of the session, for the user"`
 		Purpose          string   `json:"purpose,omitempty" jsonschema:"what it is for, for the user"`
-		MCPs             []string `json:"mcps,omitempty" jsonschema:"ids from list_mcps of the MCP servers that this agent may use itself, only those it needs; its calls do not pass through you"`
+		MCPs             []string `json:"mcps,omitempty" jsonschema:"ids from list_mcps that this agent may use itself, only those it needs"`
 	}
-	add(s, tool{name: "start_agent", title: "Start Codex or Claude Code", about: "Starts Codex or Claude Code in a terminal of its own. Then use get_agent_status. Jentera never changes the account or model that you chose. With an account that has ask_first the first call only asks the user: poll get_access_request, and call this again with the same account, server, and folder once it is approved. For several tasks that wait for each other or for a free account, use create_tasks.", destroys: true},
+	add(s, tool{name: "start_agent", title: "Start Codex or Claude Code", about: "Starts Codex or Claude Code in a terminal of its own. Then call wait_for_work once, which tells you when it is ready. Ask it in the prompt for a short report instead of logs. Jentera never changes the account or model that you chose. With an account that has ask_first the first call only asks the user: poll get_access_request, and call this again with the same account, server, and folder once it is approved. For several tasks that wait for each other or for a free account, use create_tasks.", destroys: true},
 		func(ctx context.Context, c *call, in startIn) (any, error) {
 			if err := c.Need(connection.Agent); err != nil {
 				return nil, err
@@ -363,8 +385,9 @@ func (s *Server) addAgents() {
 	type statusIn struct {
 		SessionID string `json:"session_id"`
 		Seconds   int    `json:"seconds,omitempty" jsonschema:"wait up to so long, at most 20, while the agent works"`
+		Full      bool   `json:"full,omitempty" jsonschema:"the whole last answer, when truncated says that it was cut"`
 	}
-	add(s, tool{name: "get_agent_status", title: "Agent status", about: "What the agent of a session is doing, its last answer, the model it really uses, and what it used. what_next says what the state asks of you.", reads: true},
+	add(s, tool{name: "get_agent_status", title: "Agent status", about: "What the agent of a session is doing, and when it does not work its last answer, the model it really uses, and what it used. what_next says what the state asks of you. To wait for it use wait_for_work.", reads: true},
 		func(ctx context.Context, c *call, in statusIn) (any, error) {
 			r, err := s.agent(ctx, c, in.SessionID)
 			if err != nil {
@@ -377,7 +400,7 @@ func (s *Server) addAgents() {
 					return nil, err
 				}
 			}
-			return viewRun(r), nil
+			return viewRun(r, in.Full), nil
 		})
 
 	type promptIn struct {
@@ -402,7 +425,7 @@ func (s *Server) addAgents() {
 				return nil, err
 			}
 			if r.State == ai.WaitingInput {
-				return nil, core.Conflict("agent_asks", "The agent shows a question that this text would answer. Read it with read_output and screen true, and answer it with send_keys first")
+				return nil, core.Conflict("agent_asks", "The agent shows a question that this text would answer. Read it with read_output, and answer it with send_keys first")
 			}
 			if ctx, err = s.AI.Lead(ctx, r, in.Purpose+"\n"+in.Prompt); err != nil {
 				return nil, err
@@ -417,6 +440,6 @@ func (s *Server) addAgents() {
 			if err := s.AI.Prompted(ctx, r); err != nil {
 				return nil, err
 			}
-			return viewRun(r), nil
+			return viewRun(r, false), nil
 		})
 }

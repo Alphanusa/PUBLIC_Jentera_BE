@@ -49,7 +49,7 @@ func viewList(l *task.List) listView {
 	}
 	for _, t := range l.Tasks {
 		one := taskView{ID: t.ID, Title: t.Title, Status: t.Status, WaitingFor: t.WaitingFor, Account: t.Account, Model: t.Model, DependsOn: t.DependsOn, Attempt: t.Attempt,
-			Summary: action.Cut(t.Summary, 500), Error: t.Error}
+			Summary: action.Cut(t.Summary, 200), Error: t.Error}
 		if t.Session != nil {
 			one.SessionID = &t.Session.ID
 		}
@@ -143,7 +143,7 @@ func (s *Server) addTasks() {
 		"You choose the account and model for every task from list_ai_accounts and list_models; Jentera never replaces them. A task with an account that has ask_first waits until the user allows it; Jentera asks them. With check_command a task is done when that command succeeds. Without one it waits for your record_task_update, and so do the tasks after it.", destroys: true},
 		func(ctx context.Context, c *call, in struct {
 			controller
-			IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"any unique text; repeating the call with the same key returns the first list instead of making another"`
+			IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"any unique text; a repeated call with the same key returns the first list"`
 			Title          string `json:"title" jsonschema:"what the tasks are for together, for the user"`
 			MaxParallel    int    `json:"max_parallel,omitempty" jsonschema:"how many may run at once, 1 to 10; default 3"`
 			Tasks          []struct {
@@ -162,7 +162,7 @@ func (s *Server) addTasks() {
 				Model            string   `json:"model,omitempty" jsonschema:"needed; from list_models"`
 				ModelReason      string   `json:"model_reason,omitempty" jsonschema:"why this model, for the user"`
 				Effort           string   `json:"effort,omitempty" jsonschema:"from list_models"`
-				MCPs             []string `json:"mcps,omitempty" jsonschema:"ids from list_mcps of the MCP servers that this agent may use itself, only those it needs; its calls do not pass through you"`
+				MCPs             []string `json:"mcps,omitempty" jsonschema:"ids from list_mcps that this agent may use itself, only those it needs"`
 				MaxMinutes       int      `json:"max_minutes,omitempty" jsonschema:"how long the agent may work without a pause; default 120, at most 1440"`
 				DependsOn        []string `json:"depends_on,omitempty" jsonschema:"keys of tasks earlier in this list that must be done first"`
 			} `json:"tasks" jsonschema:"1 to 50, those that others depend on first"`
@@ -259,7 +259,9 @@ func (s *Server) addTasks() {
 	type taskIn struct {
 		TaskID string `json:"task_id"`
 	}
-	full := func(ctx context.Context, id uuid.UUID) (any, error) {
+	// view is a task with its attempts. Without full it leaves out most of what the model
+	// wrote itself or reads twice.
+	view := func(ctx context.Context, id uuid.UUID, full bool) (any, error) {
 		t, runs, err := s.Tasks.Task(ctx, id)
 		if err != nil {
 			return nil, err
@@ -268,19 +270,30 @@ func (s *Server) addTasks() {
 		for i := range runs {
 			r := ai.ViewRun(&runs[i])
 			attempts[i] = attempt{runs[i].SessionID, r.Account, r.Model, r.ModelUsed, r.Effort, r.State, runs[i].Problem, action.Cut(runs[i].Message, 5000), r.Usage, r.StartedAt, r.EndedAt}
+			if !full && runs[i].Message == t.Summary {
+				attempts[i].LastMessage = ""
+			} else if !full {
+				attempts[i].LastMessage = action.Cut(runs[i].Message, 500)
+			}
+		}
+		if !full {
+			t.Instructions, t.Summary = action.Cut(t.Instructions, 300), action.Cut(t.Summary, maxBrief)
 		}
 		return struct {
 			*task.Task
 			Attempts []attempt `json:"attempts"` // the last first
 		}{t, attempts}, nil
 	}
-	add(s, tool{name: "get_task", title: "Task", about: "Everything about a task: its instructions, result, check, usage, and every attempt with its account, model, and session.", reads: true},
-		func(ctx context.Context, c *call, in taskIn) (any, error) {
+	add(s, tool{name: "get_task", title: "Task", about: "Everything about a task: its instructions, result, check, usage, and every attempt with its account, model, and session. Long texts are cut and end with …; full returns them whole.", reads: true},
+		func(ctx context.Context, c *call, in struct {
+			taskIn
+			Full bool `json:"full,omitempty"`
+		}) (any, error) {
 			t, err := s.task(ctx, c, in.TaskID, false)
 			if err != nil {
 				return nil, err
 			}
-			return full(ctx, t.ID)
+			return view(ctx, t.ID, in.Full)
 		})
 
 	type waitIn struct {
@@ -288,7 +301,7 @@ func (s *Server) addTasks() {
 		Revision   int64  `json:"revision,omitempty" jsonschema:"the revision you know; returns at once when the list is newer"`
 		Seconds    int    `json:"seconds,omitempty" jsonschema:"at most 20, the default"`
 	}
-	add(s, tool{name: "wait_for_tasks", title: "Wait for tasks", about: "Waits until something changed in a task list after the given revision, and returns the list. Call it again with the new revision while tasks run. You may also stop here and come back later: the tasks go on.", reads: true},
+	add(s, tool{name: "wait_for_tasks", title: "Wait for tasks", about: "Waits until something changed in a task list after the given revision, and returns the list. Without a change it returns only the status. To wait until the tasks need you use wait_for_work instead: they go on without you.", reads: true},
 		func(ctx context.Context, c *call, in waitIn) (any, error) {
 			id, err := s.list(ctx, c, "task_list_id", in.TaskListID, false)
 			if err != nil {
@@ -303,10 +316,13 @@ func (s *Server) addTasks() {
 			if err != nil {
 				return nil, err
 			}
+			if l.Revision <= in.Revision {
+				return map[string]any{"task_list_id": l.ID, "status": l.Status, "revision": l.Revision, "changed": false}, nil
+			}
 			return struct {
 				listView
 				Changed bool `json:"changed"`
-			}{viewList(l), l.Revision > in.Revision}, nil
+			}{viewList(l), true}, nil
 		})
 
 	type updateIn struct {
@@ -329,7 +345,7 @@ func (s *Server) addTasks() {
 			if _, err := s.Tasks.Update(ctx, t.ID, task.Update{Passed: in.Passed, Note: in.Note, Links: in.Links, Summary: in.Summary}); err != nil {
 				return nil, err
 			}
-			return full(ctx, t.ID)
+			return view(ctx, t.ID, false)
 		})
 
 	type retryIn struct {
@@ -366,7 +382,7 @@ func (s *Server) addTasks() {
 			if _, err := s.Tasks.Retry(ctx, t.ID, again); err != nil {
 				return nil, err
 			}
-			return full(ctx, t.ID)
+			return view(ctx, t.ID, false)
 		})
 
 	type pauseIn struct {

@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/action"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
@@ -35,6 +36,13 @@ type chatView struct {
 
 func viewChat(row *connection.ChatRecord) chatView {
 	return chatView{row.ID, row.Label, row.ProjectName, row.WorkFolder(), row.Summary, row.ActiveSessions, row.LastActiveAt}
+}
+
+// viewOther is viewChat for a list, with only the beginning of the summary.
+func viewOther(row *connection.ChatRecord, max int) chatView {
+	v := viewChat(row)
+	v.Summary = action.Cut(v.Summary, max)
+	return v
 }
 
 func (s *Server) addContext() {
@@ -108,7 +116,7 @@ func (s *Server) addContext() {
 			return result, nil
 		})
 
-	add(s, tool{name: "get_controller", title: "This chat", about: "The stored label, project, and summary of a registered chat, and what this connection may do.", reads: true},
+	add(s, tool{name: "get_controller", title: "This chat", about: "The stored label, project, and whole summary of a registered chat, this one or an earlier one, and what this connection may do.", reads: true},
 		func(ctx context.Context, c *call, _ controller) (any, error) {
 			chat, err := s.Connections.Chat(ctx, c.Grant, c.chat.ID)
 			if err != nil {
@@ -120,7 +128,7 @@ func (s *Server) addContext() {
 			}{viewChat(chat), c.Connection.Access}, nil
 		})
 
-	add(s, tool{name: "list_projects", title: "Projects", about: "The projects of the chats of this connection. Projects come from the chats and cannot be made here.", reads: true},
+	add(s, tool{name: "list_projects", title: "Projects", about: "The projects of the chats of this connection, with the beginning of the summary of each chat. Projects come from the chats and cannot be made here.", reads: true},
 		func(ctx context.Context, c *call, _ struct{}) (any, error) {
 			chats, err := s.Connections.Chats(ctx, c.Grant)
 			if err != nil {
@@ -141,12 +149,12 @@ func (s *Server) addContext() {
 					at = len(projects)
 					projects = append(projects, &project{ID: *chats[i].ProjectID, Name: *chats[i].ProjectName})
 				}
-				projects[at].Chats = append(projects[at].Chats, viewChat(&chats[i]))
+				projects[at].Chats = append(projects[at].Chats, viewOther(&chats[i], 200))
 			}
 			return map[string]any{"projects": projects}, nil
 		})
 
-	add(s, tool{name: "get_work_context", title: "Earlier work", about: "What was done before: the summaries of the chats of the same project, the running and recent sessions with their folders, and recent task lists. Read it at the start of a chat that continues something.", reads: true},
+	add(s, tool{name: "get_work_context", title: "Earlier work", about: "What was done before: the summaries of the chats of the same project (a long one is cut and ends with …; get_controller with its controller_id has all of it), the running and recent sessions with their folders, and recent task lists. Read it at the start of a chat that continues something.", reads: true},
 		func(ctx context.Context, c *call, _ controller) (any, error) {
 			chats, err := s.Connections.Chats(ctx, c.Grant)
 			if err != nil {
@@ -160,7 +168,7 @@ func (s *Server) addContext() {
 			}
 			for i := range chats {
 				if i == mine || filter.ProjectID != uuid.Nil && chats[i].ProjectID != nil && *chats[i].ProjectID == filter.ProjectID {
-					related = append(related, viewChat(&chats[i]))
+					related = append(related, viewOther(&chats[i], 1000))
 				}
 			}
 			sessions, err := s.sessions(ctx, c, filter, 20)
