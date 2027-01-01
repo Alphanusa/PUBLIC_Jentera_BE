@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"path"
 	"regexp"
@@ -384,6 +385,30 @@ func (p program) ask(ctx context.Context, conn Runner, args []string, requests .
 		err = failure
 	}
 	return results, err
+}
+
+// guide returns the options that add a text to what the program tells its model, without a
+// change to the settings of the person.
+func (p program) guide(ctx context.Context, conn Runner, folder, text string) []string {
+	if p.provider == Claude {
+		if p.platform == server.PlatformWindows { // npm installs a batch file, which takes one line
+			text = strings.Join(strings.Fields(text), " ")
+		}
+		return []string{"--append-system-prompt", text}
+	}
+	// The option replaces the text of the person, so it has to hold that too.
+	results, err := p.ask(ctx, conn, nil, request{"config/read", map[string]any{"includeLayers": false, "cwd": folder}})
+	var answer struct {
+		Config struct {
+			Instructions string `json:"developer_instructions"`
+		} `json:"config"`
+	}
+	if err != nil || json.Unmarshal(results[0], &answer) != nil {
+		slog.Warn("Codex did not tell its instructions, so it starts without the guide of Jentera", "error", err)
+		return nil
+	}
+	quoted, _ := json.Marshal(strings.TrimSpace(answer.Config.Instructions + "\n\n" + text)) // also a string of TOML
+	return []string{"-c", "developer_instructions=" + string(quoted)}
 }
 
 // state is what the official program says about its login.

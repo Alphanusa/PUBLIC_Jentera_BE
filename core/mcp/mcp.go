@@ -27,6 +27,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/emergency"
 	"github.com/alphanusa/public_jentera_be/core/files"
 	"github.com/alphanusa/public_jentera_be/core/mcphub"
+	"github.com/alphanusa/public_jentera_be/core/role"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
@@ -105,6 +106,8 @@ func New(deps Deps) *Server {
 }
 
 const instructions = `Jentera runs terminals, commands, and AI coding agents on the user's servers.
+
+` + role.Lead + `
 
 1. Call register_controller first, with a label for this chat, and pass the controller_id it returns to the other tools. Call it again with the same label to continue later.
 2. list_servers shows what each server is for. Ask the user when it is unclear which one to use. request_access asks them for more.

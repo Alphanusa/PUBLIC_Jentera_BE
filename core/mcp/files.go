@@ -141,7 +141,7 @@ func (s *Server) addFiles() {
 		}
 		return map[string]any{"file": file, "version": version}, nil
 	}
-	add(s, tool{name: "write_file", title: "Write a file", about: "Saves a file of at most 2 MiB. Give the version from read_file to change an existing file, so that changes of others are not lost.", destroys: true}, write)
+	add(s, tool{name: "write_file", title: "Write a file", about: "Saves a file of at most 2 MiB. Give the version from read_file to change an existing file, so that changes of others are not lost. For notes and settings: when you may start agents, code is their work.", destroys: true}, write)
 	add(s, tool{name: "upload_file", title: "Upload a file", about: "Saves a file of any kind from base64, at most 2 MiB. Fetch larger ones with exec_command.", destroys: true}, write)
 
 	type changeIn struct {

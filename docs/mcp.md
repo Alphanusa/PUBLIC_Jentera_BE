@@ -45,6 +45,22 @@ Tool, izin, antrean tugas, dan halaman persetujuannya sama. Bedanya:
 
 Yang tidak membutuhkan tujuan: tool yang hanya membaca data Jentera, dan tool yang menghentikan sesuatu (`interrupt_session`, `close_session`, `cancel_command`, `pause_tasks`, `cancel_tasks`). Aplikasi yang tersambung sebelum `set_purpose` ada mungkin perlu disegarkan supaya melihat tool itu.
 
+### Siapa mengerjakan apa
+
+Chat yang tersambung adalah **leader**, dan Codex atau Claude Code yang dimulainya adalah **worker**. Panduan keduanya disimpan di Jentera, di [`core/role`](../core/role), dan sampai sendiri ke semua akun, server, dan komputer. Tidak ada yang dipasang di folder project atau di pengaturan CLI.
+
+| | Leader | Worker |
+|---|---|---|
+| Tugasnya | Bicara dengan user, merencanakan, membagi, memeriksa | Mengerjakan satu tugas sampai selesai dan dites |
+| Menulis dan memperbaiki kode | Tidak, sekecil apa pun, kecuali user memintanya | Ya, di dalam tugas, folder, dan branch-nya |
+| Kalau ada yang kurang jelas | Bertanya ke user | Mengakhiri gilirannya dengan satu pertanyaan ke leader |
+| Yang dilihatnya | Hanya pesan terakhir worker, lalu hasilnya diperiksa sendiri | Hanya isi tugasnya, bukan chat leader |
+| Push, merge, deploy, hapus data | Menyebutnya di tugas | Hanya kalau tugasnya menyebutnya |
+
+- **Leader** mendapat intinya saat tersambung (`instructions`), dan panduan lengkapnya sekali per chat, di `your_role` dari `register_controller`. Cara ini juga sampai ke ChatGPT, yang tidak membaca file skill. Koneksi tanpa kemampuan `agent` tidak mendapatkannya, karena tidak punya worker.
+- **Worker** mendapatnya saat dimulai: Claude Code lewat `--append-system-prompt`, Codex lewat `developer_instructions`, digabung dengan `developer_instructions` milik user kalau ada. Agent yang dimulai user sendiri tidak mendapatkannya.
+- Ini petunjuk, bukan pagar: leader dengan kemampuan `terminal` atau `files` tetap bisa menulis file. Untuk mencegahnya, beri koneksi itu kemampuan `agent` saja, tetapi leader itu lalu juga tidak bisa memeriksa hasil worker-nya.
+
 ### Kalau GitHub ditolak
 
 Git lewat `https` sudah login di semua terminal dan command, untuk repo yang dibuka user ([panduannya](github.md)). Kalau keluaran command atau terminal memperlihatkan bahwa `git@github.com` atau `gh` belum login, jawaban tool berisi `github_advice`, dan hook agent memberi saran yang sama. Isinya: pakai alamat `https`, dan tulis `GH_TOKEN=$(git github-token) gh ...`.
