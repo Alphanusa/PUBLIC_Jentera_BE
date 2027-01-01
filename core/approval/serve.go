@@ -168,7 +168,7 @@ func (s *Service) receive(ctx context.Context, server core.Ref, username string,
 		return nil, badRequest("already expired")
 	}
 	row = &Record{ID: core.NewID(), ServerID: server.ID, ServerName: server.Name, Nonce: r.Nonce, Raw: raw, Username: r.User, Exe: r.Exe, Argv: r.Argv,
-		Reason: r.Reason, WritableArgs: r.WritableArgs, Status: StatusPending, CreatedAt: now, ExpiresAt: expires}
+		Reason: r.Reason, WritableArgs: r.WritableArgs, Terminal: r.Terminal, Status: StatusPending, CreatedAt: now, ExpiresAt: expires}
 	if row.WritableArgs == nil {
 		row.WritableArgs = []string{}
 	}
@@ -288,7 +288,7 @@ func (s *Service) deliver(ctx context.Context, id uuid.UUID, conn net.Conn) erro
 			return err
 		}
 		if held == "" {
-			answer = izin.Reply{Approve: true, Signature: izin.Sign(key, row.Raw)}
+			answer = izin.Reply{Approve: true, Signature: izin.Sign(key, row.Raw, row.Terminal)}
 		}
 	}
 	if err := reply(conn, answer); err != nil {

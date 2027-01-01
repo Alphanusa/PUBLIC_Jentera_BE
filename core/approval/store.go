@@ -28,6 +28,7 @@ type Record struct {
 	Argv         []string `gorm:"serializer:json"`
 	Reason       string
 	WritableArgs []string `gorm:"serializer:json"`
+	Terminal     bool     // the command gets the terminal: what is typed there goes to a root program
 	SessionID    *uuid.UUID
 	SessionName  *string
 	SessionCheck string

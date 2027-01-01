@@ -3313,7 +3313,7 @@ components:
       enum: [pending, approved, denied, expired, cancelled]
     Approval:
       type: object
-      required: [id, server, session, session_check, connection, chat, username, argv, exe, command, has_hidden_characters, reason, writable_args, can_always_allow, status, rule_id, decided_by, decided_at, delivered_at, created_at, expires_at]
+      required: [id, server, session, session_check, connection, chat, username, argv, exe, command, has_hidden_characters, reason, writable_args, terminal, can_always_allow, status, rule_id, decided_by, decided_at, delivered_at, created_at, expires_at]
       properties:
         id: { type: string, format: uuid }
         server: { $ref: "#/components/schemas/Ref" }
@@ -3341,7 +3341,13 @@ components:
         has_hidden_characters: { type: boolean }
         reason: { type: string, description: "Pernyataan AI, bukan bukti. Karakter tak terlihat sudah ditulis seperti di `command`." }
         writable_args: { type: array, description: Argumen berupa path yang masih bisa diubah AI setelah disetujui, items: { type: string } }
-        can_always_allow: { type: boolean, description: false kalau ada `writable_args` }
+        terminal:
+          type: boolean
+          description: |
+            Command memegang terminal pemanggilnya (`jentera-sudo -t`). Siapa pun yang mengetik di sana,
+            termasuk AI, memberi input ke program root sampai programnya selesai. Selalu peringatkan
+            user sebelum menyetujuinya.
+        can_always_allow: { type: boolean, description: false kalau ada `writable_args` atau `terminal` }
         status: { $ref: "#/components/schemas/ApprovalStatus" }
         rule_id: { type: [string, "null"], format: uuid, description: Terisi kalau diizinkan otomatis oleh izin permanen }
         decided_by:

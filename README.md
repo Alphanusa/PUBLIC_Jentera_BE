@@ -10,7 +10,7 @@ API Jentera, ditulis dengan Go, [Fiber](https://gofiber.io/) v3, dan PostgreSQL.
 - **Rekaman terminal**, terenkripsi, bawaan disimpan 7 hari. Yang direkam hanya output, bukan ketikan.
 - **Notifikasi** ke HP dan browser saat ada izin sudo atau permintaan akses AI yang menunggu.
 - **Stop darurat** untuk semua AI dan semua izin sudo.
-- **Izin sudo**: setiap command root menunggu persetujuan, dan persetujuan ditandatangani untuk command itu saja.
+- **Izin sudo**: setiap command root menunggu persetujuan, dan persetujuan ditandatangani untuk command itu saja. Program yang bertanya, misalnya `docker run -it` atau `passwd`, dijalankan dengan `jentera-sudo -t`.
 - **MCP** untuk ChatGPT, Claude, Codex, dan Claude Code: server, terminal, command, file, dan tugas. Jentera mengurus sendiri login koneksinya, dan setiap koneksi punya izin sendiri. Panduannya di [`docs/mcp.md`](docs/mcp.md).
 - **Codex dan Claude Code** resmi di server, dengan beberapa akun, login lewat link, dan pemakaian per akun.
 - **Tugas**: AI yang memimpin membagi pekerjaan, memilih akun dan model, dan Jentera menjalankannya berurutan, juga setelah chat-nya ditutup.
