@@ -108,6 +108,11 @@ func (w *World) Machine(script string) (string, error) {
 	return Command("docker", "exec", w.machine(), "bash", "-c", script)
 }
 
+// SQL changes the database behind the back of Jentera.
+func (w *World) SQL(query string) (string, error) {
+	return Command("docker", "exec", w.name+"-db", "psql", "-h", "127.0.0.1", "-p", w.DBPort, "-U", "postgres", "-d", "jentera", "-v", "ON_ERROR_STOP=1", "-c", query)
+}
+
 // StartAPI starts Jentera and waits until it answers.
 func (w *World) StartAPI() error {
 	host, port, err := net.SplitHostPort(strings.TrimPrefix(w.API, "http://"))

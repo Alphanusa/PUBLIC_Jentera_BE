@@ -259,6 +259,18 @@ func TestMCPAgents(t *testing.T) {
 	if again := a.use("register_controller", object{"controller_id": chat, "summary": "Menguji"}); again["your_role"] != nil {
 		t.Errorf("the chat got its role again: %v", again["your_role"])
 	}
+	if asked := a.use("register_controller", object{"controller_id": chat}); asked["your_role"] != role.Leader {
+		t.Errorf("the chat asked for its role and got %v", asked["your_role"])
+	}
+	// A chat from before a change of the guide gets the new one with what it does anyway.
+	if out, err := world.SQL("UPDATE connection.chats SET role_version = 'lama' WHERE id = '" + chat + "'"); err != nil {
+		t.Fatal(err, out)
+	}
+	for i, want := range []any{role.Leader, nil} {
+		if o := a.use("set_purpose", object{"controller_id": chat, "purpose": "Menguji"}); o["your_role"] != want || o["purpose"] != "Menguji" {
+			t.Errorf("purpose %d = %v", i, o)
+		}
+	}
 
 	accounts := a.use("list_ai_accounts", nil)["accounts"].([]any)
 	if len(accounts) != 1 || accounts[0].(object)["id"] != claude || accounts[0].(object)["email"] != nil || accounts[0].(object)["limits"] == nil {
