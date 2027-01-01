@@ -62,3 +62,28 @@ func TestHook(t *testing.T) {
 		}
 	}
 }
+
+func TestMachine(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		on       server.Server
+		has, not []string
+	}{
+		{"sudo is active", server.Server{Sudo: "active", ProjectFolder: "/srv/projects"}, []string{"jentera-sudo COMMAND", "outside your own sandbox", "belong in /srv/projects,", "https://github.com/OWNER/REPO.git"}, []string{"Nothing can run as root"}},
+		{"sudo is off", server.Server{Sudo: "off"}, []string{"Nothing can run as root"}, []string{"jentera-sudo COMMAND", "outside your own sandbox"}},
+		{"sudo is held", server.Server{Sudo: "held"}, []string{"Nothing can run as root"}, []string{"jentera-sudo COMMAND"}},
+		{"a computer", server.Server{Agent: true, Platform: server.PlatformWindows, ProjectFolder: "/C:/Users/a/projects"}, []string{"jentera-admin COMMAND", "belong in C:/Users/a/projects,"}, []string{"jentera-sudo COMMAND"}},
+	} {
+		got := machine(&test.on)
+		for _, text := range test.has {
+			if !strings.Contains(got, text) {
+				t.Errorf("%s: %q is missing in %s", test.name, text, got)
+			}
+		}
+		for _, text := range test.not {
+			if strings.Contains(got, text) {
+				t.Errorf("%s: %q is in %s", test.name, text, got)
+			}
+		}
+	}
+}

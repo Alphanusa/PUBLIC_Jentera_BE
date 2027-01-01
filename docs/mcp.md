@@ -59,6 +59,7 @@ Chat yang tersambung adalah **leader**, dan Codex atau Claude Code yang dimulain
 
 - **Leader** mendapat intinya saat tersambung (`instructions`), dan panduan lengkapnya sekali per chat, di `your_role` dari `register_controller`. Cara ini juga sampai ke ChatGPT, yang tidak membaca file skill. Koneksi tanpa kemampuan `agent` tidak mendapatkannya, karena tidak punya worker.
 - **Worker** mendapatnya saat dimulai: Claude Code lewat `--append-system-prompt`, Codex lewat `developer_instructions`, digabung dengan `developer_instructions` milik user kalau ada. Agent yang dimulai user sendiri tidak mendapatkannya.
+- **Semua agent yang dimulai lewat Jentera**, juga oleh user sendiri, diberi tahu sejak awal apa yang disiapkan Jentera di server itu: cara memakai root sesuai keadaan sudo-nya (`jentera-sudo`, `jentera-admin` di komputer, atau tidak bisa), git ke GitHub yang sudah login, dan folder project.
 - Ini petunjuk, bukan pagar: leader dengan kemampuan `terminal` atau `files` tetap bisa menulis file. Untuk mencegahnya, beri koneksi itu kemampuan `agent` saja, tetapi leader itu lalu juga tidak bisa memeriksa hasil worker-nya.
 
 ### Kalau GitHub ditolak

@@ -363,7 +363,7 @@ func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (context.Con
 		undo()
 		return ctx, nil, err
 	}
-	command, env, err := p.command(ctx, conn, found.home, found.folders[account.folder()].key, run, in, token, on.RootAdvice("")+inSandbox)
+	command, env, err := p.command(ctx, conn, found.home, found.folders[account.folder()].key, run, in, token, on)
 	if err != nil {
 		undo()
 		return ctx, nil, failed("Preparing a run failed", in.ServerID, err)
@@ -459,6 +459,21 @@ printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":%s}}\n' 
 // inSandbox is for an agent with a sandbox of its own, in which no program gets root.
 const inSandbox = " jentera-sudo and jentera-admin only work outside your own sandbox, so ask to run them there."
 
+// machine tells an agent, before it starts, what Jentera set up on the server: how to get
+// root, how to reach GitHub, and where new work belongs. A model knows none of that itself.
+func machine(on *server.Server) string {
+	root := "Nothing can run as root on this server, not with sudo and not with jentera-sudo, until the user changes that in Jentera. Do the work without root. When that is impossible, say so."
+	if on.Agent || on.Sudo == "active" {
+		root = on.RootAdvice("") + inSandbox
+	}
+	folder := on.ProjectFolder
+	if on.Platform == server.PlatformWindows {
+		folder = strings.TrimPrefix(folder, "/")
+	}
+	return "What Jentera set up on this machine:\n- Root: " + root + "\n- GitHub: " + server.GitHubGuide +
+		"\n- Folder: new clones and projects belong in " + folder + ", unless you were told another place.\n"
+}
+
 // The events that say what the agent is doing.
 var hookEvents = map[string][]string{
 	Codex:  {"SessionStart", "UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop", "Interrupt", "PostModelRequest"},
@@ -497,10 +512,13 @@ func (p program) codexHooks(ctx context.Context, conn Runner, folder string) []s
 }
 
 // command writes the files of a run to the server and returns what the terminal runs. token
-// opens the MCP servers of the run, and sudoAdvice is for when plain sudo is refused.
-func (p program) command(ctx context.Context, conn Runner, home string, key bool, run *RunRecord, in StartInput, token, sudoAdvice string) (command []string, env map[string]string, err error) {
+// opens the MCP servers of the run, and on is the server.
+func (p program) command(ctx context.Context, conn Runner, home string, key bool, run *RunRecord, in StartInput, token string, on *server.Server) (command []string, env map[string]string, err error) {
 	windows := p.platform == server.PlatformWindows
-	args, prompt := []string{}, in.Prompt
+	args, guide, prompt := []string{}, machine(on), in.Prompt
+	if run.ConnectionID != nil { // an agent that a person started works for that person
+		guide = role.Worker + "\n" + guide
+	}
 	if p.provider == Codex {
 		if run.Conversation != "" {
 			args = append(args, "resume")
@@ -517,8 +535,8 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 		}
 		if run.ConnectionID != nil { // no apps of the ChatGPT account for what an AI starts
 			args = append(args, "-c", "features.apps=false")
-			args = append(args, p.guide(ctx, conn, in.Folder, role.Worker)...)
 		}
+		args = append(args, p.guide(ctx, conn, in.Folder, guide)...)
 		for _, m := range in.MCPs {
 			for _, setting := range []string{`url="` + m.URL + `"`, `bearer_token_env_var="` + tokenName + `"`, `default_tools_approval_mode="approve"`,
 				fmt.Sprintf("tool_timeout_sec=%d", int(MCPWait.Seconds()))} {
@@ -541,9 +559,7 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 		if run.Effort != nil {
 			args = append(args, "--effort", *run.Effort)
 		}
-		if run.ConnectionID != nil {
-			args = append(args, p.guide(ctx, conn, in.Folder, role.Worker)...)
-		}
+		args = append(args, p.guide(ctx, conn, in.Folder, guide)...)
 	}
 	if windows {
 		if prompt != "" {
@@ -561,7 +577,7 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 	}
 	quote := func(text string) string { raw, _ := json.Marshal(text); return server.Quote(string(raw)) }
 	start := "#!/bin/sh\n" + p.shell() + "JENTERA_EVENTS=" + server.Quote(dir+"/events") + "; export JENTERA_EVENTS\n" +
-		"JENTERA_SUDO_ADVICE=" + quote(sudoAdvice) + "; export JENTERA_SUDO_ADVICE\n" +
+		"JENTERA_SUDO_ADVICE=" + quote(on.RootAdvice("")+inSandbox) + "; export JENTERA_SUDO_ADVICE\n" +
 		"JENTERA_GITHUB_ADVICE=" + quote(server.GitHubAdvice) + "; export JENTERA_GITHUB_ADVICE\n"
 	if p.provider == Claude && run.ConnectionID != nil { // no connectors of the account for what an AI starts
 		start += "ENABLE_CLAUDEAI_MCP_SERVERS=false; export ENABLE_CLAUDEAI_MCP_SERVERS\n"

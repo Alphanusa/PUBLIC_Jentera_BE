@@ -57,6 +57,10 @@ const GitHubAdvice = `If this was about a repo on github.com: git over https is 
 	`For gh write GH_TOKEN=$(git github-token) gh ... in the folder of the clone, or git github-token OWNER/REPO elsewhere; such a token is for that one repo and ends within an hour. ` +
 	`When a line that begins with "Jentera:" says what the user has to do, tell the user. Never ask for a password, a token, or an SSH key.`
 
+// GitHubGuide is the short form, for before anything was refused.
+const GitHubGuide = `git over https is logged in by Jentera for the repos that the user connected there, so use https://github.com/OWNER/REPO.git. ` +
+	`For gh write GH_TOKEN=$(git github-token) gh ... in the folder of the clone. Never ask for a password, a token, or an SSH key.`
+
 // maxGitConns is how many calls of git of one server are served at once. Each can wait for
 // a person.
 const maxGitConns = 100
