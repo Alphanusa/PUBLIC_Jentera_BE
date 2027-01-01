@@ -22,6 +22,7 @@ type commandView struct {
 	Truncated        bool    `json:"truncated,omitempty"`
 	Seconds          float64 `json:"seconds"`
 	SudoAdvice       string  `json:"sudo_advice,omitempty"`
+	GitHubAdvice     string  `json:"github_advice,omitempty"`
 }
 
 func (s *Server) viewCommand(ctx context.Context, job *action.Job) commandView {
@@ -32,7 +33,7 @@ func (s *Server) viewCommand(ctx context.Context, job *action.Job) commandView {
 	}
 	view := commandView{ID: job.ID, Status: r.Action.Status, ExitCode: r.Action.ExitCode, Stdout: plain([]byte(r.Stdout)), Stderr: plain([]byte(r.Stderr)),
 		Truncated: r.Truncated, Seconds: end.Sub(r.Action.CreatedAt).Round(time.Millisecond).Seconds()}
-	view.SudoAdvice = s.sudoAdvice(ctx, job.Server.ID, view.Stdout+"\n"+view.Stderr)
+	view.SudoAdvice, view.GitHubAdvice = s.sudoAdvice(ctx, job.Server.ID, view.Stdout+"\n"+view.Stderr), gitHubAdvice(view.Stdout+"\n"+view.Stderr)
 	return view
 }
 

@@ -472,6 +472,11 @@ func TestMCPCommands(t *testing.T) {
 	}
 	connect(t, "admin", "Lain lagi", fullAccess).fails("command_gone", "get_command", object{"command_id": long["command_id"]})
 
+	// GitHub is not connected, which the answer explains.
+	if o := run("GIT_TERMINAL_PROMPT=0 git github-token acme/web", nil); !strings.Contains(o["stderr"].(string), "Jentera: GitHub belum dihubungkan") || o["github_advice"] == nil {
+		t.Errorf("git without GitHub = %v", o)
+	}
+
 	// Plain sudo is refused, asks nobody, and the answer says what to do instead.
 	if o := run("echo biasa", nil); o["sudo_advice"] != nil {
 		t.Errorf("advice without sudo: %v", o)

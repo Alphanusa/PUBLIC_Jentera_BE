@@ -570,6 +570,22 @@ func (t *Terminal) setTerminated(v bool) {
 	t.terminated = v
 }
 
+// Opener returns who opened a session of a server, or core.ErrNotFound when it has ended.
+func (s *Service) Opener(ctx context.Context, serverID uuid.UUID, sessionID string) (core.Ref, error) {
+	id, err := uuid.Parse(sessionID)
+	if err != nil {
+		return core.Ref{}, core.ErrNotFound
+	}
+	row, err := s.repo.Find(ctx, id)
+	if err != nil {
+		return core.Ref{}, err
+	}
+	if row.ServerID != serverID || row.Status == StatusEnded {
+		return core.Ref{}, core.ErrNotFound
+	}
+	return core.Ref{ID: row.CreatedByID, Name: row.CreatedByName}, nil
+}
+
 // Origin answers where a sudo request came from: the session it names, if that is a
 // session of this server, and whether the SSH login number agrees ("match",
 // "mismatch", or "unknown"). A session that ended is always "unknown", because login

@@ -158,6 +158,12 @@ Pendaftaran, koneksi, command, dan exit code sama. `public_key` di `POST /v1/ser
 - Shell bawaan terminal adalah shell milik user. tmux tidak dibutuhkan, karena Agent yang memegang terminal.
 - Izin sudo Jentera tidak berlaku, jadi `sudo` selalu `off`. Agent menolak dijalankan sebagai root.
 
+## Socket untuk git
+
+Setelah tersambung, Jentera mengirim permintaan global `streamlocal-forward@openssh.com` untuk `HOME/.jentera/JENTERA_ID.git.sock`, dengan `HOME` dari `jentera-info`. Agent membuka socket Unix di sana, hanya untuk path itu, dan meneruskan setiap koneksi lewat channel `forwarded-streamlocal@openssh.com`. Socket itu ditutup dan dihapus saat koneksi ke Jentera berakhir.
+
+Git di terminal memakainya untuk meminta token GitHub. Cara kerjanya ada di [`github.md`](github.md). Agent lama menolak permintaan itu, dan git di sana bekerja seperti tanpa Jentera.
+
 ## Administrator
 
 Agent menolak dijalankan sebagai Administrator. Command yang membutuhkannya memunculkan UAC di PC. Karena itu `sudo` untuk server Windows selalu `off`.

@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
 	"github.com/alphanusa/public_jentera_be/core/files"
+	"github.com/alphanusa/public_jentera_be/core/git"
 	"github.com/alphanusa/public_jentera_be/core/mcp"
 	"github.com/alphanusa/public_jentera_be/core/mcphub"
 	"github.com/alphanusa/public_jentera_be/core/permission"
@@ -48,6 +50,8 @@ import (
 	emergencyrepo "github.com/alphanusa/public_jentera_be/internal/modules/emergency/repository"
 	"github.com/alphanusa/public_jentera_be/internal/modules/events"
 	filescontroller "github.com/alphanusa/public_jentera_be/internal/modules/files/controller"
+	gitcontroller "github.com/alphanusa/public_jentera_be/internal/modules/git/controller"
+	gitrepo "github.com/alphanusa/public_jentera_be/internal/modules/git/repository"
 	mcphubcontroller "github.com/alphanusa/public_jentera_be/internal/modules/mcphub/controller"
 	mcphubrepo "github.com/alphanusa/public_jentera_be/internal/modules/mcphub/repository"
 	"github.com/alphanusa/public_jentera_be/internal/modules/oauth"
@@ -99,7 +103,12 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	})
 
 	connections := registerConnections(router, deps, setup, modules, auth, logins)
-	logins.OnEnd(connections.HasOwner)
+	logins.OnEnd(func(ctx context.Context, userID uuid.UUID) (bool, error) {
+		if owns, err := connections.HasOwner(ctx, userID); owns || err != nil {
+			return owns, err
+		}
+		return modules.Git.HasOwner(ctx, userID)
+	})
 	modules.Apps = oauth.New(oauth.NewRepository(deps.DB), connections, oauth.NewDocumentClient(), env.PUBLIC_URL)
 	oauth.Register(app, router, modules.Apps, auth, deps.Cache)
 	tools := toolDeps(deps, setup, modules, connections)
@@ -128,6 +137,10 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 			setup.notify(ctx, pushservice.Notification{UserID: userID, Kind: pushservice.KindAgentWaiting, ID: id, Title: title, Body: brief(body), Path: page})
 		}})
 	connections.MCPs(m.MCPs.Name)
+	m.Git = git.New(git.Deps{Repo: gitrepo.New(deps.DB), Vault: deps.Vault, Connections: connections, Owners: owners, Emergency: m.Emergency, Audit: m.Audit, Events: m.hub,
+		Asker: m.origins.Asker, URL: setup.publicURL})
+	m.Servers.OnGit(m.Git.Serve)
+	m.Emergency.OnStop(m.Git)
 	connections.OnPauseAnswered(func(ctx context.Context, r *connection.AccessRequest) error {
 		if r.Status == connection.StatusDenied && r.Session != nil {
 			if _, err := m.Terminals.Terminate(ctx, r.Session.ID); err != nil && core.ErrorCode(err) != "session_ended" {
@@ -169,12 +182,14 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 	connections.OnRevoked(func(ctx context.Context, id uuid.UUID) {
 		m.Tasks.ConnectionEnded(ctx, id)
 		m.Actions.StopConnection(id)
+		m.Git.ConnectionEnded(ctx, id)
 		m.Wake.ConnectionEnded(ctx, id)
 	})
 	m.AI.Chats(connectionRepo.ChatAccounts)
 
 	connectioncontroller.Register(router, connections, auth)
 	mcphubcontroller.Register(router, m.MCPs, auth)
+	gitcontroller.Register(router, m.Git, auth)
 	actioncontroller.Register(router, actionrepo.New(deps.DB), auth)
 	taskcontroller.Register(router, m.Tasks, taskrepo.New(deps.DB), auth)
 	return connections
@@ -249,7 +264,7 @@ func register(router fiber.Router, deps Deps, setup setup, auditLog *audit.Servi
 	events.Register(deps.Lifetime, router, hub, auth)
 
 	return &Modules{Audit: auditLog, Servers: servers, Terminals: terminals, Approvals: approvals, Emergency: stop, Recordings: recordings, Actions: actions, AI: agents,
-		files: serverFiles, hub: hub}
+		files: serverFiles, hub: hub, origins: origins}
 }
 
 // notifyRun tells who started an agent that it needs them.
@@ -362,6 +377,8 @@ func accessNotification(ownerID uuid.UUID, r *connection.AccessRequest) pushserv
 		body = "Daftar tugas " + brief(r.TaskList.Name)
 	case r.Folder != nil:
 		body = "Folder " + brief(*r.Folder)
+	case r.Repo != nil:
+		body = "Repo " + brief(*r.Repo)
 	}
 	if r.Chat != nil {
 		body += ", diminta dari chat " + brief(r.Chat.Name)
@@ -398,4 +415,28 @@ func (o *origins) Origin(ctx context.Context, serverID uuid.UUID, sessionID, log
 		}
 	}
 	return origin
+}
+
+// Asker finds who works in the session or command where git asks for a token.
+func (o *origins) Asker(ctx context.Context, serverID uuid.UUID, sessionID string) (*git.Asker, error) {
+	if via, ok := o.actions.Origin(serverID, sessionID); ok {
+		return &git.Asker{Via: via, AI: true}, nil
+	}
+	opener, err := o.terminals.Opener(ctx, serverID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	origin := o.Origin(ctx, serverID, sessionID, "")
+	if origin.Session == nil { // it ended just now
+		return nil, core.ErrNotFound
+	}
+	asker := &git.Asker{OwnerID: opener.ID, Via: origin.Via, Session: *origin.Session, AI: origin.Via.Connection.ID != uuid.Nil}
+	if !asker.AI {
+		run, err := o.agents.OfSession(ctx, origin.Session.ID)
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			return nil, err
+		}
+		asker.AI = err == nil && run.EndedAt == nil
+	}
+	return asker, nil
 }

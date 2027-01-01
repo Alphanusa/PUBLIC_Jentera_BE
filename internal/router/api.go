@@ -8,6 +8,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/emergency"
 	"github.com/alphanusa/public_jentera_be/core/files"
+	"github.com/alphanusa/public_jentera_be/core/git"
 	"github.com/alphanusa/public_jentera_be/core/mcphub"
 	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
@@ -58,11 +59,13 @@ type Modules struct {
 	Apps       *oauth.Service
 	Tasks      *task.Service
 	MCPs       *mcphub.Service
+	Git        *git.Service
 	Wake       *wake.Service
 
 	// Shared with the modules that only a server has.
-	files *files.Service
-	hub   *core.Events
+	files   *files.Service
+	hub     *core.Events
+	origins *origins
 }
 
 // Start starts the work that goes on until lifetime ends, except that of the logins, the

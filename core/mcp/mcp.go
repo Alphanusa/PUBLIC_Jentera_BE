@@ -121,7 +121,8 @@ const instructions = `Jentera runs terminals, commands, and AI coding agents on 
    - Docker compose files stay in their repository. Without one they go to <work_folder>/<service>.
    - A chat without a project has a folder of its own in _tanpa-project. When its work becomes something to keep, call register_controller again with the controller_id and a project_name, and move what is in the old folder to the new work_folder. Stop a compose project before moving it with docker compose down, never with -v, and keep its old project name with "name:" in its file: its named volumes belong to that name. Check that the data is there after the move.
    - Never delete a folder in _tanpa-project unless the user asks for it.
-   - In the folders of your access, "project_folder" stands for the project folder of each server.`
+   - In the folders of your access, "project_folder" stands for the project folder of each server.
+11. GitHub needs no login on the servers. Git over https, https://github.com/OWNER/REPO.git and not git@github.com, gets its access from Jentera in every terminal and command, for the repos that the user opened. The first use of a repo waits until the user allows it, so give it time. For gh write GH_TOKEN=$(git github-token) gh ... in the folder of the clone.`
 
 // Handler returns the HTTP handler of the MCP address. Every request brings its token, and
 // no state is kept between requests, so a restart of Jentera breaks no app.

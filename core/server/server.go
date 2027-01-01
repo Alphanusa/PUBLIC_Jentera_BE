@@ -48,6 +48,7 @@ type Service struct {
 	name      string // what servers call this Jentera
 	publicURL string
 	sudo      SudoHandler
+	git       GitHandler
 	install   InstallFunc // nil: servers fetch their script from publicURL
 	deleted   func(id uuid.UUID)
 

@@ -230,11 +230,11 @@ func (s *Service) serveLocalControl(id uuid.UUID, channels <-chan ssh.NewChannel
 }
 
 // inspectPC reads what an agent says about its PC into row.
-func inspectPC(ctx context.Context, client *ssh.Client, row *Record) (clock time.Duration, err error) {
+func inspectPC(ctx context.Context, client *ssh.Client, row *Record) (clock time.Duration, home string, err error) {
 	start := time.Now()
 	out, err := Agent(ctx, client, "jentera-info", nil)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	var info struct {
 		AgentVersion  string `json:"agent_version"`
@@ -246,18 +246,18 @@ func inspectPC(ctx context.Context, client *ssh.Client, row *Record) (clock time
 		Tools         map[string]*string
 	}
 	if err := json.Unmarshal([]byte(out), &info); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	readiness := Readiness{CheckedAt: start, Home: clip(info.Home, 4096), Files: []FileCheck{}, Tools: []Tool{}}
 	for _, name := range []string{"codex", "claude", "git"} {
 		readiness.Tools = append(readiness.Tools, Tool{name, info.Tools[name]})
 	}
 	if row.Readiness, err = json.Marshal(readiness); err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	row.Host, row.Username, row.AgentVersion = clip(info.Hostname, 253), clip(info.Username, 256), &info.AgentVersion
 	row.ProjectFolder = clip(info.ProjectFolder, 4096)
-	return time.Unix(info.Clock, 0).Sub(start).Round(time.Second), nil
+	return time.Unix(info.Clock, 0).Sub(start).Round(time.Second), info.Home, nil
 }
 
 // clip cuts text from a PC to what its column takes.

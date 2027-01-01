@@ -63,6 +63,9 @@ var mcphubMigrationsFS embed.FS
 //go:embed migrations/wake/*.sql
 var wakeMigrationsFS embed.FS
 
+//go:embed migrations/git/*.sql
+var gitMigrationsFS embed.FS
+
 // migrationSources lists the migration folder of every module.
 var migrationSources = []fs.ReadDirFS{
 	subFS(authMigrationsFS, "migrations/auth"),
@@ -80,6 +83,7 @@ var migrationSources = []fs.ReadDirFS{
 	subFS(auditMigrationsFS, "migrations/audit"),
 	subFS(mcphubMigrationsFS, "migrations/mcphub"),
 	subFS(wakeMigrationsFS, "migrations/wake"),
+	subFS(gitMigrationsFS, "migrations/git"),
 }
 
 // migrationsFS merges the migrations of every module into one virtual

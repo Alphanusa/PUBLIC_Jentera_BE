@@ -70,7 +70,19 @@ func (s *Server) serverNamed(ctx context.Context, id, name string) (core.Ref, er
 	return core.Ref{}, core.ErrNotFound
 }
 
-var sudoRefused = regexp.MustCompile(server.SudoRefused)
+var (
+	sudoRefused   = regexp.MustCompile(server.SudoRefused)
+	gitHubRefused = regexp.MustCompile(server.GitHubRefused)
+)
+
+// gitHubAdvice is how to reach GitHub when a text of programs shows that it refused
+// something, and else "".
+func gitHubAdvice(text string) string {
+	if gitHubRefused.MatchString(text) {
+		return server.GitHubAdvice
+	}
+	return ""
+}
 
 // rootAdvice says how a command gets root on a server.
 func (s *Server) rootAdvice(v *server.Server) string {
