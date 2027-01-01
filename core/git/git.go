@@ -1,9 +1,11 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -233,6 +235,7 @@ func (s *Service) look(ctx context.Context, a *Record) error {
 		return err
 	}
 	found, err := s.hub.installations(ctx, key)
+	before, _ := json.Marshal([]any{a.Installations, a.Problem})
 	now := time.Now()
 	a.CheckedAt = &now
 	switch status := refused(err); {
@@ -248,7 +251,10 @@ func (s *Service) look(ctx context.Context, a *Record) error {
 	if err := s.Repo.Update(ctx, a, "installations", "problem", "checked_at"); err != nil {
 		return err
 	}
-	s.changed(a)
+	// The web app asks every few seconds while the user picks repos.
+	if after, _ := json.Marshal([]any{a.Installations, a.Problem}); !bytes.Equal(before, after) {
+		s.changed(a)
+	}
 	return nil
 }
 
