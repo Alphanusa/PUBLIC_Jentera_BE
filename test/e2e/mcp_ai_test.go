@@ -159,8 +159,8 @@ func TestAIRuns(t *testing.T) {
 		admin.refused(409, "account_in_use", "DELETE", "/v1/ai/accounts/"+ids[provider], nil)
 		x := admin.terminal(id, "")
 		x.shows("Selesai: Tes 'satu' $HOME")
-		if told := startOf(t, "Tes .satu. .HOME"); strings.Contains(told, "You are a worker") {
-			t.Errorf("an agent that a person started has a leader: %s", told)
+		if told := startOf(t, "Tes .satu. .HOME"); strings.Contains(told, "You are a worker") || !strings.Contains(told, "What Jentera set up on this machine:") {
+			t.Errorf("an agent that a person started was told: %s", told)
 		}
 		x.types("TANYA dulu\r")
 		admin.runState(id, "waiting_input")
@@ -278,7 +278,7 @@ func TestMCPAgents(t *testing.T) {
 	if again := a.use("start_agent", start)["session_id"]; again != id {
 		t.Errorf("a repeated call started %v", again)
 	}
-	if told := startOf(t, "satu"); !strings.Contains(told, "'--append-system-prompt' "+"'"+role.Worker+"'") {
+	if told := startOf(t, "satu"); !strings.Contains(told, "'--append-system-prompt' '"+role.Worker+"\nWhat Jentera set up on this machine:") {
 		t.Errorf("the agent was not told its role: %s", told)
 	}
 	status := func(state string) object {
