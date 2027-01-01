@@ -29,6 +29,17 @@ func TestWhole(t *testing.T) {
 	}
 }
 
+func TestLast(t *testing.T) {
+	for _, c := range []struct {
+		in, want string
+		cut      bool
+	}{{"abcdef", "abcdef", false}, {"satu\ndua tiga", "ua tiga", true}, {"satu\ndua\ntiga4", "tiga4", true}, {"xxxx€bcdef", "bcdef", true}} {
+		if got, cut := last(c.in, 7); got != c.want || cut != c.cut {
+			t.Errorf("last(%q) = %q, %v", c.in, got, cut)
+		}
+	}
+}
+
 func TestKey(t *testing.T) {
 	for in, want := range map[string]string{"Enter": "\r", "Ctrl+C": "\x03", "ctrl-d": "\x04", "y": "y", "Up": "\x1b[A", "Escape": "\x1b", "Shift+Tab": "\x1b[Z"} {
 		if got, ok := key(in); !ok || got != want {

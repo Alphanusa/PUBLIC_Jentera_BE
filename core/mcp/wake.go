@@ -124,7 +124,7 @@ func whatNext(n *wake.Notice) string {
 	case task.WaitingLogin:
 		return "The AI account has to log in. Use request_login and give the user its link. The task goes on by itself afterwards."
 	}
-	return "The task waits for an answer, or its account hit a limit: see error in get_task. Read the screen of its session with read_output, and answer with send_keys only what is within the task; else ask the user."
+	return "The task waits for an answer, or its account hit a limit: see error in get_task. Read its question with read_output, and answer with send_keys only what is within the task; else ask the user."
 }
 
 // running counts what the chat started and what goes on without it.
@@ -219,9 +219,9 @@ func (s *Server) work(ctx context.Context, chat uuid.UUID, wait string) (*work, 
 	case len(w.Ready) == 0 && running == 0:
 		w.Next = "Nothing that this chat started is running, and nothing new is ready. list_tasks and list_sessions show what there is."
 	case len(w.Ready) == 0:
-		w.Next = "Nothing is ready yet. Call this again, or end your turn: the work goes on, the user is told when it needs somebody, and calling this later returns what became ready."
+		w.Next = "Nothing is ready yet. Tell the user what is running and end your turn now. Do not call this or another tool again and again to wait: each call uses up the limit of this chat. The work goes on, and Jentera tells the user when something is ready, and wakes this chat if it is subscribed to work.ready. The next call returns what became ready."
 	case running > 0:
-		w.Next = "Do what each asks of you, then call this again for the rest."
+		w.Next = "Do what each asks of you, then call this once more for the rest."
 	default:
 		w.Next = "Do what each asks of you. Nothing else is running."
 	}
@@ -232,7 +232,7 @@ func (s *Server) addWake() {
 	s.sdk.AddReceivingMiddleware(s.extend)
 
 	add(s, tool{name: waitTool, title: "Wait for work", about: "Waits until something that this chat started is ready for it: an agent of start_agent ended its turn, failed, or asks something, a task needs you, or a task list is over. Returns each of these once, with what it asks of you, also when it became ready while this chat was away. " +
-		"In an app that supports MCP tasks this runs in the background until then, so call it once after you started work and do something else or end your turn. In other apps it returns after 20 seconds at most.", reads: true},
+		"In an app that supports MCP tasks this runs in the background until then, so call it once after you started work and do something else or end your turn. In other apps it returns after 20 seconds at most: when nothing is ready by then, end your turn instead of calling it again.", reads: true},
 		func(ctx context.Context, c *call, _ controller) (any, error) {
 			chat, name := c.chat.ID, newWait(c.chat.ID)
 			waiting, cancel := context.WithTimeout(ctx, maxWait)

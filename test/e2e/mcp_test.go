@@ -369,6 +369,16 @@ func TestMCPSessions(t *testing.T) {
 	if screen := a.use("read_output", object{"session_id": id, "screen": true})["text"].(string); !strings.Contains(screen, "ha2lo") {
 		t.Errorf("screen = %q", screen)
 	}
+	// A long output stays out of the chat of the model, unless it asks for all.
+	cursor = a.use("send_input", object{"controller_id": chat, "session_id": id, "text": "clear; seq -f 'baris nomor %05g' 1 2000; echo ak''hir"})["cursor"].(string)
+	eventually(t, "the long output", 20*time.Second, func() bool {
+		o := a.use("read_output", object{"session_id": id, "cursor": cursor})
+		text := o["text"].(string)
+		return strings.Contains(text, "akhir") && len(text) <= 4000 && o["truncated"] == true
+	})
+	if all := a.use("read_output", object{"session_id": id, "cursor": cursor, "full": true}); len(all["text"].(string)) <= 4000 || all["truncated"] != nil {
+		t.Errorf("all of the output = %v", all)
+	}
 
 	// Only the chat in control types, and a user can take it at any time.
 	a.fails("not_in_control", "send_input", object{"controller_id": other, "session_id": id, "text": "x"})
@@ -463,6 +473,11 @@ func TestMCPCommands(t *testing.T) {
 	}
 	if o := run("mv '"+folder+"'/* .; cat catatan.md; pwd", nil); o["stdout"] != "isi\n/home/jentera/projects/jadi-serius\n" {
 		t.Errorf("result = %v", o)
+	}
+	if o := run("seq 1 5000", nil); len(o["stdout"].(string)) > 4000 || !strings.HasSuffix(o["stdout"].(string), "\n5000\n") || o["truncated"] != true {
+		t.Errorf("a long output = %v", o)
+	} else if all := a.use("get_command", object{"command_id": o["command_id"], "full": true})["stdout"].(string); len(all) < 15_000 {
+		t.Errorf("all of it = %q", all)
 	}
 	if o := run("sleep 30", object{"timeout_seconds": 1}); o["status"] != "timed_out" {
 		t.Errorf("result = %v", o)

@@ -293,6 +293,14 @@ func TestMCPAgents(t *testing.T) {
 	if o := status("idle"); !strings.HasPrefix(o["last_message"].(string), "Selesai: satu") || o["model_used"] != "claude-uji" {
 		t.Errorf("status = %v", o)
 	}
+	// Its terminal says the same in short, and the output only when asked.
+	short := a.use("read_output", object{"session_id": id})
+	if agent := short["agent"].(object); short["text"] != "" || agent["state"] != "idle" || !strings.HasPrefix(agent["last_message"].(string), "Selesai: satu") {
+		t.Errorf("the terminal of an agent = %v", short)
+	}
+	if o := a.use("read_output", object{"session_id": id, "cursor": short["cursor"], "full": true}); !strings.Contains(o["text"].(string), "Claude Code tiruan") {
+		t.Errorf("its output = %v", o)
+	}
 	start["idempotency_key"] = "a2"
 	a.fails("account_full", "start_agent", start)
 	start["idempotency_key"], start["account_id"] = "a3", codex
@@ -301,7 +309,7 @@ func TestMCPAgents(t *testing.T) {
 	prompt := func(text string) object {
 		return object{"controller_id": chat, "session_id": id, "prompt": text, "purpose": "lanjut"}
 	}
-	if o := a.use("send_agent_prompt", prompt("tiga")); o["state"] != "working" {
+	if o := a.use("send_agent_prompt", prompt("tiga")); o["state"] != "working" || o["last_message"] != nil {
 		t.Errorf("after a prompt: %v", o)
 	}
 	if o := status("idle"); o["last_message"] != "Selesai: tiga" {
@@ -310,6 +318,9 @@ func TestMCPAgents(t *testing.T) {
 	// The question of an agent is not answered by accident.
 	a.use("send_agent_prompt", prompt("TANYA"))
 	status("waiting_input")
+	if o := a.use("read_output", object{"session_id": id}); !strings.Contains(o["text"].(string), "Jalankan perintah ini?") {
+		t.Errorf("the question = %v", o)
+	}
 	a.fails("agent_asks", "send_agent_prompt", prompt("ya"))
 	a.use("send_keys", object{"controller_id": chat, "session_id": id, "keys": []string{"y", "Enter"}})
 	status("idle")
@@ -413,6 +424,9 @@ func TestMCPTasks(t *testing.T) {
 	}
 	if check := last["check"].(object); last["status"] != "done" || check["exit_code"] != 0.0 || !strings.Contains(check["output"].(string), "b/hasil.txt") || last["summary"] != "Selesai: gabungkan" || last["usage"] == nil {
 		t.Errorf("the last task = %v", last)
+	}
+	if o := a.use("wait_for_tasks", object{"task_list_id": list, "revision": revision, "seconds": 1}); o["changed"] != false || o["tasks"] != nil {
+		t.Errorf("without a change: %v", o)
 	}
 	if changes < 3 {
 		t.Errorf("only %d changes were told", changes)

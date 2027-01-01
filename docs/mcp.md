@@ -61,6 +61,27 @@ Chat yang tersambung adalah **leader**, dan Codex atau Claude Code yang dimulain
 - **Worker** mendapatnya saat dimulai: Claude Code lewat `--append-system-prompt`, Codex lewat `developer_instructions`, digabung dengan `developer_instructions` milik user kalau ada. Agent yang dimulai user sendiri tidak mendapatkannya.
 - Ini petunjuk, bukan pagar: leader dengan kemampuan `terminal` atau `files` tetap bisa menulis file. Untuk mencegahnya, beri koneksi itu kemampuan `agent` saja, tetapi leader itu lalu juga tidak bisa memeriksa hasil worker-nya.
 
+### Supaya chat yang memimpin hemat token
+
+Setiap jawaban tool tetap tinggal di chat yang memimpin, dan ikut dibaca lagi pada setiap pesan berikutnya. Karena itu jawaban bawaannya pendek, dan isi lengkapnya hanya dikirim kalau diminta dengan `full: true`.
+
+| Tool | Bawaan | Dengan `full: true` |
+|---|---|---|
+| `read_output`, `wait_for_session` di terminal biasa | 4 KB terakhir | Semua sejak `cursor`, 40 KB per panggilan |
+| `read_output`, `wait_for_session` di sesi Codex dan Claude Code | Keadaan dan jawaban terakhirnya, tanpa isi terminal. Layarnya ikut kalau agent bertanya, gagal, kena limit, atau keadaannya tidak diketahui | Sama seperti terminal biasa |
+| `get_agent_status` | Selama agent bekerja hanya keadaannya. Setelah itu 4.000 karakter pertama jawabannya | 20.000 karakter |
+| `exec_command`, `get_command` | 4 KB terakhir stdout dan stderr masing-masing | 20 KB masing-masing |
+| `get_task` | Instruksi dan jawaban yang panjang dipotong | Semua |
+
+- `truncated: true`, atau `…` di akhir teks, berarti ada yang tidak ikut dikirim.
+- `screen: true` memperlihatkan layar terminal saat itu, juga selama agent bekerja.
+- `read_file` membaca 16 KB per panggilan kalau `limit` tidak disebut. `list_directory` memperlihatkan paling banyak 500 isi folder.
+- `wait_for_tasks` yang tidak menemukan perubahan hanya mengembalikan status dan `revision`.
+- `get_work_context` dan `list_projects` hanya memuat awal ringkasan chat lain. `get_controller` dengan `controller_id` chat itu memuat semuanya.
+- Jentera menyuruh AI memanggil `wait_for_work` satu kali setelah memulai pekerjaan, lalu mengakhiri gilirannya kalau belum ada yang siap. Lihat [Chat yang lanjut sendiri](#chat-yang-lanjut-sendiri).
+
+Definisi semua tool dan petunjuk server sekitar 8.500 token, dan dimuat aplikasi satu kali per chat. Aplikasi yang sudah tersambung perlu disegarkan supaya mengenal `full`.
+
 ### Kalau GitHub ditolak
 
 Git lewat `https` sudah login di semua terminal dan command, untuk repo yang dibuka user ([panduannya](github.md)). Kalau keluaran command atau terminal memperlihatkan bahwa `git@github.com` atau `gh` belum login, jawaban tool berisi `github_advice`, dan hook agent memberi saran yang sama. Isinya: pakai alamat `https`, dan tulis `GH_TOKEN=$(git github-token) gh ...`.
@@ -184,7 +205,7 @@ Yang menjadi kabar:
 |---|---|
 | ChatGPT | **MCP Events.** Chat berlangganan event `work.ready`. Jentera mengirim webhook ke alamat yang diberikan ChatGPT, lalu ChatGPT menjalankan chat itu |
 | Claude Code, dan aplikasi lain dengan **MCP Tasks** | Panggilan `wait_for_work` menjadi task di latar belakang. Aplikasinya bertanya sendiri setiap 10 detik, dan melanjutkan chat saat ada kabar |
-| Aplikasi lain | `wait_for_work` menunggu paling lama 20 detik. Setelah itu user mendapat notifikasi, dan `wait_for_work` berikutnya mengembalikan kabar yang terlewat |
+| Aplikasi lain | `wait_for_work` menunggu paling lama 20 detik, lalu menyuruh AI mengakhiri gilirannya. Setelah itu user mendapat notifikasi, dan `wait_for_work` berikutnya mengembalikan kabar yang terlewat |
 
 - Setiap kabar diberikan satu kali, lewat jalur mana pun yang lebih dulu. Kabar lama tentang tugas atau agent yang sama diganti yang baru, dan kabar yang sudah tidak berlaku tidak diberikan. Kabar yang tidak pernah diambil dihapus setelah 30 hari.
 - Notifikasi ke HP tetap dikirim, supaya user tahu walaupun aplikasinya tidak melanjutkan chat.

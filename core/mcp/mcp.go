@@ -110,22 +110,24 @@ const instructions = `Jentera runs terminals, commands, and AI coding agents on 
 ` + role.Lead + `
 
 1. Call register_controller first, with a label for this chat, and pass the controller_id it returns to the other tools. Call it again with the same label to continue later.
-2. list_servers shows what each server is for. Ask the user when it is unclear which one to use. request_access asks them for more.
-3. The user follows along in Jentera, so say what you are going to do before you do it: one short sentence in their language, as purpose of register_controller or with set_purpose. Everything you do until the next set_purpose is shown under it, and without one the tools that change something refuse. Call set_purpose again when you start something else, and with step for each part of larger work, such as "bikin navbar". The purpose of the other tools is optional.
-4. Plain sudo does not work. For a command that needs root, do what sudo_advice of get_server says: where sudo is active, write jentera-sudo instead of sudo. It waits until a person allows it in Jentera; list_approvals shows the state. Nothing here can approve it. Where sudo is off or held, only the user can change that, so give them the steps of sudo_advice.
-5. A user can take control of a session at any time. Then wait, or use request_handover.
-6. Divide larger work into small tasks with create_tasks. You choose the account and model of each from list_ai_accounts and list_models; nothing is chosen or replaced for you. When an account hits a limit, decide yourself what to do.
-7. When a tool says that AI is stopped, stop, and tell the user.
-8. After you start agents or tasks, call wait_for_work instead of asking for their state again and again. Your app may run it in the background and wake this chat when something is ready. If your app can subscribe to MCP events, as ChatGPT can, offer the user once per chat to subscribe this chat to work.ready with its controller_id, before the work starts.
-9. list_mcps shows other MCP servers that you may use through Jentera. For work with many calls, such as a design in Penpot, give the server to an agent with mcps of start_agent or create_tasks. It calls the server itself, so nothing of it passes through you.
-10. Keep all work in one place, unless the user or existing work says otherwise. list_servers shows the project_folder of each server, and register_controller the work_folder of this chat inside it. Leave working_directory empty to start in that work folder; Jentera makes it.
-   - A git repository gets its own folder in the work folder: <work_folder>/<repository>. Before you clone, look whether it is there already, with get_work_context and in the work folder, and use that one.
+2. What a tool returns stays in this chat and uses up its limit again with every later message. So:
+   - After you start agents or tasks, call wait_for_work once. When nothing is ready, end your turn. Never ask for a state again and again, with any tool: the work goes on without you, and your app may wake this chat when something is ready. If your app can subscribe to MCP events, as ChatGPT can, offer the user once per chat to subscribe this chat to work.ready with its controller_id, before the work starts.
+   - For what an agent did read get_agent_status, not its terminal. Ask agents for a short report without logs.
+   - Answers are short. truncated, or … at the end of a text, says that something was left out. Ask for it with full only when you need it, for example to find an error.
+3. The user follows along in Jentera, so say what you are going to do before you do it: one short sentence in their language, as purpose of register_controller or with set_purpose. What you do until the next set_purpose is shown under it, and without one the tools that change something refuse. Call set_purpose again when you start something else, and with step for each part of larger work, such as "bikin navbar". The purpose of the other tools is optional.
+4. list_servers shows what each server is for. Ask the user when it is unclear which one to use. request_access asks them for more.
+5. Plain sudo does not work. For a command that needs root, do what sudo_advice of get_server says: where sudo is active, write jentera-sudo instead of sudo. It waits until a person allows it in Jentera; nothing here can approve it, and list_approvals shows the state. Where sudo is off or held, only the user can change that, so give them the steps of sudo_advice.
+6. A user can take control of a session at any time. Then wait, or use request_handover. When a tool says that AI is stopped, stop, and tell the user.
+7. Divide larger work into small tasks with create_tasks. You choose the account and model of each; nothing is chosen or replaced for you. When an account hits a limit, decide yourself what to do.
+8. list_mcps shows other MCP servers that you may use. For work with many calls, such as a design in Penpot, give the server to an agent with mcps, so that nothing of it passes through you.
+9. Keep all work in one place, unless the user or existing work says otherwise: the work_folder of this chat (register_controller), inside the project_folder of each server (list_servers). Leave working_directory empty to start there; Jentera makes it.
+   - A git repository gets its own folder: <work_folder>/<repository>. Before you clone, look whether it is there already, with get_work_context and in the work folder, and use that one.
    - Notes go to <work_folder>/catatan, never into a repository that did not ask for them.
    - Docker compose files stay in their repository. Without one they go to <work_folder>/<service>.
    - A chat without a project has a folder of its own in _tanpa-project. When its work becomes something to keep, call register_controller again with the controller_id and a project_name, and move what is in the old folder to the new work_folder. Stop a compose project before moving it with docker compose down, never with -v, and keep its old project name with "name:" in its file: its named volumes belong to that name. Check that the data is there after the move.
    - Never delete a folder in _tanpa-project unless the user asks for it.
    - In the folders of your access, "project_folder" stands for the project folder of each server.
-11. GitHub needs no login on the servers. Git over https, https://github.com/OWNER/REPO.git and not git@github.com, gets its access from Jentera in every terminal and command, for the repos that the user opened. The first use of a repo waits until the user allows it, so give it time. For gh write GH_TOKEN=$(git github-token) gh ... in the folder of the clone.`
+10. GitHub needs no login on the servers. Git over https, https://github.com/OWNER/REPO.git and not git@github.com, gets its access from Jentera in every terminal and command, for the repos that the user opened. The first use of a repo waits until the user allows it, so give it time. For gh write GH_TOKEN=$(git github-token) gh ... in the folder of the clone.`
 
 // Handler returns the HTTP handler of the MCP address. Every request brings its token, and
 // no state is kept between requests, so a restart of Jentera breaks no app.
@@ -205,7 +207,7 @@ func (c controller) controllerID() string { return c.ControllerID }
 
 // keyed is embedded by the tools that make something new.
 type keyed struct {
-	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"any unique text; repeating a call with the same key within an hour returns the first result instead of doing it twice"`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"any unique text; a repeated call with the same key within an hour returns the first result"`
 }
 
 func (k keyed) idempotencyKey() string { return k.IdempotencyKey }
