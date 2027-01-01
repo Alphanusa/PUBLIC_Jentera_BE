@@ -387,20 +387,24 @@ func (p program) ask(ctx context.Context, conn Runner, args []string, requests .
 	return results, err
 }
 
-// guide returns the options that add a text to what the program tells its model, without a
-// change to the settings of the person.
-func (p program) guide(ctx context.Context, conn Runner, folder, text string) []string {
+// guide returns the options that add a text to what the program tells its model, and that let
+// it write in the folder writes, if there is one, without a change to the settings of the
+// person. Claude Code gets the folder in another way (command).
+func (p program) guide(ctx context.Context, conn Runner, folder, text, writes string) []string {
 	if p.provider == Claude {
 		if p.platform == server.PlatformWindows { // npm installs a batch file, which takes one line
 			text = strings.Join(strings.Fields(text), " ")
 		}
 		return []string{"--append-system-prompt", text}
 	}
-	// The option replaces the text of the person, so it has to hold that too.
+	// The options replace what the person set, so they have to hold that too.
 	results, err := p.ask(ctx, conn, nil, request{"config/read", map[string]any{"includeLayers": false, "cwd": folder}})
 	var answer struct {
 		Config struct {
 			Instructions string `json:"developer_instructions"`
+			Sandbox      struct {
+				Roots []string `json:"writable_roots"`
+			} `json:"sandbox_workspace_write"`
 		} `json:"config"`
 	}
 	if err != nil || json.Unmarshal(results[0], &answer) != nil {
@@ -408,7 +412,12 @@ func (p program) guide(ctx context.Context, conn Runner, folder, text string) []
 		return nil
 	}
 	quoted, _ := json.Marshal(strings.TrimSpace(answer.Config.Instructions + "\n\n" + text)) // also a string of TOML
-	return []string{"-c", "developer_instructions=" + string(quoted)}
+	options := []string{"-c", "developer_instructions=" + string(quoted)}
+	if writes != "" {
+		roots, _ := json.Marshal(append(answer.Config.Sandbox.Roots, writes))
+		options = append(options, "-c", "sandbox_workspace_write.writable_roots="+string(roots))
+	}
+	return options
 }
 
 // state is what the official program says about its login.

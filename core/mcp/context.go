@@ -46,6 +46,32 @@ func viewOther(row *connection.ChatRecord, max int) chatView {
 	return v
 }
 
+// roleView is what a chat has to know of its role, and of the skills of its user.
+type roleView struct {
+	Role   string      `json:"your_role,omitempty"`
+	Skills []skillView `json:"your_skills,omitempty"`
+	Choose string      `json:"skills_for_agents,omitempty"`
+}
+
+// roleOf returns that for a chat, and notes that the chat has it. It takes room in the chat,
+// so the chat only gets it when it registers, when it asks, and once after the guide changed:
+// an app keeps the instructions of the time when the chat began.
+func (s *Server) roleOf(ctx context.Context, c *call, chatID uuid.UUID) (roleView, error) {
+	v := roleView{}
+	if c.Can(connection.Agent) {
+		v.Role = role.Leader
+	}
+	own, forAgents, err := s.ownSkills(ctx, c)
+	if err != nil {
+		return v, err
+	}
+	v.Skills = own
+	if forAgents {
+		v.Choose = "The user has skills for agents. Before you give out work, see them with get_skills and choose those that the task needs"
+	}
+	return v, s.Connections.GaveRole(ctx, chatID, role.Version())
+}
+
 func (s *Server) addContext() {
 	type registerIn struct {
 		ControllerID string  `json:"controller_id,omitempty" jsonschema:"to continue a chat that is registered already"`
@@ -54,7 +80,7 @@ func (s *Server) addContext() {
 		Summary      *string `json:"summary,omitempty" jsonschema:"what a later chat has to know: the goal, decisions, and paths of documents. Replaces the stored one. No secrets"`
 		Purpose      string  `json:"purpose,omitempty" jsonschema:"what you are going to do now, in one short sentence for the user; the same as set_purpose"`
 	}
-	add(s, tool{name: "register_controller", title: "Register this chat", free: true, about: "Registers this chat, or finds it again by its label and project, and returns its controller_id and its work_folder, which is inside the project_folder of each server. Call it first in every chat, and follow your_role in the answer. Also updates the summary that later chats can read."},
+	add(s, tool{name: "register_controller", title: "Register this chat", free: true, about: "Registers this chat, or finds it again by its label and project, and returns its controller_id and its work_folder, which is inside the project_folder of each server. Call it first in every chat, and follow your_role in the answer. With only controller_id it gives you that guide again. Also updates the summary that later chats can read."},
 		func(ctx context.Context, c *call, in registerIn) (any, error) {
 			if len(in.Label) > 200 || len(in.ProjectName) > 200 || in.Summary != nil && len(*in.Summary) > 20000 {
 				return nil, bad("label and project_name may have 200 characters, summary 20000")
@@ -79,26 +105,14 @@ func (s *Server) addContext() {
 			}
 			result := struct {
 				chatView
-				Access any         `json:"access"`
-				Role   string      `json:"your_role,omitempty"`
-				Skills []skillView `json:"your_skills,omitempty"`
-				Choose string      `json:"skills_for_agents,omitempty"`
+				Access any `json:"access"`
+				roleView
 			}{chatView: viewChat(chat), Access: c.Connection.Access}
-			if in.ControllerID != "" { // the chat has the rest already
-				return result, nil
+			asks := in.Label == "" && in.ProjectName == "" && in.Summary == nil && in.Purpose == ""
+			if in.ControllerID == "" || asks || chat.RoleVersion != role.Version() {
+				result.roleView, err = s.roleOf(ctx, c, chat.ID)
 			}
-			if c.Can(connection.Agent) {
-				result.Role = role.Leader
-			}
-			own, forAgents, err := s.ownSkills(ctx, c)
-			if err != nil {
-				return nil, err
-			}
-			result.Skills = own
-			if forAgents {
-				result.Choose = "The user has skills for agents. Before you give out work, see them with get_skills and choose those that the task needs"
-			}
-			return result, nil
+			return result, err
 		})
 
 	type purposeIn struct {
@@ -124,15 +138,22 @@ func (s *Server) addContext() {
 			if doing == nil || !doing.Open() {
 				return nil, audit.ErrPurpose
 			}
-			result := map[string]any{"purpose": doing.Purpose}
+			result := struct {
+				Purpose string `json:"purpose"`
+				Step    string `json:"step,omitempty"`
+				roleView
+			}{Purpose: doing.Purpose}
 			if in.Step != "" {
 				step, err := s.Audit.Step(ctx, doing.ID, in.Step, true)
 				if err != nil {
 					return nil, err
 				}
-				result["step"] = step.Name
+				result.Step = step.Name
 			}
-			return result, nil
+			if c.role != role.Version() {
+				result.roleView, err = s.roleOf(ctx, c, c.chat.ID)
+			}
+			return result, err
 		})
 
 	add(s, tool{name: "get_controller", title: "This chat", about: "The stored label, project, and whole summary of a registered chat, this one or an earlier one, and what this connection may do.", reads: true},
@@ -141,10 +162,15 @@ func (s *Server) addContext() {
 			if err != nil {
 				return nil, err
 			}
-			return struct {
+			result := struct {
 				chatView
-				Access any `json:"access"`
-			}{viewChat(chat), c.Connection.Access}, nil
+				Access any    `json:"access"`
+				Role   string `json:"your_role,omitempty"`
+			}{chatView: viewChat(chat), Access: c.Connection.Access}
+			if c.Can(connection.Agent) {
+				result.Role = "register_controller with only your controller_id returns the guide of your role"
+			}
+			return result, nil
 		})
 
 	add(s, tool{name: "list_projects", title: "Projects", about: "The projects of the chats of this connection, with the beginning of the summary of each chat. Projects come from the chats and cannot be made here.", reads: true},

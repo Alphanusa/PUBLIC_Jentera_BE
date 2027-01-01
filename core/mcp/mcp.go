@@ -187,6 +187,8 @@ type call struct {
 	chat *core.Ref // nil when the tool was not told
 	// folder is where the chat works, below the project folder of a server.
 	folder string
+	// role is the version of the guide of its role that the chat has.
+	role string
 }
 
 // tool describes a tool. The hints are for the apps, which ask their user less about a
@@ -261,7 +263,7 @@ func (s *Server) run(ctx context.Context, t tool, c *call, in any, run func(cont
 		if err != nil {
 			return nil, err
 		}
-		c.chat, c.folder = &core.Ref{ID: chat.ID, Name: chat.Label}, chat.WorkFolder()
+		c.chat, c.folder, c.role = &core.Ref{ID: chat.ID, Name: chat.Label}, chat.WorkFolder(), chat.RoleVersion
 	}
 	// The owner answers for what their connection does, and the log says that it was AI.
 	ctx = core.WithActor(ctx, core.Ref{ID: c.Connection.OwnerID, Name: c.Connection.OwnerName})

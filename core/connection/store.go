@@ -40,6 +40,7 @@ type ChatRecord struct {
 	OriginalProject string
 	Label           string
 	Summary         string
+	RoleVersion     string // of the guide of its role that it got, or ""
 	CreatedAt       time.Time
 	LastActiveAt    time.Time
 

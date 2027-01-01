@@ -40,7 +40,7 @@ server() {
 		*'"model/list"'*)
 			say "{\"id\":$id,\"result\":{\"data\":[{\"model\":\"gpt-uji\",\"displayName\":\"GPT Uji\",\"description\":\"Model tiruan\",\"hidden\":false,\"supportedReasoningEfforts\":[{\"reasoningEffort\":\"low\"},{\"reasoningEffort\":\"high\"}]}]}}" ;;
 		*'"config/read"'*)
-			say "{\"id\":$id,\"result\":{\"config\":{\"developer_instructions\":\"Aturan orang\"}}}" ;;
+			say "{\"id\":$id,\"result\":{\"config\":{\"developer_instructions\":\"Aturan orang\",\"sandbox_workspace_write\":{\"writable_roots\":[\"/opt/orang\"]}}}}" ;;
 		*'"hooks/list"'*)
 			say "{\"id\":$id,\"result\":{\"data\":[{\"hooks\":[]}]}}" ;;
 		*'"id"'*) say "{\"id\":$id,\"result\":{}}" ;;
@@ -74,6 +74,11 @@ turn() {
 		event '{"hook_event_name":"PostToolUse","tool_name":"Bash"}' ;;
 	*LAMA*) sleep 20 ;;
 	*TULIS*) echo hasil >hasil.txt ;;
+	*USUL*)
+		skill=$(dirname "$JENTERA_EVENTS")/new-skills/rilis
+		mkdir -p "$skill/scripts"
+		printf '%s\n' --- 'description: Cara merilis' 'reason: Sulit ditemukan' --- 'Jalankan scripts/rilis.sh.' >"$skill/SKILL.md"
+		printf '#!/bin/sh\necho dirilis\n' >"$skill/scripts/rilis.sh" ;;
 	esac
 	event '{"hook_event_name":"PostModelRequest","status":"completed","error":null,"model":"gpt-uji","token_usage":{"input_tokens":120,"cached_input_tokens":20,"output_tokens":30}}'
 	event "{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"Selesai: $(printf %s "$1" | tr -d '"\\\n')\"}"

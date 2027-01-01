@@ -129,6 +129,11 @@ func (s *Service) Register(ctx context.Context, g *Grant, in Registration) (*Cha
 	return s.repo.FindChat(ctx, chat.ID)
 }
 
+// GaveRole notes which version of the guide of its role a chat has now.
+func (s *Service) GaveRole(ctx context.Context, chatID uuid.UUID, version string) error {
+	return s.repo.UpdateChat(ctx, &ChatRecord{ID: chatID, RoleVersion: version}, "role_version")
+}
+
 func (s *Service) saveProject(ctx context.Context, g *Grant, name string) (*uuid.UUID, error) {
 	p := &ProjectRecord{ID: core.NewID(), App: g.Connection.App, OriginalName: name, Name: name, CreatedAt: time.Now()}
 	return &p.ID, s.repo.SaveProject(ctx, p)

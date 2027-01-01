@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/alphanusa/public_jentera_be/core"
+	"github.com/alphanusa/public_jentera_be/core/ai"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/skill"
 	"github.com/alphanusa/public_jentera_be/internal/common/pgtest"
@@ -45,13 +47,20 @@ func TestSkills(t *testing.T) {
 			t.Errorf("error = %v, want %s", err, code)
 		}
 	}
-	// gets returns what an agent gets, with a star for the skills that it reads first.
+	// gets returns what an agent gets, with a star for the skills that it reads first, and
+	// names those of which it gets only the name.
+	named := ""
 	gets := func(owner uuid.UUID, chosen ...string) string {
 		t.Helper()
 		list, err := skills.ForAgent(ctx, owner, chosen)
 		must(err)
 		names := []string{}
+		named = ""
 		for _, s := range list {
+			if len(s.Files) == 0 {
+				named += s.Name + " "
+				continue
+			}
 			name := s.Name
 			if s.Always {
 				name += "*"
@@ -102,8 +111,8 @@ func TestSkills(t *testing.T) {
 
 	// An agent gets what was chosen for it and what every agent gets, and nothing else.
 	const caveman, ponytail = "caveman* SKILL.md=dua", "ponytail SKILL.md=satu logo.png=\x89\x00 scripts/periksa=#!/bin/sh\necho ok\n!"
-	if got := gets(user.ID); got != caveman {
-		t.Errorf("without a choice: %s", got)
+	if got := gets(user.ID); got != caveman || named != "khusus ponytail " {
+		t.Errorf("without a choice: %s, and the names %s", got, named)
 	}
 	if got := gets(user.ID, "ponytail", "khusus", "hilang"); got != caveman+", "+ponytail {
 		t.Errorf("with a choice: %q", got)
@@ -117,8 +126,8 @@ func TestSkills(t *testing.T) {
 	// One that is off is not there for AI, but stays as it is.
 	_, err = skills.Enable(ctx, user.ID, pony.ID, false)
 	must(err)
-	if got := gets(user.ID, "ponytail"); got != caveman {
-		t.Errorf("one that is off: %s", got)
+	if got := gets(user.ID, "ponytail"); got != caveman || named != "khusus " {
+		t.Errorf("one that is off: %s, and the names %s", got, named)
 	}
 	fails(skills.Check(ctx, user.ID, []string{"ponytail"}), "unknown_skill")
 	_, err = skills.Propose(byAI, user.ID, skill.Change{Name: "ponytail", Text: "lain", Reason: "x"})
@@ -170,6 +179,49 @@ func TestSkills(t *testing.T) {
 	gone, err := skills.Propose(byAI, user.ID, skill.Change{Name: "tidak-jadi", About: "x", Text: "x", Reason: "x"})
 	must(err)
 	must(skills.Reject(ctx, user.ID, gone.ID))
+
+	// An agent writes folders, and its leader learns what became of each.
+	session := core.NewID()
+	writes := func(session uuid.UUID, got []string, folders ...ai.Skill) string {
+		return skills.FromAgent(byAI, user.ID, &ai.RunRecord{Provider: ai.Claude, SessionID: &session, SessionName: "Rilis"}, got, folders)
+	}
+	folder := func(name, text string, more ...ai.SkillFile) ai.Skill {
+		return ai.Skill{Name: name, Files: append(more, ai.SkillFile{Path: "SKILL.md", Data: []byte(text)})}
+	}
+	wait := func(name string) string {
+		return "Skill " + name + " dari worker ini menunggu persetujuan user di halaman Skill."
+	}
+	deploy := folder("deploy", "---\r\nname: deploy\ndescription: >-\n  Cara\n  rilis\ncompatibility: 'Docker'\nreason: \"Sulit \\\"ditemukan\\\"\"\n---\nlima\n", ai.SkillFile{Path: "a.sh", Data: []byte("1")})
+	if note := writes(session, nil, deploy, folder("caveman", "x"), folder("Salah", "x")); !strings.HasPrefix(note, wait("deploy")+" Skill caveman dari worker ini tidak diusulkan: Skill itu sudah ada") || !strings.Contains(note, "Skill Salah dari worker ini tidak diusulkan: Nama skill") {
+		t.Errorf("note = %s", note)
+	}
+	find := func(name string) *skill.Detail {
+		t.Helper()
+		list, err := skills.List(ctx, user.ID)
+		must(err)
+		at := slices.IndexFunc(list, func(s skill.Skill) bool { return s.Name == name })
+		if at < 0 {
+			t.Fatalf("there is no %s", name)
+		}
+		one, err := skills.Get(ctx, user.ID, list[at].ID)
+		must(err)
+		return one
+	}
+	one := find("deploy")
+	if p := one.Proposal; one.Active || p.About != "Cara rilis" || p.Needs != "Docker" || p.Reason != `Sulit "ditemukan"` || p.Agent == nil || p.Agent.Session.ID != session || p.Agent.Provider != ai.Claude || p.Chat.Name != "Toko" || one.Proposed.Text != "lima" || len(one.Proposed.Files) != 1 {
+		t.Errorf("an agent proposed %+v with %+v", p, one.Proposed)
+	}
+	if note := writes(session, nil, folder("deploy", "enam")); note != wait("deploy") || find("deploy").Proposed.Text != "enam" || find("deploy").Proposal.About != "Cara rilis" {
+		t.Errorf("the same agent again: %s", note)
+	}
+	if note := writes(core.NewID(), nil, folder("deploy", "x")); !strings.Contains(note, "tidak diusulkan: Sudah ada usulan lain") {
+		t.Errorf("another agent: %s", note)
+	}
+	must(skills.Reject(ctx, user.ID, one.ID))
+	if note := writes(session, []string{"caveman"}, folder("caveman", "tujuh")); note != wait("caveman") || find("caveman").Content.Text != "dua" || find("caveman").Proposal.About != "Singkat" {
+		t.Errorf("a skill that it got: %s", note)
+	}
+	must(skills.Reject(ctx, user.ID, find("caveman").ID))
 
 	// An editor saves several files of a skill at once, and none may undo another.
 	_, v1, err := skills.File(ctx, user.ID, pony.ID, "SKILL.md")
