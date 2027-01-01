@@ -170,7 +170,7 @@ func (g *Grant) Need(capability string) error {
 	if g.Can(capability) {
 		return nil
 	}
-	return core.NewError(http.StatusForbidden, "capability_not_allowed", "Koneksi ini tidak punya izin \""+capability+"\". User bisa mengubahnya di halaman Koneksi MCP")
+	return core.NewError(http.StatusForbidden, "capability_not_allowed", "Koneksi ini tidak punya izin \""+capability+"\". User bisa mengubahnya di halaman Koneksi")
 }
 
 // Server reports whether the connection may use a server.

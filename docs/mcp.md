@@ -116,7 +116,7 @@ Tool yang membuat sesuatu punya `idempotency_key`: panggilan ulang dengan kunci 
 
 ## Pusat MCP
 
-MCP dari luar, misalnya Penpot, didaftarkan dan di-login sekali di halaman Koneksi MCP. Setelah itu leader dan agent memakainya lewat Jentera, tanpa memegang kuncinya. Rancangannya ada di `core/mcphub`.
+MCP dari luar, misalnya Penpot, didaftarkan dan di-login sekali di halaman Koneksi. Setelah itu leader dan agent memakainya lewat Jentera, tanpa memegang kuncinya. Rancangannya ada di `core/mcphub`.
 
 ```text
 Leader (ChatGPT, Claude)   -> /mcp                (use_mcp_tool)  \
