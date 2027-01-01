@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/SherClockHolmes/webpush-go v1.4.0
-	github.com/alphanusa/public_jentera_agent v0.0.0-20261230180555-23f45f97ad9a
+	github.com/alphanusa/public_jentera_agent v0.0.0-20270101171536-cd0a264651cd
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/creack/pty v1.1.24
 	github.com/fasthttp/websocket v1.5.12

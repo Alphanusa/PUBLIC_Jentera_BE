@@ -89,6 +89,7 @@ type Approval struct {
 	HasHiddenCharacters bool       `json:"has_hidden_characters"`
 	Reason              string     `json:"reason"`
 	WritableArgs        []string   `json:"writable_args"`
+	Terminal            bool       `json:"terminal"`
 	CanAlwaysAllow      bool       `json:"can_always_allow"`
 	Status              string     `json:"status"`
 	RuleID              *uuid.UUID `json:"rule_id"`
@@ -107,8 +108,19 @@ func View(r *Record) *Approval {
 	return &Approval{ID: r.ID, Server: core.Ref{ID: r.ServerID, Name: r.ServerName}, Session: core.RefOf(r.SessionID, r.SessionName), SessionCheck: r.SessionCheck,
 		Connection: core.RefOf(r.ConnectionID, r.ConnectionName), Chat: core.RefOf(r.ChatID, r.ChatName),
 		Username: r.Username, Argv: r.Argv, Exe: exe, Command: text, HasHiddenCharacters: hidden || hiddenExe, Reason: reason,
-		WritableArgs: r.WritableArgs, CanAlwaysAllow: len(r.WritableArgs) == 0, Status: r.Status, RuleID: r.RuleID,
+		WritableArgs: r.WritableArgs, Terminal: r.Terminal, CanAlwaysAllow: onlyOnce(r) == "", Status: r.Status, RuleID: r.RuleID,
 		DecidedBy: core.RefOf(r.DecidedByID, r.DecidedByName), DecidedAt: r.DecidedAt, DeliveredAt: r.DeliveredAt, CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt}
+}
+
+// onlyOnce says why "always" cannot cover the request ("": it can).
+func onlyOnce(r *Record) string {
+	switch {
+	case len(r.WritableArgs) > 0:
+		return "Command ini memakai file yang masih bisa diubah, jadi tidak bisa diizinkan seterusnya"
+	case r.Terminal:
+		return "Command ini menerima ketikan di terminal, jadi tidak bisa diizinkan seterusnya"
+	}
+	return ""
 }
 
 func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Approval, error) {
@@ -145,6 +157,9 @@ func (s *Service) record(ctx context.Context, action, outcome string, r *Record,
 	}
 	details["approval_id"] = r.ID
 	details["command"], _ = command(r.Argv)
+	if r.Terminal {
+		details["terminal"] = true
+	}
 	entry := audit.Entry{Action: action, Outcome: outcome, Server: core.Ref{ID: r.ServerID, Name: r.ServerName}, Details: details, Activity: r.ActivityID, Step: r.StepID}
 	if session := core.RefOf(r.SessionID, r.SessionName); session != nil {
 		entry.Session = *session
@@ -186,8 +201,8 @@ func (s *Service) approvable(ctx context.Context, row *Record, always bool) erro
 	if held != "" {
 		return core.Conflict("sudo_held", "Izin sudo di server ini sedang ditahan: "+held)
 	}
-	if always && len(row.WritableArgs) > 0 {
-		return core.Conflict("always_not_allowed", "Command ini memakai file yang masih bisa diubah, jadi tidak bisa diizinkan seterusnya")
+	if why := onlyOnce(row); always && why != "" {
+		return core.Conflict("always_not_allowed", why)
 	}
 	return nil
 }

@@ -117,7 +117,7 @@ Jentera tidak mengalihkan `sudo` ke `jentera-sudo`, jadi persetujuan tidak perna
 
 | Keadaan | Saran untuk AI |
 |---|---|
-| Sudo aktif | Tulis `jentera-sudo COMMAND`, lalu tunggu persetujuan paling lama 10 menit |
+| Sudo aktif | Tulis `jentera-sudo COMMAND`, lalu tunggu persetujuan paling lama 10 menit. `-t` hanya untuk program yang harus dijawab user di terminal |
 | Sudo off | Kerjakan tanpa root, atau beri user langkah untuk mengaktifkannya |
 | Sudo ditahan | Sampaikan alasannya, dan langkah pasang ulang |
 | Komputer dengan aplikasi Jentera | Tulis `jentera-admin COMMAND`, yang bertanya di layar komputer itu |

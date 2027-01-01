@@ -737,6 +737,36 @@ func TestSudo(t *testing.T) {
 	admin.ok("POST", "/v1/approvals/"+r["id"].(string)+"/deny", nil)
 	x.shows("kode-77-")
 
+	// With a terminal the command can ask, so what is typed is part of it: never "always",
+	// also not by a rule for the same command.
+	run("id -gn")
+	admin.ok("POST", approve(pending(admin, "id -gn")), object{"always": true})
+	x.shows("kode-0-")
+	run("-t id -gn")
+	r = pending(admin, "id -gn")
+	if r["terminal"] != true || r["can_always_allow"] != false {
+		t.Errorf("request with a terminal = %v", r)
+	}
+	admin.refused(409, "always_not_allowed", "POST", approve(r), object{"always": true})
+	admin.ok("POST", approve(r), object{})
+	x.shows("kode-0-")
+	for _, rule := range admin.ok("GET", "/v1/approval-rules", nil).list(t) {
+		admin.ok("DELETE", "/v1/approval-rules/"+rule["id"].(string), nil)
+	}
+	run("-t passwd games")
+	admin.ok("POST", approve(pending(admin, "passwd games")), object{})
+	for _, question := range []string{"New password: ", "Retype new password: "} {
+		x.shows(question)
+		x.types("Rahasia-uji-123\r")
+	}
+	eventually(t, "the password", 10*time.Second, func() bool {
+		line, err := world.Machine("getent shadow games")
+		return err == nil && strings.HasPrefix(line, "games:$")
+	})
+	if strings.Contains(x.screen.String(), "Rahasia") {
+		t.Error("the typed password is on the screen")
+	}
+
 	// A request outlives a restart of Jentera.
 	run("id -G")
 	r = pending(admin, "id -G")

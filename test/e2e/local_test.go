@@ -116,6 +116,14 @@ func TestLocal(t *testing.T) {
 		newest := me.ok("GET", "/v1/approvals?size=1", nil).list(t)[0]
 		return newest["command"] == "id -un" && newest["rule_id"] != nil && newest["status"] == "approved" && newest["delivered_at"] != nil
 	})
+	run("-t sh -c 'read x; echo \"<$x>\"'")
+	a := pending(me, `sh -c 'read x; echo "<$x>"'`)
+	if a["terminal"] != true || a["can_always_allow"] != false {
+		t.Errorf("request with a terminal = %v", a)
+	}
+	me.ok("POST", "/v1/approvals/"+a["id"].(string)+"/approve", object{})
+	x.types("halo\r")
+	x.shows("<halo>\r\nkode-0-")
 	run("id -g")
 	pending(me, "id -g")
 	if state := me.ok("POST", "/v1/emergency/stop", object{"note": "uji"}).object(t); state["stopped"] != true {

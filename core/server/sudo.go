@@ -25,7 +25,8 @@ func (v *Server) RootAdvice(page string) string {
 	case v.Sudo == "active":
 		return "Plain sudo is refused here on purpose. Write jentera-sudo instead: jentera-sudo COMMAND. It waits until a person allows the command in Jentera, " +
 			"for up to 10 minutes, so give it that time. It takes no options of sudo and no stdin, and runs in /, so write full paths. " +
-			"For several commands use jentera-sudo sh -c '...'." + never
+			"For several commands use jentera-sudo sh -c '...'. Use options that ask nothing, like -y. Only for a program that the user has to answer, for example with a password, " +
+			"write jentera-sudo -t COMMAND in a terminal session and let the user type there." + never
 	case v.Sudo == "held":
 		reason := "a safety check failed"
 		if v.SudoHeldReason != nil {
