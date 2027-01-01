@@ -3490,7 +3490,7 @@ components:
         owner: { $ref: "#/components/schemas/Ref" }
         status: { type: string, enum: [ready, not_installed, failed], description: "`not_installed` berarti user belum memilih repo di `install_url`" }
         problem: { type: [string, "null"] }
-        all_repos: { type: boolean, description: User membuka semua repo, termasuk yang dibuat nanti }
+        all_repos: { type: boolean, description: 'User membuka semua repo, termasuk yang dibuat nanti' }
         repos:
           type: array
           items:
