@@ -146,7 +146,7 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 	m.Emergency.OnStop(m.Git)
 	m.Skills = skill.New(skillrepo.New(deps.DB), m.Audit, m.hub, func(ctx context.Context, ownerID uuid.UUID, r *skill.Record) {
 		setup.notify(ctx, pushservice.Notification{UserID: ownerID, Permission: permission.MCPManage, Kind: pushservice.KindApproval, ID: r.ID,
-			Title: brief(r.Proposal.App.Name) + " mengusulkan skill", Body: "Skill " + r.Name + " menunggu persetujuanmu", Path: "/skill"})
+			Title: brief(r.Proposal.App.Name) + " mengusulkan skill", Body: "Skill " + r.Name + " menunggu persetujuanmu", Path: "/skill/" + r.ID.String()})
 	})
 	connections.OnPauseAnswered(func(ctx context.Context, r *connection.AccessRequest) error {
 		if r.Status == connection.StatusDenied && r.Session != nil {

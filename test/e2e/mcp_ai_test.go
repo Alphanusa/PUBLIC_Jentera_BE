@@ -429,6 +429,8 @@ func TestMCPSkills(t *testing.T) {
 	if got := admin.tasks(list)["Dengan skill"]["skills"].([]any); len(got) != 1 || got[0] != "periksa" {
 		t.Errorf("the skills of the task = %v", got)
 	}
+	// Other tests expect that no list is left open.
+	admin.ok("POST", "/v1/task-lists/"+list+"/cancel", nil)
 }
 
 // tasks returns the tasks of a list by title.
