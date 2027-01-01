@@ -224,6 +224,8 @@ type output struct {
 	Agent  any    `json:"agent,omitempty"`
 
 	SudoAdvice string `json:"sudo_advice,omitempty"`
+	// GitHubAdvice is how to reach GitHub when the text shows that it refused something.
+	GitHubAdvice string `json:"github_advice,omitempty"`
 }
 
 func read(t *terminal.Terminal, offset uint64, tail bool) output {
@@ -548,7 +550,7 @@ func (s *Server) look(ctx context.Context, t *terminal.Terminal, from string, sc
 			return output{}, err
 		}
 	}
-	result.SudoAdvice = s.sudoAdvice(ctx, t.Record().ServerID, result.Text)
+	result.SudoAdvice, result.GitHubAdvice = s.sudoAdvice(ctx, t.Record().ServerID, result.Text), gitHubAdvice(result.Text)
 	return result, nil
 }
 

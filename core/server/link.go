@@ -64,6 +64,7 @@ type link struct {
 	down    chan struct{} // closed when client ends
 	clock   time.Duration
 	socket  bool // the sudo socket is open
+	git     bool // the socket for git is open
 }
 
 // Start connects to every server that a user has confirmed, until ctx ends.
@@ -241,7 +242,7 @@ func (s *Service) connect(ctx context.Context, l *link, id uuid.UUID) (*ssh.Clie
 func (s *Service) drop(l *link, id uuid.UUID, client *ssh.Client, reason string) {
 	_ = client.Close()
 	s.set(l, id, func() {
-		l.status, l.reason, l.client, l.socket = StatusDisconnected, reason, nil, false
+		l.status, l.reason, l.client, l.socket, l.git = StatusDisconnected, reason, nil, false, false
 		close(l.down)
 	})
 }
@@ -263,8 +264,8 @@ func (s *Service) dialRow(ctx context.Context, row *Record) (*ssh.Client, error)
 	})
 }
 
-// inspect runs the readiness check, stores it, and opens the sudo socket if it is not
-// open yet.
+// inspect runs the readiness check, stores it, and opens the sockets that are not open
+// yet.
 func (s *Service) inspect(ctx context.Context, l *link, row *Record) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
@@ -275,10 +276,11 @@ func (s *Service) inspect(ctx context.Context, l *link, row *Record) error {
 		return errNotConnected
 	}
 	if row.Agent {
-		clock, err := inspectPC(ctx, client, row)
+		clock, home, err := inspectPC(ctx, client, row)
 		if err != nil {
 			return err
 		}
+		s.openGit(l, client, row, home)
 		s.set(l, row.ID, func() { l.clock = clock })
 		return s.repo.Update(ctx, row, "readiness", "agent_version", "host", "username", "project_folder")
 	}
@@ -303,6 +305,7 @@ func (s *Service) inspect(ctx context.Context, l *link, row *Record) error {
 			}
 		}
 	}
+	s.openGit(l, client, row, c.Home)
 	s.set(l, row.ID, func() { l.clock = c.clock })
 
 	readiness, err := json.Marshal(c.Readiness)

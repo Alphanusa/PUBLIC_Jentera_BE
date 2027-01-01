@@ -3,6 +3,7 @@ package connection
 import (
 	"net/http"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -32,6 +33,15 @@ type Access struct {
 	AccountIDs   []uuid.UUID `json:"account_ids"`
 	AllMCPs      bool        `json:"all_mcps"` // of the owner, in the hub
 	MCPIDs       []uuid.UUID `json:"mcp_ids"`
+	AllRepos     bool        `json:"all_repos"` // that the owner connected (package git)
+	Repos        []string    `json:"repos"`     // OWNER/NAME
+}
+
+var repoName = regexp.MustCompile(`^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$`)
+
+// hasRepo tells no case apart, as GitHub does.
+func (a Access) hasRepo(name string) bool {
+	return slices.ContainsFunc(a.Repos, func(repo string) bool { return strings.EqualFold(repo, name) })
 }
 
 // clean puts the access in one form: no nil lists, no doubles, and plain paths.
@@ -44,6 +54,16 @@ func (a Access) clean() (Access, error) {
 	}
 	if a.AllMCPs || a.MCPIDs == nil {
 		a.MCPIDs = []uuid.UUID{}
+	}
+	repos := a.Repos
+	a.Repos = []string{}
+	for _, repo := range repos {
+		if !repoName.MatchString(repo) {
+			return a, core.NewError(http.StatusBadRequest, "bad_repo", "Repo harus ditulis pemilik/nama, seperti acme/web")
+		}
+		if !a.AllRepos && !a.hasRepo(repo) {
+			a.Repos = append(a.Repos, repo)
+		}
 	}
 	folders := []string{}
 	for _, folder := range a.Folders {
@@ -150,7 +170,7 @@ func (g *Grant) Need(capability string) error {
 	if g.Can(capability) {
 		return nil
 	}
-	return core.NewError(http.StatusForbidden, "capability_not_allowed", "Koneksi ini tidak punya izin \""+capability+"\". User bisa mengubahnya di halaman Koneksi MCP")
+	return core.NewError(http.StatusForbidden, "capability_not_allowed", "Koneksi ini tidak punya izin \""+capability+"\". User bisa mengubahnya di halaman Koneksi")
 }
 
 // Server reports whether the connection may use a server.
@@ -195,4 +215,10 @@ func (g *Grant) Account(id uuid.UUID) bool {
 func (g *Grant) MCP(id uuid.UUID) bool {
 	a := g.Connection.Access
 	return a.AllMCPs || slices.Contains(a.MCPIDs, id)
+}
+
+// Repo reports whether git may use a repo for the connection. That the owner connected it
+// is for package git to say.
+func (g *Grant) Repo(name string) bool {
+	return g.Connection.Access.AllRepos || g.Connection.Access.hasRepo(name)
 }

@@ -15,25 +15,32 @@ import (
 func TestHook(t *testing.T) {
 	advice := (&server.Server{Name: "web", Sudo: "active"}).RootAdvice("") + inSandbox
 	quoted, _ := json.Marshal(advice)
+	gitHub, _ := json.Marshal(server.GitHubAdvice)
 	for _, test := range []struct {
 		name, event, tool, output string
 		advised                   bool
+		gitHub                    bool
 	}{
-		{"sudo-rs", "PostToolUseFailure", "Bash", "Exit code 1\nsudo: I'm sorry jentera. I'm afraid I can't do that", true},
-		{"sudo", "PostToolUse", "Bash", "sudo: a terminal is required to read the password; either use the -S option\nsudo: a password is required", true},
-		{"a question for the password", "PostToolUse", "Bash", "[sudo] password for jentera: ", true},
-		{"a sandbox", "PostToolUse", "Bash", `sudo: The "no new privileges" flag is set, which prevents sudo from running as root.`, true},
-		{"no program", "PostToolUseFailure", "Bash", "/bin/sh: 1: jentera-sudo: not found", true},
-		{"a warning of a sudo that works", "PostToolUse", "Bash", "sudo: unable to resolve host web: Name or service not known\n0", false},
-		{"a refusal by a person", "PostToolUseFailure", "Bash", "Exit code 77\njentera-sudo: ditolak di Jentera", false},
-		{"a file about sudo", "PostToolUse", "Read", "jentera is not in the sudoers file", false},
-		{"before a command", "PermissionRequest", "Bash", "sudo: a password is required", false},
+		{"sudo-rs", "PostToolUseFailure", "Bash", "Exit code 1\nsudo: I'm sorry jentera. I'm afraid I can't do that", true, false},
+		{"sudo", "PostToolUse", "Bash", "sudo: a terminal is required to read the password; either use the -S option\nsudo: a password is required", true, false},
+		{"a question for the password", "PostToolUse", "Bash", "[sudo] password for jentera: ", true, false},
+		{"a sandbox", "PostToolUse", "Bash", `sudo: The "no new privileges" flag is set, which prevents sudo from running as root.`, true, false},
+		{"no program", "PostToolUseFailure", "Bash", "/bin/sh: 1: jentera-sudo: not found", true, false},
+		{"a warning of a sudo that works", "PostToolUse", "Bash", "sudo: unable to resolve host web: Name or service not known\n0", false, false},
+		{"a refusal by a person", "PostToolUseFailure", "Bash", "Exit code 77\njentera-sudo: ditolak di Jentera", false, false},
+		{"a file about sudo", "PostToolUse", "Read", "jentera is not in the sudoers file", false, false},
+		{"before a command", "PermissionRequest", "Bash", "sudo: a password is required", false, false},
+		{"gh without a login", "PostToolUseFailure", "Bash", "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable", false, true},
+		{"git over ssh", "PostToolUseFailure", "Bash", "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.", false, true},
+		{"git over ssh on a new server", "PostToolUseFailure", "Bash", "Cloning into 'web'...\nHost key verification failed.", false, true},
+		{"git without a login", "PostToolUseFailure", "Bash", "fatal: could not read Username for 'https://github.com': No such device or address", false, true},
+		{"git elsewhere", "PostToolUseFailure", "Bash", "fatal: could not read Username for 'https://gitlab.com': No such device or address", false, false},
 	} {
 		line, _ := json.Marshal(map[string]any{"session_id": "x", "hook_event_name": test.event, "tool_name": test.tool, "tool_response": test.output})
 		events := filepath.Join(t.TempDir(), "events")
 		cmd := exec.Command("sh", "-c", hook)
 		cmd.Stdin = strings.NewReader(string(line) + "\n")
-		cmd.Env = append(os.Environ(), "JENTERA_EVENTS="+events, "JENTERA_SUDO_ADVICE="+string(quoted))
+		cmd.Env = append(os.Environ(), "JENTERA_EVENTS="+events, "JENTERA_SUDO_ADVICE="+string(quoted), "JENTERA_GITHUB_ADVICE="+string(gitHub))
 		out, err := cmd.Output()
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
@@ -49,7 +56,8 @@ func TestHook(t *testing.T) {
 				t.Errorf("%s: %q: %v", test.name, out, err)
 			}
 		}
-		if got := answer.Specific; test.advised != (got.AdditionalContext == advice) || test.advised != (got.HookEventName == test.event) {
+		if got := answer.Specific; test.advised != (got.AdditionalContext == advice) || test.gitHub != (got.AdditionalContext == server.GitHubAdvice) ||
+			(test.advised || test.gitHub) != (got.HookEventName == test.event) {
 			t.Errorf("%s: answered %q", test.name, out)
 		}
 	}

@@ -97,6 +97,8 @@ type AccessView struct {
 	Accounts     []core.Ref `json:"accounts"`
 	AllMCPs      bool       `json:"all_mcps"`
 	MCPs         []core.Ref `json:"mcps"`
+	AllRepos     bool       `json:"all_repos"`
+	Repos        []string   `json:"repos"`
 }
 
 // Connection is a connection as the API shows it.
@@ -144,8 +146,9 @@ func named(ctx context.Context, name NameFunc, ids []uuid.UUID) ([]core.Ref, err
 
 func (s *Service) view(ctx context.Context, row *Record) (*Connection, error) {
 	v := &Connection{ID: row.ID, App: row.App, Label: row.Label, Owner: core.Ref{ID: row.OwnerID, Name: row.OwnerName}, Status: "active",
-		Access: AccessView{AllServers: row.Access.AllServers, Folders: row.Access.Folders, Capabilities: row.Access.Capabilities, AllAccounts: row.Access.AllAccounts, AllMCPs: row.Access.AllMCPs},
-		Chats:  row.Chats, ActiveSessions: row.ActiveSessions, LastUsedAt: row.LastUsedAt, CreatedAt: row.CreatedAt}
+		Access: AccessView{AllServers: row.Access.AllServers, Folders: row.Access.Folders, Capabilities: row.Access.Capabilities, AllAccounts: row.Access.AllAccounts, AllMCPs: row.Access.AllMCPs,
+			AllRepos: row.Access.AllRepos, Repos: append([]string{}, row.Access.Repos...)},
+		Chats: row.Chats, ActiveSessions: row.ActiveSessions, LastUsedAt: row.LastUsedAt, CreatedAt: row.CreatedAt}
 	perms, err := s.owners.Permissions(ctx, row.OwnerID)
 	if err != nil {
 		return nil, err

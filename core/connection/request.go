@@ -26,6 +26,7 @@ const (
 	// KindMCPPause is to go on with an MCP server, after going around in circles or after
 	// as many calls as the person set.
 	KindMCPPause = "mcp_pause"
+	KindRepo     = "repo" // the use of a repo by git
 )
 
 const (
@@ -52,6 +53,7 @@ type AccessRequest struct {
 	Kind       string     `json:"kind"`
 	Server     *core.Ref  `json:"server"`
 	Folder     *string    `json:"folder"`
+	Repo       *string    `json:"repo"`
 	Session    *core.Ref  `json:"session"` // also the one of the agent that asks for a tool
 	TaskList   *core.Ref  `json:"task_list"`
 	Account    *core.Ref  `json:"account"`
@@ -70,7 +72,7 @@ type AccessRequest struct {
 
 func viewAccess(r *AccessRecord) *AccessRequest {
 	v := &AccessRequest{ID: r.ID, Connection: core.Ref{ID: r.ConnectionID, Name: r.ConnectionLabel}, Chat: core.RefOf(r.ChatID, r.ChatLabel), Kind: r.Kind,
-		Folder: r.Folder, Reason: r.Reason, Status: r.Status, DecidedBy: core.RefOf(r.DecidedByID, r.DecidedByName), DecidedAt: r.DecidedAt, CreatedAt: r.CreatedAt,
+		Folder: r.Folder, Repo: r.Repo, Reason: r.Reason, Status: r.Status, DecidedBy: core.RefOf(r.DecidedByID, r.DecidedByName), DecidedAt: r.DecidedAt, CreatedAt: r.CreatedAt,
 		Server: core.RefOf(r.ServerID, r.ServerName), Task: core.RefOf(r.TaskID, r.TaskTitle), Purpose: r.Purpose, Step: r.StepName,
 		Tool: r.Tool, Arguments: r.Arguments, Session: core.RefOf(r.SessionID, r.SessionName)}
 	object := core.RefOf(r.ObjectID, r.ObjectName)
@@ -96,7 +98,8 @@ type Ask struct {
 	Kind      string
 	Object    *core.Ref
 	Folder    *string
-	Server    *core.Ref // where it wants to use an account
+	Repo      *string
+	Server    *core.Ref // where it wants to use an account, or a repo
 	Task      *core.Ref // for which it does
 	Tool      *string   // of an MCP server
 	Arguments *string
@@ -105,7 +108,7 @@ type Ask struct {
 }
 
 func (a Ask) record(connectionID uuid.UUID, chat *core.Ref) *AccessRecord {
-	row := &AccessRecord{ID: core.NewID(), ConnectionID: connectionID, Kind: a.Kind, Folder: a.Folder, Tool: a.Tool, Arguments: a.Arguments, Reason: a.Reason, Status: StatusPending, CreatedAt: time.Now()}
+	row := &AccessRecord{ID: core.NewID(), ConnectionID: connectionID, Kind: a.Kind, Folder: a.Folder, Repo: a.Repo, Tool: a.Tool, Arguments: a.Arguments, Reason: a.Reason, Status: StatusPending, CreatedAt: time.Now()}
 	if chat != nil {
 		row.ChatID = &chat.ID
 	}
@@ -125,7 +128,7 @@ func (a Ask) record(connectionID uuid.UUID, chat *core.Ref) *AccessRecord {
 }
 
 func (r *AccessRecord) asks(other *AccessRecord) bool {
-	return r.Kind == other.Kind && same(r.ObjectID, other.ObjectID) && same(r.Folder, other.Folder) && same(r.ChatID, other.ChatID) &&
+	return r.Kind == other.Kind && same(r.ObjectID, other.ObjectID) && same(r.Folder, other.Folder) && same(r.Repo, other.Repo) && same(r.ChatID, other.ChatID) &&
 		same(r.ServerID, other.ServerID) && same(r.TaskID, other.TaskID) &&
 		same(r.Tool, other.Tool) && same(r.Arguments, other.Arguments) && same(r.SessionID, other.SessionID)
 }
@@ -177,6 +180,9 @@ func (r *AccessRecord) details() map[string]any {
 	}
 	if r.Folder != nil {
 		details["folder"] = *r.Folder
+	}
+	if r.Repo != nil {
+		details["repo"] = *r.Repo
 	}
 	if server := core.RefOf(r.ServerID, r.ServerName); server != nil {
 		details["server"] = server
@@ -310,7 +316,7 @@ func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, appro
 			return nil, err
 		}
 	}
-	if approve && (row.Kind == KindServer || row.Kind == KindFolder || row.Kind == KindMCP) {
+	if approve && slices.Contains([]string{KindServer, KindFolder, KindMCP, KindRepo}, row.Kind) {
 		err := s.repo.Extend(ctx, row.ConnectionID, func(a *Access) {
 			if row.Kind == KindServer && !a.AllServers && !slices.Contains(a.ServerIDs, *row.ObjectID) {
 				a.ServerIDs = append(a.ServerIDs, *row.ObjectID)
@@ -321,6 +327,9 @@ func (s *Service) Decide(ctx context.Context, viewer Viewer, id uuid.UUID, appro
 			}
 			if row.Kind == KindMCP && !a.AllMCPs && !slices.Contains(a.MCPIDs, *row.ObjectID) {
 				a.MCPIDs = append(a.MCPIDs, *row.ObjectID)
+			}
+			if row.Kind == KindRepo && !a.AllRepos && !a.hasRepo(*row.Repo) {
+				a.Repos = append(a.Repos, *row.Repo)
 			}
 		})
 		if err != nil {

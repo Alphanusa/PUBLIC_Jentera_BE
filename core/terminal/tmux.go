@@ -24,11 +24,12 @@ const tmuxOptions = `set -g status off \; set -g prefix None \; set -g prefix2 N
 // tmuxMachine keeps terminals in tmux.
 type tmuxMachine struct{}
 
-// start opens the terminal of row in its folder ("": home). jentera-sudo reads both
-// variables: which Jentera to ask, and which session asks.
+// start opens the terminal of row in its folder ("": home). jentera-sudo and git read the
+// first variables: which Jentera to ask, and which session asks.
 func (tmuxMachine) start(jenteraID string, row *Record) (string, error) {
 	id := row.ID.String()
-	command := "export JENTERA_ID=" + jenteraID + " JENTERA_SESSION=" + id
+	name, value := server.GitEnv()
+	command := "export JENTERA_ID=" + jenteraID + " JENTERA_SESSION=" + id + " " + name + "=" + server.Quote(value)
 	for name, value := range row.Env {
 		command += " " + name + "=" + server.Quote(value)
 	}

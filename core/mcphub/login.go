@@ -46,7 +46,7 @@ type pending struct {
 
 var (
 	errNoLogin    = core.Conflict("login_unsupported", "Login lewat browser belum bisa dipakai di workspace Lokal. Pakai kunci, kalau MCP itu punya")
-	errLoginGone  = core.NewError(http.StatusNotFound, "login_expired", "Login ini sudah lewat waktunya, atau dimulai orang lain. Mulai lagi dari halaman Koneksi MCP")
+	errLoginGone  = core.NewError(http.StatusNotFound, "login_expired", "Login ini sudah lewat waktunya, atau dimulai orang lain. Mulai lagi dari halaman Koneksi")
 	errLoginEnded = core.Conflict("login_failed", "Login tidak selesai. Coba lagi")
 )
 

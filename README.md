@@ -146,6 +146,12 @@ PC Windows didaftarkan dari aplikasi Jentera di PC itu, setelah login. Agent di 
 
 Pasang `tmux` di server supaya terminal tetap hidup saat koneksi putus atau Jentera dimulai ulang. Tanpa `tmux`, terminal tetap bisa dipakai, tetapi berakhir dalam dua keadaan itu.
 
+### 5. Hubungkan GitHub
+
+Di halaman Koneksi, tekan "Hubungkan GitHub", lalu pilih repo di GitHub. Setelah itu git di semua server dan komputer sudah login, tanpa token atau kunci SSH di sana. Isi nama organisasi kalau repo-nya milik organisasi; hanya pemilik organisasi itu yang bisa membuat app-nya. Penjelasannya ada di [`docs/github.md`](docs/github.md).
+
+Server membutuhkan `curl`, dan Jentera harus bisa membuka `api.github.com`. GitHub tidak perlu bisa membuka Jentera, jadi `PUBLIC_URL` boleh di belakang VPN.
+
 ## Kontrak API
 
 - HTTP: [`api/openapi.yaml`](api/openapi.yaml). Dengan `APP_ENV=development`, tampilannya ada di `/docs`.
@@ -153,6 +159,7 @@ Pasang `tmux` di server supaya terminal tetap hidup saat koneksi putus atau Jent
 - Aplikasi Android dan desktop: [`docs/aplikasi.md`](docs/aplikasi.md).
 - Agent Windows: [`docs/agent-windows.md`](docs/agent-windows.md).
 - MCP untuk aplikasi AI: [`docs/mcp.md`](docs/mcp.md).
+- GitHub untuk semua terminal dan agent: [`docs/github.md`](docs/github.md).
 
 Tes di `internal/router` gagal kalau ada route yang tidak tertulis di `openapi.yaml`, atau sebaliknya. Operasi yang sudah disepakati tetapi belum dibuat ditandai `x-planned`.
 
@@ -167,6 +174,7 @@ core/                 Inti: semua yang tidak butuh HTTP, login, atau database te
 ├── files/            File di server lewat SFTP
 ├── connection/       Koneksi MCP, izinnya, chat, dan project
 ├── mcp/              Tool MCP
+├── git/              GitHub App milik user, dan token git untuk terminal dan agent
 ├── action/           Command tanpa terminal dan catatan langkah AI
 ├── ai/               Akun Codex dan Claude Code, login, limit, dan agent yang berjalan
 ├── task/             Tugas dari AI yang memimpin, dan antreannya
@@ -206,6 +214,7 @@ Workspace Lokal memakai controller dan repository yang sama dengan server. SQL-n
 - Workspace Lokal tidak punya login dan tidak membuka port. Siapa pun yang memakai akun komputer itu adalah penggunanya. Script instalasinya dikirim dari komputer user lewat SSH, karena server tidak bisa menghubungi komputer itu.
 - Stop darurat menolak semua AI dan semua `sudo`, termasuk yang punya izin permanen, sampai admin mengizinkannya lagi. Keadaan ini tetap berlaku setelah Jentera dimulai ulang.
 - Cookie login `HttpOnly` dan `SameSite=Lax`. Permintaan yang mengubah data dan semua WebSocket wajib membawa `Origin` yang sama dengan `PUBLIC_URL`.
+- Kunci GitHub App dienkripsi di database dan tidak pernah dikirim ke server. Git di server hanya mendapat token untuk satu repo, yang berlaku paling lama satu jam.
 - Output terminal disimpan di memori saja, 2 sampai 4 MiB terakhir per terminal.
 
 ## Mengembangkan

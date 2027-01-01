@@ -546,7 +546,7 @@ func (s *Service) ForAgent(ctx context.Context, g *connection.Grant, ids []uuid.
 			return nil, err
 		}
 		if m.Status == StatusLoginNeeded {
-			return nil, core.Conflict("mcp_login_needed", "MCP "+m.Name+" perlu login dulu di halaman Koneksi MCP")
+			return nil, core.Conflict("mcp_login_needed", "MCP "+m.Name+" perlu login dulu di halaman Koneksi")
 		}
 		if !slices.ContainsFunc(list, func(other ai.MCP) bool { return other.ID == id }) {
 			list = append(list, ai.MCP{Ref: m.ref(), Command: m.command(), URL: s.URL + AgentPath + id.String()})

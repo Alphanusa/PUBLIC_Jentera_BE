@@ -22,12 +22,14 @@ type AccessInput struct {
 	AccountIDs   []uuid.UUID `json:"account_ids" validate:"max=1000"`
 	AllMCPs      bool        `json:"all_mcps"`
 	MCPIDs       []uuid.UUID `json:"mcp_ids" validate:"max=1000"`
+	AllRepos     bool        `json:"all_repos"`
+	Repos        []string    `json:"repos" validate:"max=3000,dive,max=141"`
 }
 
 // Access returns the input with its defaults.
 func (in AccessInput) Access() connection.Access {
 	return connection.Access{AllServers: in.AllServers, ServerIDs: in.ServerIDs, Folders: in.Folders, Capabilities: in.Capabilities,
-		AllAccounts: in.AllAccounts == nil || *in.AllAccounts, AccountIDs: in.AccountIDs, AllMCPs: in.AllMCPs, MCPIDs: in.MCPIDs}
+		AllAccounts: in.AllAccounts == nil || *in.AllAccounts, AccountIDs: in.AccountIDs, AllMCPs: in.AllMCPs, MCPIDs: in.MCPIDs, AllRepos: in.AllRepos, Repos: in.Repos}
 }
 
 type patchConnection struct {

@@ -79,6 +79,7 @@ type AccessRecord struct {
 	ObjectID      *uuid.UUID
 	ObjectName    *string
 	Folder        *string
+	Repo          *string    // OWNER/NAME
 	ServerID      *uuid.UUID // of an account
 	ServerName    *string
 	TaskID        *uuid.UUID // that wants to use the account

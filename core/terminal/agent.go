@@ -40,6 +40,8 @@ func (agentMachine) survey(_ context.Context, conn *server.Conn, dir string) (pl
 func (agentMachine) start(jenteraID string, row *Record) (string, error) {
 	id := row.ID.String()
 	env := map[string]string{"JENTERA_ID": jenteraID, "JENTERA_SESSION": id}
+	git, value := server.GitEnv()
+	env[git] = value
 	maps.Copy(env, row.Env)
 	return server.AgentCommand("jentera-terminal-open", map[string]any{"id": id, "cwd": row.WorkingDirectory, "name": row.Name, "purpose": row.Purpose,
 		"holder": holder(row), "env": env, "command": row.Command})

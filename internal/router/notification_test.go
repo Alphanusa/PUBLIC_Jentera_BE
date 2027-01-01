@@ -11,10 +11,11 @@ import (
 
 func TestAccessNotification(t *testing.T) {
 	ref := func(name string) *core.Ref { return &core.Ref{ID: core.NewID(), Name: name} }
-	folder := "/srv/toko"
+	folder, repo := "/srv/toko", "acme/web"
 	for want, r := range map[string]connection.AccessRequest{
 		"ChatGPT meminta akses: Server web-1, diminta dari chat Toko":    {Kind: connection.KindServer, Server: ref("web-1"), Chat: ref("Toko")},
 		"ChatGPT meminta akses: Folder /srv/toko":                        {Kind: connection.KindFolder, Folder: &folder},
+		"ChatGPT meminta akses: Repo acme/web, diminta dari chat Toko":   {Kind: connection.KindRepo, Repo: &repo, Chat: ref("Toko")},
 		"ChatGPT meminta akses: Sesi build, diminta dari chat Toko":      {Kind: connection.KindSession, Session: ref("build"), Chat: ref("Toko")},
 		"ChatGPT meminta akses: Daftar tugas Rilis":                      {Kind: connection.KindTaskList, TaskList: ref("Rilis")},
 		"ChatGPT meminta kendali: Sesi build, diminta dari chat a b c d": {Kind: connection.KindHandover, Session: ref("build"), Chat: ref("a\nb\u202ec d")},

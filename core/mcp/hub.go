@@ -133,7 +133,7 @@ func (s *Server) mcpNamed(ctx context.Context, c *call, id, name string) (core.R
 	}
 	m, err := s.MCPs.Named(ctx, c.Grant, name)
 	if errors.Is(err, core.ErrNotFound) {
-		err = core.NewError(http.StatusNotFound, "unknown_mcp", "The user has not added an MCP server with that name to Jentera. They can do that in Jentera, on the page Koneksi MCP")
+		err = core.NewError(http.StatusNotFound, "unknown_mcp", "The user has not added an MCP server with that name to Jentera. They can do that in Jentera, on the page Koneksi")
 	}
 	return m, err
 }

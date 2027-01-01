@@ -771,6 +771,28 @@ func TestSudo(t *testing.T) {
 	}
 }
 
+// TestGit asks Jentera for a login from a terminal, over the socket that the SSH connection
+// brings to the server. What GitHub would say is tested next to the repository of git.
+func TestGit(t *testing.T) {
+	admin := open(t, "admin")
+	id := newSession(admin, "git", nil)
+	x := admin.terminal(id, "")
+	x.types(`clear; printf 'protocol=https\nhost=github.com\npath=acme/web.git\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill; echo selesai-$((40+2))` + "\r")
+	x.shows("selesai-42")
+	x.shows("Jentera: GitHub belum dihubungkan. User bisa menghubungkannya sekali untuk semua server di " + base + "/koneksi")
+	admin.ok("POST", "/v1/sessions/"+id+"/terminate", nil)
+
+	form := admin.ok("POST", "/v1/git/github", object{"organization": "acme"}).object(t)
+	if to := form["url"].(string); !strings.HasPrefix(to, "https://github.com/organizations/acme/settings/apps/new?state=") || form["manifest"].(object)["redirect_url"] != base+"/koneksi/github" {
+		t.Errorf("form = %v", form)
+	}
+	admin.refused(404, "git_expired", "POST", "/v1/git/github/finish", object{"state": "salah", "code": "x"})
+	admin.refused(400, "bad_organization", "POST", "/v1/git/github", object{"organization": "a/b"})
+	if list := admin.ok("GET", "/v1/git/apps", nil).list(t); len(list) != 0 {
+		t.Errorf("apps = %v", list)
+	}
+}
+
 // Another Jentera on the same server: it asks for nothing here without a person, and its
 // removal costs this one only a short interruption.
 func TestSharedServer(t *testing.T) {

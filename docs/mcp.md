@@ -45,6 +45,10 @@ Tool, izin, antrean tugas, dan halaman persetujuannya sama. Bedanya:
 
 Yang tidak membutuhkan tujuan: tool yang hanya membaca data Jentera, dan tool yang menghentikan sesuatu (`interrupt_session`, `close_session`, `cancel_command`, `pause_tasks`, `cancel_tasks`). Aplikasi yang tersambung sebelum `set_purpose` ada mungkin perlu disegarkan supaya melihat tool itu.
 
+### Kalau GitHub ditolak
+
+Git lewat `https` sudah login di semua terminal dan command, untuk repo yang dibuka user ([panduannya](github.md)). Kalau keluaran command atau terminal memperlihatkan bahwa `git@github.com` atau `gh` belum login, jawaban tool berisi `github_advice`, dan hook agent memberi saran yang sama. Isinya: pakai alamat `https`, dan tulis `GH_TOKEN=$(git github-token) gh ...`.
+
 ### Kalau sudo ditolak
 
 Jentera tidak mengalihkan `sudo` ke `jentera-sudo`, jadi persetujuan tidak pernah terlewati. Kalau keluaran command atau terminal memperlihatkan bahwa `sudo` ditolak atau meminta password, jawaban tool berisi `sudo_advice`. `get_server` selalu menyebutnya. Isinya mengikuti keadaan server:
@@ -112,7 +116,7 @@ Tool yang membuat sesuatu punya `idempotency_key`: panggilan ulang dengan kunci 
 
 ## Pusat MCP
 
-MCP dari luar, misalnya Penpot, didaftarkan dan di-login sekali di halaman Koneksi MCP. Setelah itu leader dan agent memakainya lewat Jentera, tanpa memegang kuncinya. Rancangannya ada di `core/mcphub`.
+MCP dari luar, misalnya Penpot, didaftarkan dan di-login sekali di halaman Koneksi. Setelah itu leader dan agent memakainya lewat Jentera, tanpa memegang kuncinya. Rancangannya ada di `core/mcphub`.
 
 ```text
 Leader (ChatGPT, Claude)   -> /mcp                (use_mcp_tool)  \

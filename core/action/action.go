@@ -197,8 +197,11 @@ func (s *Service) Run(ctx context.Context, c Command) (*Job, error) {
 		s.forget(job.ID)
 		return nil, err
 	}
-	// jentera-sudo names the command with these, so a person sees who asks.
+	// jentera-sudo names the command with these, so a person sees who asks, and git asks
+	// with them for what the connection may use.
 	env := map[string]string{"JENTERA_ID": s.servers.ID().String(), "JENTERA_SESSION": job.ID.String()}
+	git, value := server.GitEnv()
+	env[git] = value
 	maps.Copy(env, c.Env)
 	core.Background.Go("Command failed", func() {
 		defer close(done)

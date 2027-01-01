@@ -33,7 +33,7 @@ const (
 )
 
 var (
-	errLogin   = core.Conflict("mcp_login_needed", "MCP itu perlu login lagi di Jentera, di halaman Koneksi MCP. Pemiliknya sudah diberi tahu")
+	errLogin   = core.Conflict("mcp_login_needed", "MCP itu perlu login lagi di Jentera, di halaman Koneksi. Pemiliknya sudah diberi tahu")
 	errOwn     = core.NewError(http.StatusBadRequest, "mcp_is_jentera", "Jentera sendiri tidak bisa ditambahkan ke pusat MCP, supaya agent tidak memerintah agent lain")
 	errAddress = core.NewError(http.StatusBadRequest, "bad_url", "Alamat MCP harus lengkap dan memakai https, seperti https://penpot.contoh.id/mcp/stream")
 )

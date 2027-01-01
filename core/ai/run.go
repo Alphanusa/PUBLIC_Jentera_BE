@@ -441,8 +441,8 @@ func failed(what string, serverID uuid.UUID, err error) error {
 }
 
 // hook is what the programs run for every event: it adds the event to a file that Jentera
-// reads. The programs give it on stdin. After a command that plain sudo refused it answers
-// with what to do instead, which the program shows to its model.
+// reads. The programs give it on stdin. After a command that plain sudo or GitHub refused it
+// answers with what to do instead, which the program shows to its model.
 const hook = `line=$(tr -d '\n'); printf '%s\n' "$line" >> "$JENTERA_EVENTS"
 case $line in
 *'"hook_event_name":"PostToolUse"'*) name=PostToolUse ;;
@@ -450,8 +450,10 @@ case $line in
 *) exit 0 ;;
 esac
 case $line in *'"tool_name":"Bash"'*) ;; *) exit 0 ;; esac
-printf %s "$line" | grep -Eq '` + server.SudoRefused + `' || exit 0
-printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":%s}}\n' "$name" "$JENTERA_SUDO_ADVICE"`
+if printf %s "$line" | grep -Eq '` + server.SudoRefused + `'; then advice=$JENTERA_SUDO_ADVICE
+elif printf %s "$line" | grep -Eq '` + server.GitHubRefused + `'; then advice=$JENTERA_GITHUB_ADVICE
+else exit 0; fi
+printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":%s}}\n' "$name" "$advice"`
 
 // inSandbox is for an agent with a sandbox of its own, in which no program gets root.
 const inSandbox = " jentera-sudo and jentera-admin only work outside your own sandbox, so ask to run them there."
@@ -552,12 +554,10 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 			args = append(args, "--mcp-config", dir+"/mcp.json")
 		}
 	}
-	advice, err := json.Marshal(sudoAdvice)
-	if err != nil {
-		return nil, nil, err
-	}
+	quote := func(text string) string { raw, _ := json.Marshal(text); return server.Quote(string(raw)) }
 	start := "#!/bin/sh\n" + p.shell() + "JENTERA_EVENTS=" + server.Quote(dir+"/events") + "; export JENTERA_EVENTS\n" +
-		"JENTERA_SUDO_ADVICE=" + server.Quote(string(advice)) + "; export JENTERA_SUDO_ADVICE\n"
+		"JENTERA_SUDO_ADVICE=" + quote(sudoAdvice) + "; export JENTERA_SUDO_ADVICE\n" +
+		"JENTERA_GITHUB_ADVICE=" + quote(server.GitHubAdvice) + "; export JENTERA_GITHUB_ADVICE\n"
 	if p.provider == Claude && run.ConnectionID != nil { // no connectors of the account for what an AI starts
 		start += "ENABLE_CLAUDEAI_MCP_SERVERS=false; export ENABLE_CLAUDEAI_MCP_SERVERS\n"
 	}
