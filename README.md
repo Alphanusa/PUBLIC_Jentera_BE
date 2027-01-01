@@ -175,6 +175,8 @@ core/                 Inti: semua yang tidak butuh HTTP, login, atau database te
 ├── connection/       Koneksi MCP, izinnya, chat, dan project
 ├── mcp/              Tool MCP
 ├── git/              GitHub App milik user, dan token git untuk terminal dan agent
+├── role/             Panduan bawaan: tugas dan batas leader dan worker
+├── skill/            Skill milik user untuk leader dan worker
 ├── action/           Command tanpa terminal dan catatan langkah AI
 ├── ai/               Akun Codex dan Claude Code, login, limit, dan agent yang berjalan
 ├── task/             Tugas dari AI yang memimpin, dan antreannya

@@ -328,6 +328,7 @@ func (s *Server) addAgents() {
 		Name             string   `json:"name,omitempty" jsonschema:"short name of the session, for the user"`
 		Purpose          string   `json:"purpose,omitempty" jsonschema:"what it is for, for the user"`
 		MCPs             []string `json:"mcps,omitempty" jsonschema:"ids from list_mcps that this agent may use itself, only those it needs"`
+		Skills           []string `json:"skills,omitempty" jsonschema:"names from get_skills that this work needs; few"`
 	}
 	add(s, tool{name: "start_agent", title: "Start Codex or Claude Code", about: "Starts Codex or Claude Code in a terminal of its own. Then call wait_for_work once, which tells you when it is ready. Ask it in the prompt for a short report instead of logs. Jentera never changes the account or model that you chose. With an account that has ask_first the first call only asks the user: poll get_access_request, and call this again with the same account, server, and folder once it is approved. For several tasks that wait for each other or for a free account, use create_tasks.", destroys: true},
 		func(ctx context.Context, c *call, in startIn) (any, error) {
@@ -353,12 +354,19 @@ func (s *Server) addAgents() {
 			if err != nil {
 				return nil, err
 			}
+			if err := s.Skills.Check(ctx, c.Connection.OwnerID, in.Skills); err != nil {
+				return nil, err
+			}
+			skills, err := s.Skills.ForAgent(ctx, c.Connection.OwnerID, in.Skills)
+			if err != nil {
+				return nil, err
+			}
 			ask, approval, err := s.approval(ctx, c, account, core.Ref{ID: server.ID, Name: server.Name}, folder, in.Purpose+"\n"+in.Name+"\n"+in.Prompt)
 			if err != nil {
 				return nil, err
 			}
 			session, err := s.AI.Run(ctx, c.viewer(), ai.StartInput{ServerID: server.ID, AccountID: account, Model: in.Model, Effort: in.Effort, Name: strings.TrimSpace(in.Name),
-				Purpose: purpose(in.Purpose), Folder: folder, Prompt: in.Prompt, Cols: 120, Rows: 40, Approved: approval != uuid.Nil, MCPs: mcps})
+				Purpose: purpose(in.Purpose), Folder: folder, Prompt: in.Prompt, Cols: 120, Rows: 40, Approved: approval != uuid.Nil, MCPs: mcps, Skills: skills})
 			if err != nil && approval != uuid.Nil {
 				if err := s.Connections.Unused(context.WithoutCancel(ctx), approval); err != nil {
 					slog.Error("Giving back an approval failed", "request_id", approval, "error", err)

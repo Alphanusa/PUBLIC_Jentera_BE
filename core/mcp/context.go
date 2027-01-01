@@ -77,15 +77,28 @@ func (s *Server) addContext() {
 					return nil, err
 				}
 			}
-			guide := ""
-			if in.ControllerID == "" && c.Can(connection.Agent) { // with an id, the chat has it already
-				guide = role.Leader
-			}
-			return struct {
+			result := struct {
 				chatView
-				Access any    `json:"access"`
-				Role   string `json:"your_role,omitempty"`
-			}{viewChat(chat), c.Connection.Access, guide}, nil
+				Access any         `json:"access"`
+				Role   string      `json:"your_role,omitempty"`
+				Skills []skillView `json:"your_skills,omitempty"`
+				Choose string      `json:"skills_for_agents,omitempty"`
+			}{chatView: viewChat(chat), Access: c.Connection.Access}
+			if in.ControllerID != "" { // the chat has the rest already
+				return result, nil
+			}
+			if c.Can(connection.Agent) {
+				result.Role = role.Leader
+			}
+			own, forAgents, err := s.ownSkills(ctx, c)
+			if err != nil {
+				return nil, err
+			}
+			result.Skills = own
+			if forAgents {
+				result.Choose = "The user has skills for agents. Before you give out work, see them with get_skills and choose those that the task needs"
+			}
+			return result, nil
 		})
 
 	type purposeIn struct {

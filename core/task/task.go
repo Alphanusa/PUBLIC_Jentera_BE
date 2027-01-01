@@ -51,6 +51,8 @@ type Deps struct {
 	Notify func(ctx context.Context, ownerID uuid.UUID, l *ListRecord, t *Record)
 	// MCPs returns the MCP servers of the hub for an agent, if the connection may use them.
 	MCPs func(ctx context.Context, g *connection.Grant, ids []uuid.UUID) ([]ai.MCP, error)
+	// Skills returns the skills of the owner for an agent whose leader chose some.
+	Skills func(ctx context.Context, owner uuid.UUID, chosen []string) ([]ai.Skill, error)
 }
 
 // Service runs the tasks.
@@ -92,6 +94,7 @@ type Task struct {
 	ModelReason      string      `json:"model_reason"`
 	Effort           *string     `json:"effort"`
 	MCPs             []core.Ref  `json:"mcps"`
+	Skills           []string    `json:"skills"`
 	MaxMinutes       int         `json:"max_minutes"`
 	DependsOn        []uuid.UUID `json:"depends_on"`
 	Status           string      `json:"status"`
@@ -142,7 +145,7 @@ func view(t *Record, runs []ai.RunRecord) *Task {
 	v := &Task{ID: t.ID, ListID: t.ListID, Title: t.Title, Instructions: t.Instructions, InstructionsFile: t.InstructionsFile, Criteria: t.Criteria,
 		CheckCommand: t.CheckCommand, Server: core.Ref{ID: t.ServerID, Name: t.ServerName}, WorkingDirectory: t.WorkingDirectory, Branch: t.Branch,
 		Provider: t.Provider, Account: core.Ref{ID: t.AccountID, Name: t.AccountName}, AccountReason: t.AccountReason,
-		BackupAccount: core.RefOf(t.BackupAccountID, t.BackupAccountName), Model: t.Model, ModelReason: t.ModelReason, Effort: t.Effort, MCPs: t.MCPs, MaxMinutes: t.MaxMinutes,
+		BackupAccount: core.RefOf(t.BackupAccountID, t.BackupAccountName), Model: t.Model, ModelReason: t.ModelReason, Effort: t.Effort, MCPs: t.MCPs, Skills: t.Skills, MaxMinutes: t.MaxMinutes,
 		DependsOn: t.DependsOn, Status: t.Status, WaitingFor: t.WaitingFor, Attempt: t.Attempt, Summary: t.Summary, Links: t.Links, Error: t.Error,
 		Check: t.Checked, Usage: ai.Sum(runs, all), Position: t.Position, StartedAt: t.StartedAt, EndedAt: t.EndedAt, CreatedAt: t.CreatedAt}
 	if len(runs) == 0 {
@@ -257,6 +260,7 @@ type Input struct {
 	ModelReason      string
 	Effort           string
 	MCPs             []uuid.UUID
+	Skills           []string
 	MaxMinutes       int
 	DependsOn        []int
 }
@@ -323,7 +327,7 @@ func (s *Service) Create(ctx context.Context, g *connection.Grant, key, title st
 		t := Record{ID: core.NewID(), ListID: l.ID, Position: i + 1, Title: in.Title, Instructions: in.Instructions, InstructionsFile: text(in.InstructionsFile), Criteria: in.Criteria,
 			CheckCommand: text(in.CheckCommand), ServerID: in.ServerID, WorkingDirectory: in.WorkingDirectory, Branch: text(in.Branch), AccountID: in.AccountID,
 			AccountReason: in.AccountReason, Model: in.Model, ModelReason: in.ModelReason, Effort: text(in.Effort), MaxMinutes: in.MaxMinutes,
-			MCPs: []core.Ref{}, DependsOn: []uuid.UUID{}, Status: Queued, Links: []string{}, CreatedAt: now}
+			MCPs: []core.Ref{}, Skills: append([]string{}, in.Skills...), DependsOn: []uuid.UUID{}, Status: Queued, Links: []string{}, CreatedAt: now}
 		for _, place := range in.DependsOn {
 			t.DependsOn = append(t.DependsOn, tasks[place].ID)
 		}

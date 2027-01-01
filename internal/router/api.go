@@ -12,6 +12,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/mcphub"
 	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
+	"github.com/alphanusa/public_jentera_be/core/skill"
 	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 	"github.com/alphanusa/public_jentera_be/core/wake"
@@ -60,6 +61,7 @@ type Modules struct {
 	Tasks      *task.Service
 	MCPs       *mcphub.Service
 	Git        *git.Service
+	Skills     *skill.Service
 	Wake       *wake.Service
 
 	// Shared with the modules that only a server has.

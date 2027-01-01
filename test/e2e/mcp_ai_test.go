@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -347,6 +348,87 @@ func TestMCPAgents(t *testing.T) {
 	plain := a.use("open_session", object{"controller_id": chat, "server_id": server, "name": "biasa", "idempotency_key": "p"})["session_id"].(string)
 	a.fails("no_agent", "get_agent_status", object{"session_id": plain})
 	a.use("close_session", object{"controller_id": chat, "session_id": plain})
+}
+
+func TestMCPSkills(t *testing.T) {
+	admin, server := open(t, "admin"), aiMachine(t)
+	claude, codex := ready(t, admin, server, "claude"), ready(t, admin, server, "codex")
+	a := connect(t, "admin", "Skill", object{"all_servers": true, "all_accounts": true, "capabilities": []string{"terminal", "agent"}})
+	save := func(method, path string, in object) object {
+		t.Helper()
+		return admin.ok(method, "/v1/skills"+path, in).object(t)
+	}
+	singkat := save("POST", "", object{"name": "singkat", "about": "Cara menjawab", "needs": "", "worker": "always", "leader": true, "content": object{"text": "Jawab singkat.", "files": []object{}}})
+	t.Cleanup(func() {
+		for _, one := range admin.ok("GET", "/v1/skills", nil).object(t)["skills"].([]any) {
+			admin.ok("DELETE", "/v1/skills/"+one.(object)["id"].(string), nil)
+		}
+	})
+
+	// The chat sees only what is marked for it, and learns of the others when it asks.
+	registered := a.use("register_controller", object{"label": "Penulis skill", "purpose": "Menguji"})
+	if own := registered["your_skills"].([]any); len(own) != 1 || own[0].(object)["name"] != "singkat" || registered["skills_for_agents"] != nil {
+		t.Errorf("registered = %v", registered)
+	}
+	chat := registered["controller_id"].(string)
+	wanted := object{"controller_id": chat, "name": "periksa", "about": "Cara memeriksa", "text": "Jalankan scripts/periksa.sh.", "needs": "Linux", "reason": "sering diulang",
+		"files": []object{{"path": "scripts/periksa.sh", "text": "#!/bin/sh\necho diperiksa\n"}}}
+	if o := a.use("save_skill", wanted); o["status"] != "waits_for_user" || o["where"] != base+"/skill" {
+		t.Errorf("saved = %v", o)
+	}
+	run := object{"controller_id": chat, "server_id": server, "account_id": claude, "model": "sonnet", "prompt": "pakai skill", "purpose": "uji", "idempotency_key": "s1", "skills": []string{"periksa"}}
+	a.fails("unknown_skill", "start_agent", run)
+
+	// The person sees every file before it counts.
+	id := ""
+	for _, one := range admin.ok("GET", "/v1/skills", nil).object(t)["skills"].([]any) {
+		if one := one.(object); one["name"] == "periksa" {
+			if id = one["id"].(string); one["active"] != false || one["proposal"].(object)["scripts"] != true {
+				t.Errorf("the proposal = %v", one)
+			}
+		}
+	}
+	proposed := save("GET", "/"+id, nil)["proposed"].(object)
+	if f := proposed["files"].([]any)[0].(object); f["script"] != true || f["text"] != "#!/bin/sh\necho diperiksa\n" {
+		t.Errorf("the proposed file = %v", f)
+	}
+	save("PUT", "/"+id, object{"name": "periksa", "about": "Cara memeriksa", "needs": "Linux", "worker": "chosen", "leader": false, "content": proposed})
+	if list := a.use("get_skills", nil)["skills"].([]any); len(list) != 2 || list[0].(object)["needs"] != "Linux" || list[0].(object)["has_scripts"] != true {
+		t.Errorf("skills = %v", list)
+	}
+	if o := a.use("get_skills", object{"name": "periksa", "file": "scripts/periksa.sh"}); o["text"] != "#!/bin/sh\necho diperiksa\n" {
+		t.Errorf("the file = %v", o)
+	}
+
+	session := a.use("start_agent", run)["session_id"].(string)
+	told := startOf(t, "pakai skill")
+	where := regexp.MustCompile(`/home/jentera/\.jentera/runs/[0-9a-f-]+/skills`).FindString(told)
+	for _, text := range []string{"before you start, and follow them in the whole task:\n- singkat: Cara menjawab File: " + where + "/singkat/SKILL.md\n",
+		"- periksa: Cara memeriksa Needs: Linux File: " + where + "/periksa/SKILL.md\n", "'--allowedTools' 'Read(~" + strings.TrimPrefix(where, "/home/jentera") + "/**)'"} {
+		if where == "" || !strings.Contains(told, text) {
+			t.Errorf("%q is missing in %s", text, told)
+		}
+	}
+	out, err := world.Machine("cd " + where + " && cat singkat/SKILL.md periksa/SKILL.md && periksa/scripts/periksa.sh && stat -c %a ../.")
+	if err != nil || out != "Jawab singkat.Jalankan scripts/periksa.sh.diperiksa\n700\n" {
+		t.Errorf("on the server: %q, %v", out, err)
+	}
+	a.use("close_session", object{"controller_id": chat, "session_id": session})
+
+	// One that is off is not there for the chat, and an agent starts without it.
+	save("PUT", "/"+id+"/enabled", object{"enabled": false})
+	save("PUT", "/"+singkat["id"].(string)+"/enabled", object{"enabled": false})
+	if list := a.use("get_skills", nil)["skills"].([]any); len(list) != 0 {
+		t.Errorf("skills that are off = %v", list)
+	}
+	a.fails("skill_off", "save_skill", wanted)
+	save("PUT", "/"+id+"/enabled", object{"enabled": true})
+	list := a.use("create_tasks", object{"controller_id": chat, "title": "Dengan skill", "idempotency_key": "s2", "tasks": []object{{"key": "x", "title": "Dengan skill", "instructions": "tugas skill", "server_id": server,
+		"working_directory": "/home/jentera", "account_id": codex, "account_reason": "uji", "model": "gpt-uji", "skills": []string{"periksa"}}}})["task_list_id"].(string)
+	admin.taskIs(list, "Dengan skill", "review")
+	if got := admin.tasks(list)["Dengan skill"]["skills"].([]any); len(got) != 1 || got[0] != "periksa" {
+		t.Errorf("the skills of the task = %v", got)
+	}
 }
 
 // tasks returns the tasks of a list by title.

@@ -163,6 +163,7 @@ func (s *Server) addTasks() {
 				ModelReason      string   `json:"model_reason,omitempty" jsonschema:"why this model, for the user"`
 				Effort           string   `json:"effort,omitempty" jsonschema:"from list_models"`
 				MCPs             []string `json:"mcps,omitempty" jsonschema:"ids from list_mcps that this agent may use itself, only those it needs"`
+				Skills           []string `json:"skills,omitempty" jsonschema:"names from get_skills that this task needs; few"`
 				MaxMinutes       int      `json:"max_minutes,omitempty" jsonschema:"how long the agent may work without a pause; default 120, at most 1440"`
 				DependsOn        []string `json:"depends_on,omitempty" jsonschema:"keys of tasks earlier in this list that must be done first"`
 			} `json:"tasks" jsonschema:"1 to 50, those that others depend on first"`
@@ -214,9 +215,12 @@ func (s *Server) addTasks() {
 				if err != nil {
 					return nil, err
 				}
+				if err := s.Skills.Check(ctx, c.Connection.OwnerID, t.Skills); err != nil {
+					return nil, err
+				}
 				input := task.Input{Title: t.Title, Instructions: t.Instructions, InstructionsFile: t.InstructionsFile, Criteria: t.Criteria, CheckCommand: t.CheckCommand,
 					ServerID: server.ID, WorkingDirectory: t.WorkingDirectory, Branch: t.Branch, AccountID: account, AccountReason: t.AccountReason,
-					Model: t.Model, ModelReason: t.ModelReason, Effort: t.Effort, MCPs: mcps, MaxMinutes: t.MaxMinutes}
+					Model: t.Model, ModelReason: t.ModelReason, Effort: t.Effort, MCPs: mcps, Skills: t.Skills, MaxMinutes: t.MaxMinutes}
 				if t.BackupAccountID != "" {
 					backup, err := s.account(c, t.BackupAccountID)
 					if err != nil {

@@ -60,7 +60,26 @@ Chat yang tersambung adalah **leader**, dan Codex atau Claude Code yang dimulain
 - **Leader** mendapat intinya saat tersambung (`instructions`), dan panduan lengkapnya sekali per chat, di `your_role` dari `register_controller`. Cara ini juga sampai ke ChatGPT, yang tidak membaca file skill. Koneksi tanpa kemampuan `agent` tidak mendapatkannya, karena tidak punya worker.
 - **Worker** mendapatnya saat dimulai: Claude Code lewat `--append-system-prompt`, Codex lewat `developer_instructions`, digabung dengan `developer_instructions` milik user kalau ada. Agent yang dimulai user sendiri tidak mendapatkannya.
 - **Semua agent yang dimulai lewat Jentera**, juga oleh user sendiri, diberi tahu sejak awal apa yang disiapkan Jentera di server itu: cara memakai root sesuai keadaan sudo-nya (`jentera-sudo`, `jentera-admin` di komputer, atau tidak bisa), git ke GitHub yang sudah login, dan folder project.
-- Ini petunjuk, bukan pagar: leader dengan kemampuan `terminal` atau `files` tetap bisa menulis file. Untuk mencegahnya, beri koneksi itu kemampuan `agent` saja, tetapi leader itu lalu juga tidak bisa memeriksa hasil worker-nya.
+- Ini petunjuk, bukan pagar: leader dengan kemampuan `terminal` atau `files` tetap bisa menulis file. Jentera tidak mencegahnya, karena leader butuh kemampuan yang sama untuk memeriksa hasil worker-nya.
+
+### Skill
+
+Skill adalah panduan milik user untuk satu jenis pekerjaan, misalnya cara menulis kode atau pesan commit, boleh dengan script dan file referensi. User menyimpannya sekali di halaman Skill, lalu semua worker di semua akun, server, dan komputer bisa memakainya. Rancangannya ada di [`core/skill`](../core/skill).
+
+Supaya konteks tidak habis, tidak ada yang mendapat semuanya:
+
+| | Yang selalu masuk konteks | Isi lengkapnya |
+|---|---|---|
+| Worker | Nama dan satu kalimat, hanya untuk skill yang dipilih leader bagi tugas itu dan skill "Selalu dipakai" | Dibaca worker dari file. "Selalu dipakai" dibaca sebelum mulai, yang lain saat pekerjaannya sampai di sana |
+| Leader | Nama dan satu kalimat, hanya untuk skill yang ditandai untuk leader | Dibaca lewat `get_skills` saat dibutuhkan |
+
+- **Bawaannya untuk worker saja.** Leader melihat nama, kegunaan, dan kebutuhan skill worker saat memilih, dengan `get_skills`, lalu menyebutnya di `skills` pada `start_agent` atau di setiap tugas `create_tasks`.
+- **Leader boleh menulis skill**, dengan `save_skill`. Hasilnya berupa usulan, yang baru berlaku setelah user menyetujuinya di halaman Skill. Alasannya, semua worker mengikuti isinya dan menjalankan scriptnya, sedangkan leader bisa terpengaruh tulisan dari web atau repo. Worker tidak punya cara untuk menulis skill.
+- **Skill yang dinonaktifkan** tetap tersimpan, tetapi tidak terlihat oleh leader maupun worker, dan leader tidak bisa mengusulkan perubahannya.
+- **Skill adalah folder**: `SKILL.md` paling besar 64 KB, ditambah paling banyak 200 file lain, semuanya paling besar 2 MB. Di server, salinannya ada di `~/.jentera/runs/ID/skills/NAMA`, satu untuk setiap agent, dan dihapus setelah 30 hari. Jadi perubahan skill berlaku untuk agent berikutnya.
+- **Script** dijalankan worker sebagai user biasa di server itu, dengan batas yang sama seperti command lain dari worker. Root tetap lewat persetujuan. Leader tidak menjalankan script. Yang harus ada di server, misalnya Python atau Linux, ditulis di kebutuhan skill, supaya leader tidak memilihnya untuk server yang tidak cocok. Jentera tidak memeriksanya dan tidak memasang apa pun.
+- Yang tidak ikut dari sebuah plugin: hook, command, dan MCP-nya.
+- Agent yang dimulai user sendiri tidak mendapat skill dari Jentera.
 
 ### Supaya chat yang memimpin hemat token
 
@@ -138,6 +157,7 @@ Tool yang membuat sesuatu punya `idempotency_key`: panggilan ulang dengan kunci 
 | File | `list_directory`, `stat_file`, `read_file`, `download_file`, `write_file`, `upload_file`, `mkdir`, `rename_file`, `delete_file` |
 | Agent | `list_ai_accounts`, `list_models`, `request_login`, `start_agent`, `get_agent_status`, `send_agent_prompt` |
 | Pusat MCP | `list_mcps`, `get_mcp_tools`, `use_mcp_tool` |
+| Skill | `get_skills`, `save_skill` |
 | Tugas | `create_tasks`, `list_tasks`, `get_task`, `wait_for_tasks`, `record_task_update`, `retry_task`, `pause_tasks`, `cancel_tasks` |
 | Kabar pekerjaan | `wait_for_work` |
 | Catatan | `list_approvals`, `get_approval`, `get_audit_events` |

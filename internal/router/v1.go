@@ -27,6 +27,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/permission"
 	"github.com/alphanusa/public_jentera_be/core/recording"
 	"github.com/alphanusa/public_jentera_be/core/server"
+	"github.com/alphanusa/public_jentera_be/core/skill"
 	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 	"github.com/alphanusa/public_jentera_be/core/wake"
@@ -63,6 +64,8 @@ import (
 	servercontroller "github.com/alphanusa/public_jentera_be/internal/modules/server/controller"
 	serverrepo "github.com/alphanusa/public_jentera_be/internal/modules/server/repository"
 	settingscontroller "github.com/alphanusa/public_jentera_be/internal/modules/settings/controller"
+	skillcontroller "github.com/alphanusa/public_jentera_be/internal/modules/skill/controller"
+	skillrepo "github.com/alphanusa/public_jentera_be/internal/modules/skill/repository"
 	taskcontroller "github.com/alphanusa/public_jentera_be/internal/modules/task/controller"
 	taskrepo "github.com/alphanusa/public_jentera_be/internal/modules/task/repository"
 	terminalcontroller "github.com/alphanusa/public_jentera_be/internal/modules/terminal/controller"
@@ -141,6 +144,10 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 		Asker: m.origins.Asker, URL: setup.publicURL})
 	m.Servers.OnGit(m.Git.Serve)
 	m.Emergency.OnStop(m.Git)
+	m.Skills = skill.New(skillrepo.New(deps.DB), m.Audit, m.hub, func(ctx context.Context, ownerID uuid.UUID, r *skill.Record) {
+		setup.notify(ctx, pushservice.Notification{UserID: ownerID, Permission: permission.MCPManage, Kind: pushservice.KindApproval, ID: r.ID,
+			Title: brief(r.Proposal.App.Name) + " mengusulkan skill", Body: "Skill " + r.Name + " menunggu persetujuanmu", Path: "/skill"})
+	})
 	connections.OnPauseAnswered(func(ctx context.Context, r *connection.AccessRequest) error {
 		if r.Status == connection.StatusDenied && r.Session != nil {
 			if _, err := m.Terminals.Terminate(ctx, r.Session.ID); err != nil && core.ErrorCode(err) != "session_ended" {
@@ -168,7 +175,7 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 		}
 	})
 	m.Tasks = task.New(task.Deps{Repo: taskrepo.New(deps.DB), AI: m.AI, Terminals: m.Terminals, Servers: m.Servers, Actions: m.Actions, Connections: connections,
-		Emergency: m.Emergency, Audit: m.Audit, Events: m.hub, MCPs: m.MCPs.ForAgent, Notify: func(ctx context.Context, ownerID uuid.UUID, l *task.ListRecord, t *task.Record) {
+		Emergency: m.Emergency, Audit: m.Audit, Events: m.hub, MCPs: m.MCPs.ForAgent, Skills: m.Skills.ForAgent, Notify: func(ctx context.Context, ownerID uuid.UUID, l *task.ListRecord, t *task.Record) {
 			if n, ok := taskNotice(ctx, l, t); ok {
 				m.Wake.Add(ctx, n)
 			}
@@ -190,6 +197,7 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 	connectioncontroller.Register(router, connections, auth)
 	mcphubcontroller.Register(router, m.MCPs, auth)
 	gitcontroller.Register(router, m.Git, auth)
+	skillcontroller.Register(router, m.Skills, auth)
 	actioncontroller.Register(router, actionrepo.New(deps.DB), auth)
 	taskcontroller.Register(router, m.Tasks, taskrepo.New(deps.DB), auth)
 	return connections
@@ -198,7 +206,7 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 // toolDeps returns what the MCP tools need, except what knows the apps.
 func toolDeps(deps Deps, setup setup, m *Modules, connections *connection.Service) mcp.Deps {
 	return mcp.Deps{Files: m.files, Connections: connections, Servers: m.Servers, Terminals: m.Terminals, Sessions: terminalrepo.New(deps.DB).Recent,
-		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, Tasks: m.Tasks, MCPs: m.MCPs, Wake: m.Wake, AuditLog: auditrepo.New(deps.DB).OfConnection,
+		Actions: m.Actions, Approvals: m.Approvals, Emergency: m.Emergency, AI: m.AI, Tasks: m.Tasks, MCPs: m.MCPs, Skills: m.Skills, Wake: m.Wake, AuditLog: auditrepo.New(deps.DB).OfConnection,
 		Audit: m.Audit, Name: setup.name, Version: api.Version(), URL: setup.publicURL,
 		LoginWanted: func(ctx context.Context, userID, accountID uuid.UUID, what, page string) {
 			setup.notify(ctx, pushservice.Notification{UserID: userID, Kind: pushservice.KindAILogin, ID: accountID, Title: "AI meminta login akun", Body: what, Path: page})
