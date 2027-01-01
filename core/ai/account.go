@@ -30,6 +30,8 @@ type Service struct {
 	chats  func(ctx context.Context) (map[uuid.UUID][]core.Ref, error)
 	queued func(ctx context.Context) (map[uuid.UUID]int, error)
 	onRun  []func(ctx context.Context, r *RunRecord)
+	// onSkills may be nil.
+	onSkills func(ctx context.Context, r *RunRecord, got []string, wrote []Skill) string
 
 	ctx context.Context // ends at shutdown; set by Start
 
@@ -57,6 +59,12 @@ func (s *Service) Chats(f func(ctx context.Context) (map[uuid.UUID][]core.Ref, e
 
 // Queued sets what counts the tasks that wait for each account.
 func (s *Service) Queued(f func(ctx context.Context) (map[uuid.UUID]int, error)) { s.queued = f }
+
+// OnSkills sets what takes the skills that an agent of an AI wrote, and returns a sentence
+// about them for its leader. got are the names of those that it was given.
+func (s *Service) OnSkills(f func(ctx context.Context, r *RunRecord, got []string, wrote []Skill) string) {
+	s.onSkills = f
+}
 
 // OnRun registers what is told of every change of a run.
 func (s *Service) OnRun(f func(ctx context.Context, r *RunRecord)) { s.onRun = append(s.onRun, f) }

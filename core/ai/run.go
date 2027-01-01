@@ -367,7 +367,7 @@ func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (context.Con
 	}
 	command, env, err := p.command(ctx, conn, found.home, found.folders[account.folder()].key, run, in, token, on)
 	if err == nil {
-		err = putSkills(ctx, conn, p.skillsAt(found.home, run.ID), in.Skills)
+		err = putSkills(ctx, conn, p.skillsAt(found.home, run.ID, gotSkills), in.Skills)
 	}
 	if err != nil {
 		undo()
@@ -524,7 +524,13 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 	if run.ConnectionID != nil { // one that a person started has no leader
 		guide = role.Worker + "\n" + guide
 	}
-	guide += p.skillGuide(p.skillsAt(home, run.ID), in.Skills)
+	guide += p.skillGuide(p.skillsAt(home, run.ID, gotSkills), in.Skills)
+	proposes := "" // where it writes skills
+	// shortcut: on Windows nothing tells when a turn ends (see run). Add this there when it does.
+	if run.ConnectionID != nil && !windows {
+		proposes = p.skillsAt(home, run.ID, newSkills)
+		guide += newSkillGuide(proposes, in.Skills)
+	}
 	if p.provider == Codex {
 		if run.Conversation != "" {
 			args = append(args, "resume")
@@ -542,7 +548,7 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 		if run.ConnectionID != nil { // no apps of the ChatGPT account for what an AI starts
 			args = append(args, "-c", "features.apps=false")
 		}
-		args = append(args, p.guide(ctx, conn, in.Folder, guide)...)
+		args = append(args, p.guide(ctx, conn, in.Folder, guide, proposes)...)
 		for _, m := range in.MCPs {
 			for _, setting := range []string{`url="` + m.URL + `"`, `bearer_token_env_var="` + tokenName + `"`, `default_tools_approval_mode="approve"`,
 				fmt.Sprintf("tool_timeout_sec=%d", int(MCPWait.Seconds()))} {
@@ -565,9 +571,16 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 		if run.Effort != nil {
 			args = append(args, "--effort", *run.Effort)
 		}
-		args = append(args, p.guide(ctx, conn, in.Folder, guide)...)
-		if len(in.Skills) > 0 { // it asks before it reads outside its folder
-			args = append(args, "--allowedTools", "Read(~/.jentera/runs/"+run.ID.String()+"/skills/**)")
+		args = append(args, p.guide(ctx, conn, in.Folder, guide, proposes)...)
+		allowed := []string{} // it asks before it reads or writes outside its folder
+		if len(in.Skills) > 0 {
+			allowed = append(allowed, "Read(~/.jentera/runs/"+run.ID.String()+"/"+gotSkills+"/**)")
+		}
+		if proposes != "" {
+			allowed = append(allowed, "Edit(~/.jentera/runs/"+run.ID.String()+"/"+newSkills+"/**)")
+		}
+		if len(allowed) > 0 {
+			args = append(append(args, "--allowedTools"), allowed...)
 		}
 	}
 	if windows {
@@ -605,7 +618,7 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 		start += ` -- "$(cat ` + server.Quote(dir+"/prompt") + `)"`
 	}
 	start += "\ncode=$?\nprintf '{\"jentera_exit\":%s}\\n' \"$code\" >> \"$JENTERA_EVENTS\"\nexit \"$code\"\n"
-	script := "set -e; umask 077; mkdir -p " + server.Quote(dir) + "; cd " + server.Quote(dir) + "; cat > prompt; : > events\n" +
+	script := "set -e; umask 077; mkdir -p " + server.Quote(dir+"/"+newSkills) + "; cd " + server.Quote(dir) + "; cat > prompt; : > events\n" +
 		"find .. -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + 2>/dev/null || true\n" +
 		"printf %s " + server.Quote(start) + " > start\n"
 	if p.provider == Claude {

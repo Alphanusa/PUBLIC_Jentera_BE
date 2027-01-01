@@ -416,7 +416,7 @@ func TestMCPSkills(t *testing.T) {
 	told := startOf(t, "pakai skill")
 	where := regexp.MustCompile(`/home/jentera/\.jentera/runs/[0-9a-f-]+/skills`).FindString(told)
 	for _, text := range []string{"before you start, and follow them in the whole task:\n- singkat: Cara menjawab File: " + where + "/singkat/SKILL.md\n",
-		"- periksa: Cara memeriksa Needs: Linux File: " + where + "/periksa/SKILL.md\n", "'--allowedTools' 'Read(~" + strings.TrimPrefix(where, "/home/jentera") + "/**)'"} {
+		"- periksa: Cara memeriksa Needs: Linux File: " + where + "/periksa/SKILL.md\n", "'--allowedTools' 'Read(~" + strings.TrimPrefix(where, "/home/jentera") + "/**)' 'Edit(~" + strings.TrimSuffix(strings.TrimPrefix(where, "/home/jentera"), "skills") + "new-skills/**)'"} {
 		if where == "" || !strings.Contains(told, text) {
 			t.Errorf("%q is missing in %s", text, told)
 		}
@@ -424,6 +424,32 @@ func TestMCPSkills(t *testing.T) {
 	out, err := world.Machine("cd " + where + " && cat singkat/SKILL.md periksa/SKILL.md && periksa/scripts/periksa.sh && stat -c %a ../.")
 	if err != nil || out != "Jawab singkat.Jalankan scripts/periksa.sh.diperiksa\n700\n" {
 		t.Errorf("on the server: %q, %v", out, err)
+	}
+	a.use("close_session", object{"controller_id": chat, "session_id": session})
+
+	// What an agent writes waits for the person too, and its leader learns of it.
+	session = a.use("start_agent", object{"controller_id": chat, "server_id": server, "account_id": codex, "model": "gpt-uji", "name": "Perilis", "prompt": "USUL", "purpose": "uji", "idempotency_key": "s3"})["session_id"].(string)
+	eventually(t, "the skill of an agent", 20*time.Second, func() bool {
+		o := a.use("get_agent_status", object{"session_id": session})
+		return o["state"] == "idle" && o["last_message"] == "[Jentera: Skill rilis dari worker ini menunggu persetujuan user di halaman Skill.]\n\nSelesai: USUL"
+	})
+	told = startOf(t, "USUL")
+	where = regexp.MustCompile(`/\.jentera/runs/[0-9a-f-]+/new-skills`).FindString(told)
+	for _, text := range []string{"to /home/jentera" + where + "/NAME/SKILL.md", `'sandbox_workspace_write.writable_roots=["/opt/orang","/home/jentera` + where + `"]'`, "did not get them: periksa. "} {
+		if where == "" || !strings.Contains(told, text) {
+			t.Errorf("%q is missing in %s", text, told)
+		}
+	}
+	for _, one := range admin.ok("GET", "/v1/skills", nil).object(t)["skills"].([]any) {
+		one := one.(object)
+		if one["name"] != "rilis" {
+			continue
+		}
+		by := one["proposal"].(object)["agent"].(object)
+		if by["session"].(object)["id"] != session || by["session"].(object)["name"] != "Perilis" || by["provider"] != "codex" || by["task"] != nil || one["active"] != false || one["proposal"].(object)["reason"] != "Sulit ditemukan" {
+			t.Errorf("the skill of the agent = %v", one)
+		}
+		admin.ok("DELETE", "/v1/skills/"+one["id"].(string)+"/proposal", nil)
 	}
 	a.use("close_session", object{"controller_id": chat, "session_id": session})
 

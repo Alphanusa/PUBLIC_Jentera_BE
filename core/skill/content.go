@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -108,6 +109,47 @@ func (c Content) clean() (Content, error) {
 	}
 	slices.SortFunc(done.Files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
 	return done, nil
+}
+
+var (
+	matterPattern = regexp.MustCompile(`(?s)^---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)`)
+	fieldPattern  = regexp.MustCompile(`^([\w-]+):[ \t]*(.*)$`)
+	blockPattern  = regexp.MustCompile(`^[>|][+-]?\d?$`)
+)
+
+// frontMatter splits the fields at the top of a SKILL.md from its text. It reads only what
+// skills use of YAML: a value on one line, in quotes or not, and one that goes on in the
+// lines below. The web app reads the folder of a person in the same way.
+func frontMatter(source string) (fields map[string]string, text string) {
+	source = strings.ReplaceAll(strings.TrimPrefix(source, "\uFEFF"), "\r\n", "\n")
+	fields = map[string]string{}
+	found := matterPattern.FindStringSubmatch(source)
+	if found == nil {
+		return fields, source
+	}
+	key := ""
+	for line := range strings.SplitSeq(found[1], "\n") {
+		if start := fieldPattern.FindStringSubmatch(line); start != nil {
+			key = start[1]
+			if fields[key] = strings.TrimSpace(start[2]); blockPattern.MatchString(fields[key]) {
+				fields[key] = ""
+			}
+		} else if key != "" && strings.TrimLeft(line, " \t") != line {
+			fields[key] = strings.TrimSpace(fields[key] + " " + strings.TrimSpace(line))
+		}
+	}
+	for name, value := range fields {
+		if len(value) < 2 || value[0] != value[len(value)-1] {
+			continue
+		}
+		switch inside := value[1 : len(value)-1]; value[0] {
+		case '\'':
+			fields[name] = strings.ReplaceAll(inside, "''", "'")
+		case '"':
+			fields[name] = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(inside)
+		}
+	}
+	return fields, source[len(found[0]):]
 }
 
 // validPath reports whether a file can have this path in a folder on every system. It never

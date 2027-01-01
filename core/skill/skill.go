@@ -1,8 +1,8 @@
 // Package skill keeps the skills of a person: guides for AI, such as how to write code or a
 // commit message, with the scripts and other files that they use. Every agent that gets one
-// does what it says, and a chat can be led astray by what it reads on the web or in a
-// repository. So the chat that leads may write a skill, but it only counts after the person
-// agreed (Propose). Agents cannot write one at all.
+// does what it says, and an AI can be led astray by what it reads on the web or in a
+// repository. So the chat that leads and its agents may write a skill, but it only counts
+// after the person agreed (Propose).
 //
 // A skill takes room in the context of a model, so nobody gets all of them. An agent that an
 // AI leads gets those that the AI chose for its task, and those that the person wants in
@@ -16,6 +16,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -70,7 +71,7 @@ type Record struct {
 	UpdatedAt time.Time
 }
 
-// Proposal is what a leading chat wants a skill to be.
+// Proposal is what a leading chat, or one of its agents, wants a skill to be.
 type Proposal struct {
 	About   string    `json:"about"`
 	Needs   string    `json:"needs"`
@@ -78,8 +79,21 @@ type Proposal struct {
 	Scripts bool      `json:"scripts"`
 	Reason  string    `json:"reason"`
 	Chat    core.Ref  `json:"chat"`
-	App     core.Ref  `json:"app"` // the connection
+	App     core.Ref  `json:"app"`   // the connection
+	Agent   *Agent    `json:"agent"` // nil when the chat itself proposed it
 	At      time.Time `json:"created_at"`
+}
+
+// Agent is who proposes a skill when that is not the leading chat itself.
+type Agent struct {
+	Provider string    `json:"provider"`
+	Session  core.Ref  `json:"session"`
+	Task     *core.Ref `json:"task"`
+}
+
+// goesOn reports whether a proposal is of the same work as an earlier one.
+func (a *Agent) goesOn(from *Agent) bool {
+	return from != nil && (a.Session.ID == from.Session.ID || a.Task != nil && from.Task != nil && a.Task.ID == from.Task.ID)
 }
 
 // Repository is the storage this package needs. What is not there is core.ErrNotFound, and
@@ -229,7 +243,7 @@ func (s *Service) create(ctx context.Context, r *Record, others int) error {
 	return err
 }
 
-// Change is what a leading chat wants to change in a skill. What is empty stays as it is.
+// Change is what an AI wants to change in a skill. What is empty stays as it is.
 type Change struct {
 	Name   string
 	About  string
@@ -239,11 +253,12 @@ type Change struct {
 	Files  []File   // new ones, and those that get another text
 	Remove []string // paths of files
 	Reason string
+	Agent  *Agent // who proposes it, if that is not the leading chat itself
 }
 
-// Propose stores what the leading chat in ctx wants a skill of its owner to be: a new one, or
-// a change of the one with that name. What it proposed before for that skill goes on from
-// there. Who reads the skill besides the agents stays the choice of the person.
+// Propose stores what the AI in ctx wants a skill of its owner to be: a new one, or a change
+// of the one with that name. What was proposed before for that skill goes on from there, but
+// an agent does not touch what somebody else proposed, because it never saw that. Who reads the skill besides the agents stays the choice of the person.
 func (s *Service) Propose(ctx context.Context, owner uuid.UUID, change Change) (*Skill, error) {
 	s.changing.Lock()
 	defer s.changing.Unlock()
@@ -257,6 +272,9 @@ func (s *Service) Propose(ctx context.Context, owner uuid.UUID, change Change) (
 	if at >= 0 {
 		if !rows[at].Enabled {
 			return nil, core.Conflict("skill_off", "The user turned this skill off. Ask them before you change it")
+		}
+		if change.Agent != nil && rows[at].Proposal != nil && !change.Agent.goesOn(rows[at].Proposal.Agent) {
+			return nil, core.Conflict("proposal_waits", "Sudah ada usulan lain untuk skill itu yang menunggu user")
 		}
 		if r, err = s.repo.Find(ctx, rows[at].ID); err != nil {
 			return nil, err
@@ -283,7 +301,7 @@ func (s *Service) Propose(ctx context.Context, owner uuid.UUID, change Change) (
 		return nil, err
 	}
 	via := core.ViaFrom(ctx)
-	r.Proposal, r.Proposed = &Proposal{About: wanted.About, Needs: wanted.Needs, Worker: wanted.Worker, Scripts: wanted.Scripts, Reason: change.Reason, App: via.Connection, At: now}, &wanted.Content
+	r.Proposal, r.Proposed = &Proposal{About: wanted.About, Needs: wanted.Needs, Worker: wanted.Worker, Scripts: wanted.Scripts, Reason: change.Reason, App: via.Connection, Agent: change.Agent, At: now}, &wanted.Content
 	if via.Chat != nil {
 		r.Proposal.Chat = *via.Chat
 	}
@@ -299,6 +317,55 @@ func (s *Service) Propose(ctx context.Context, owner uuid.UUID, change Change) (
 	s.notify(ctx, owner, r)
 	v := view(r)
 	return &v, nil
+}
+
+// maxWritten is how many skills an agent may propose in one turn: a person has to read each.
+const maxWritten = 3
+
+// FromAgent proposes the skills that an agent wrote as folders, and returns what its leader
+// should know of that. got are the names of the skills that it was given.
+func (s *Service) FromAgent(ctx context.Context, owner uuid.UUID, run *ai.RunRecord, got []string, wrote []ai.Skill) string {
+	by := &Agent{Provider: run.Provider, Session: core.Ref{ID: *run.SessionID, Name: run.SessionName}, Task: core.RefOf(run.TaskID, run.TaskTitle)}
+	rows, err := s.repo.List(ctx, owner)
+	if err != nil {
+		slog.Error("Listing the skills failed", "error", err)
+		return "Skill dari worker ini tidak tersimpan karena kesalahan di Jentera."
+	}
+	notes := []string{}
+	for i, folder := range wrote {
+		change := Change{Name: folder.Name, Agent: by}
+		for _, f := range folder.Files {
+			if f.Path == guideFile {
+				var fields map[string]string
+				fields, change.Text = frontMatter(string(f.Data))
+				change.About, change.Needs, change.Reason = fields["description"], fields["compatibility"], action.Cut(fields["reason"], 300)
+			} else {
+				change.Files = append(change.Files, File{Path: f.Path, Data: f.Data})
+			}
+		}
+		unread := slices.ContainsFunc(rows, func(r Record) bool { return r.Name == folder.Name && r.Active && r.Enabled }) && !slices.Contains(got, folder.Name)
+		switch {
+		case i >= maxWritten:
+			err = core.Conflict("too_many", "Satu giliran paling banyak mengusulkan 3 skill")
+		case unread:
+			err = core.Conflict("skill_unread", "Skill itu sudah ada, dan worker ini tidak menerimanya. Pilih skill itu untuk worker yang akan mengubahnya, atau ubah sendiri dengan save_skill")
+		default:
+			_, err = s.Propose(ctx, owner, change)
+		}
+		note := "Skill " + action.Cut(folder.Name, 64)
+		var known *core.APIError
+		switch {
+		case err == nil:
+			note += " dari worker ini menunggu persetujuan user di halaman Skill."
+		case errors.As(err, &known):
+			note += " dari worker ini tidak diusulkan: " + known.Message + "."
+		default:
+			slog.Error("Storing the skill of an agent failed", "run_id", run.ID, "error", err)
+			note += " dari worker ini tidak tersimpan karena kesalahan di Jentera."
+		}
+		notes = append(notes, note)
+	}
+	return strings.Join(notes, " ")
 }
 
 // Reject drops a proposal. A skill that was only that is gone then.
@@ -489,7 +556,8 @@ func (s *Service) Check(ctx context.Context, owner uuid.UUID, names []string) er
 }
 
 // ForAgent returns what an agent gets of the skills of a person: those that its leader
-// chose, if they are still there, and those for every agent.
+// chose, if they are still there, and those for every agent. Of the others that are on it
+// gets the name alone, so that it does not propose one that exists.
 func (s *Service) ForAgent(ctx context.Context, owner uuid.UUID, chosen []string) ([]ai.Skill, error) {
 	list, err := s.List(ctx, owner)
 	if err != nil {
@@ -498,6 +566,9 @@ func (s *Service) ForAgent(ctx context.Context, owner uuid.UUID, chosen []string
 	skills := []ai.Skill{}
 	for _, one := range list {
 		if !one.Usable() || one.Worker == Never || one.Worker == Chosen && !slices.Contains(chosen, one.Name) {
+			if one.Enabled {
+				skills = append(skills, ai.Skill{Name: one.Name})
+			}
 			continue
 		}
 		r, err := s.repo.Find(ctx, one.ID)

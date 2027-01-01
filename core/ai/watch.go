@@ -77,7 +77,7 @@ func (s *Service) keepWatching(serverID uuid.UUID) {
 			}
 		}
 		for i := range runs {
-			s.advance(&runs[i], news[runs[i].ID], conn != nil)
+			s.advance(&runs[i], news[runs[i].ID], conn)
 		}
 	}
 }
@@ -111,7 +111,7 @@ func readEvents(ctx context.Context, conn *server.Conn, runs []RunRecord) (map[u
 }
 
 // advance changes a run by its new events and by the state of its terminal.
-func (s *Service) advance(r *RunRecord, news []byte, connected bool) {
+func (s *Service) advance(r *RunRecord, news []byte, conn *server.Conn) {
 	s.mu.Lock()
 	f := s.followed[r.ID]
 	if f == nil {
@@ -137,7 +137,7 @@ func (s *Service) advance(r *RunRecord, news []byte, connected bool) {
 		ended = true
 	case r.SessionStatus == terminal.StatusEnded:
 		ended = len(news) == 0 // else there may be more to read
-	case connected && r.State != Unknown:
+	case conn != nil && r.State != Unknown:
 		r.quiet(f, now)
 	}
 	if ended {
@@ -157,6 +157,9 @@ func (s *Service) advance(r *RunRecord, news []byte, connected bool) {
 	turned := r.Turns != was.Turns
 	if len(news) == 0 && r.State == was.State && !ended {
 		return
+	}
+	if turned && r.Problem == nil { // after a turn that was stopped, a skill may be half written
+		s.takeSkills(conn, r)
 	}
 	if err := s.repo.UpdateRun(s.ctx, r, "state", "state_at", "model_used", "conversation", "message", "problem", "turns", "input_tokens", "output_tokens", "cached_tokens",
 		"cost_usd", "measured_at", "read_bytes", "exit_code", "ended_at"); err != nil {

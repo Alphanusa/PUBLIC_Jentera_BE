@@ -2109,7 +2109,7 @@ paths:
     put:
       tags: [skills]
       operationId: updateSkill
-      summary: Ubah skill, atau setujui usulan leader
+      summary: Ubah skill, atau setujui usulan AI
       description: |
         Butuh `mcp:manage`. Semua isian wajib dikirim. Yang dikirim menjadi isi skill, dan usulannya dihapus. Jadi menyetujui
         usulan berarti mengirim isi usulan yang dilihat user, boleh dengan perubahan. Agent yang sedang berjalan tetap memakai
@@ -2138,8 +2138,8 @@ paths:
       operationId: enableSkill
       summary: Nonaktifkan skill, atau aktifkan lagi
       description: |
-        Butuh `mcp:manage`. Skill yang nonaktif tetap tersimpan, tetapi tidak terlihat oleh leader maupun agent, dan leader tidak
-        bisa mengusulkan perubahannya. Tugas yang masih antre dan memilih skill ini dimulai tanpa skill itu.
+        Butuh `mcp:manage`. Skill yang nonaktif tetap tersimpan, tetapi tidak terlihat oleh leader maupun agent, dan perubahannya
+        tidak bisa diusulkan. Tugas yang masih antre dan memilih skill ini dimulai tanpa skill itu.
       requestBody:
         required: true
         content:
@@ -2177,7 +2177,7 @@ paths:
       summary: Ganti isi satu file skill
       description: |
         Butuh `mcp:manage`. Filenya harus sudah ada di skill. `If-Match` berisi `ETag` dari saat membaca, atau `*` untuk menimpa apa
-        pun isinya. `409 file_changed` kalau isinya sudah berubah. Usulan leader tetap menunggu. Jawabannya membawa `ETag` yang baru.
+        pun isinya. `409 file_changed` kalau isinya sudah berubah. Usulan AI tetap menunggu. Jawabannya membawa `ETag` yang baru.
       parameters:
         - { name: path, in: query, required: true, schema: { type: string }, description: "`SKILL.md`, atau path dari `content.files`" }
         - { name: If-Match, in: header, schema: { type: string } }
@@ -2197,7 +2197,7 @@ paths:
     delete:
       tags: [skills]
       operationId: rejectSkillProposal
-      summary: Tolak usulan leader
+      summary: Tolak usulan AI
       description: Butuh `mcp:manage`. Skill yang belum pernah disetujui ikut terhapus. `409 no_proposal` kalau usulannya sudah tidak ada.
       responses:
         "200": { $ref: "#/components/responses/Message" }
@@ -3689,21 +3689,32 @@ components:
         worker: { $ref: "#/components/schemas/SkillWorker" }
         leader: { type: boolean, description: Leader juga melihat nama dan kegunaannya di setiap chat baru }
         enabled: { type: boolean, description: "`false` kalau user menonaktifkannya. AI tidak melihatnya sama sekali." }
-        active: { type: boolean, description: "`false` untuk skill baru dari leader yang belum disetujui. Skill itu belum dipakai siapa pun." }
+        active: { type: boolean, description: "`false` untuk skill baru dari AI yang belum disetujui. Skill itu belum dipakai siapa pun." }
         scripts: { type: boolean, description: Ada file yang bisa dijalankan }
         proposal:
-          description: Yang diusulkan leader dan menunggu persetujuan user
+          description: Yang diusulkan leader atau worker-nya, dan menunggu persetujuan user
           oneOf:
             - type: object
-              required: [about, needs, worker, scripts, reason, chat, app, created_at]
+              required: [about, needs, worker, scripts, reason, chat, app, agent, created_at]
               properties:
                 about: { type: string }
                 needs: { type: string }
                 worker: { $ref: "#/components/schemas/SkillWorker" }
                 scripts: { type: boolean }
-                reason: { type: string, description: Alasan dari leader }
+                reason: { type: string, description: Alasan dari AI. Kosong kalau worker tidak menulisnya. }
                 chat: { $ref: "#/components/schemas/Ref" }
                 app: { $ref: "#/components/schemas/Ref" }
+                agent:
+                  description: Worker yang mengusulkannya. `null` kalau leader sendiri.
+                  oneOf:
+                    - type: object
+                      required: [provider, session, task]
+                      properties:
+                        provider: { type: string, enum: [codex, claude] }
+                        session: { $ref: "#/components/schemas/Ref" }
+                        task:
+                          oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
+                    - type: "null"
                 created_at: { type: string, format: date-time }
             - type: "null"
         created_at: { type: string, format: date-time }

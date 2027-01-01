@@ -75,8 +75,12 @@ Supaya konteks tidak habis, tidak ada yang mendapat semuanya:
 | Leader | Nama dan satu kalimat, hanya untuk skill yang ditandai untuk leader | Dibaca lewat `get_skills` saat dibutuhkan |
 
 - **Bawaannya untuk worker saja.** Leader melihat nama, kegunaan, dan kebutuhan skill worker saat memilih, dengan `get_skills`, lalu menyebutnya di `skills` pada `start_agent` atau di setiap tugas `create_tasks`.
-- **Leader boleh menulis skill**, dengan `save_skill`. Hasilnya berupa usulan, yang baru berlaku setelah user menyetujuinya di halaman Skill. Alasannya, semua worker mengikuti isinya dan menjalankan scriptnya, sedangkan leader bisa terpengaruh tulisan dari web atau repo. Worker tidak punya cara untuk menulis skill.
-- **Skill yang dinonaktifkan** tetap tersimpan, tetapi tidak terlihat oleh leader maupun worker, dan leader tidak bisa mengusulkan perubahannya.
+- **Leader dan worker boleh mengusulkan skill**, dan usulannya baru berlaku setelah user menyetujuinya di halaman Skill. Alasannya, semua worker berikutnya mengikuti isinya dan menjalankan scriptnya, sedangkan AI bisa terpengaruh tulisan dari web atau repo. Halaman itu menyebut siapa yang mengusulkan: leader, atau worker beserta sesi dan tugasnya.
+  - Leader memakai `save_skill`.
+  - Worker menulis folder `~/.jentera/runs/ID/new-skills/NAMA`, berisi `SKILL.md` dengan `description`, `compatibility`, dan `reason` di bagian atasnya, ditambah script kalau perlu. Jentera mengambilnya saat gilirannya selesai, paling banyak 3 skill per giliran. Hasilnya, termasuk alasan kalau ditolak, ditulis di awal laporan worker itu, supaya leader membacanya.
+  - Worker diminta mengusulkan hanya kalau tugasnya meminta, atau kalau caranya sulit ditemukan dan jelas akan dipakai lagi. Worker tahu nama skill lain yang ada. Skill yang tidak diterimanya tidak bisa diubahnya, dan usulan lain yang masih menunggu tidak bisa ditimpanya.
+  - Worker di komputer Windows belum bisa mengusulkan, karena Jentera belum tahu kapan gilirannya selesai di sana.
+- **Skill yang dinonaktifkan** tetap tersimpan, tetapi tidak terlihat oleh leader maupun worker, dan perubahannya tidak bisa diusulkan.
 - **Skill adalah folder**: `SKILL.md` paling besar 64 KB, ditambah paling banyak 200 file lain, semuanya paling besar 2 MB. Di server, salinannya ada di `~/.jentera/runs/ID/skills/NAMA`, satu untuk setiap agent, dan dihapus setelah 30 hari. Jadi perubahan skill berlaku untuk agent berikutnya.
 - **Script** dijalankan worker sebagai user biasa di server itu, dengan batas yang sama seperti command lain dari worker. Root tetap lewat persetujuan. Leader tidak menjalankan script. Yang harus ada di server, misalnya Python atau Linux, ditulis di kebutuhan skill, supaya leader tidak memilihnya untuk server yang tidak cocok. Jentera tidak memeriksanya dan tidak memasang apa pun.
 - Yang tidak ikut dari sebuah plugin: hook, command, dan MCP-nya.

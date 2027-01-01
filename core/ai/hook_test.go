@@ -1,10 +1,14 @@
 package ai
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -92,8 +96,9 @@ func TestMachine(t *testing.T) {
 
 func TestSkillGuide(t *testing.T) {
 	windows := program{provider: Claude, platform: server.PlatformWindows}
-	dir := windows.skillsAt(`C:\Users\a`, uuid.Nil)
-	got := windows.skillGuide(dir, []Skill{{Name: "satu", About: "Pertama.", Always: true}, {Name: "dua", About: "Kedua.", Needs: "Python 3", Files: make([]SkillFile, 2)}})
+	dir := windows.skillsAt(`C:\Users\a`, uuid.Nil, gotSkills)
+	all := []Skill{{Name: "satu", About: "Pertama.", Always: true, Files: make([]SkillFile, 1)}, {Name: "lain"}, {Name: "dua", About: "Kedua.", Needs: "Python 3", Files: make([]SkillFile, 2)}}
+	got := windows.skillGuide(dir, all)
 	want := "\nRead these guides of the user before you start, and follow them in the whole task:\n- satu: Pertama. File: " + dir + `\satu\SKILL.md` +
 		"\n\nYour leader chose these guides of the user for the task. Read one when you come to the work that it is for:\n- dua: Kedua. Needs: Python 3 File: " + dir + `\dua\SKILL.md` + "\nA path in a guide"
 	if !strings.HasPrefix(got, want) || !strings.HasPrefix(dir, `C:\Users\a\.jentera\runs\`) {
@@ -101,5 +106,70 @@ func TestSkillGuide(t *testing.T) {
 	}
 	if none := windows.skillGuide(dir, nil); none != "" {
 		t.Errorf("without skills: %s", none)
+	}
+	if got := newSkillGuide("/x/new-skills", all); !strings.Contains(got, "/x/new-skills/NAME/SKILL.md") || !strings.HasSuffix(got, "did not get them: lain. When what you found belongs in one of them, say so in your report and write no skill.\n") {
+		t.Errorf("guide for new skills = %s", got)
+	}
+}
+
+// here runs commands on this computer.
+type here struct{ home string }
+
+func (h here) Exec(ctx context.Context, in server.ExecInput, stdout, stderr io.Writer) (int, error) {
+	cmd := exec.CommandContext(ctx, "sh", "-c", in.Script)
+	cmd.Env, cmd.Stdout, cmd.Stderr = append(os.Environ(), "HOME="+h.home), stdout, stderr
+	err := cmd.Run()
+	return cmd.ProcessState.ExitCode(), err
+}
+
+func TestReadNewSkills(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".jentera", "runs", uuid.Nil.String())
+	write := func(name, text string) {
+		t.Helper()
+		name = filepath.Join(dir, name)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o700), os.WriteFile(name, []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func() string {
+		t.Helper()
+		got, wrote, err := readNewSkills(t.Context(), here{home}, uuid.Nil)
+		if err != nil {
+			return err.Error()
+		}
+		all := []string{strings.Join(got, "+")}
+		for _, skill := range wrote {
+			for _, f := range skill.Files {
+				all = append(all, skill.Name+"/"+f.Path+"="+string(f.Data))
+			}
+		}
+		slices.Sort(all[1:])
+		return strings.Join(all, " ")
+	}
+	if got := read(); got != "" {
+		t.Errorf("without a folder: %q", got)
+	}
+	write("skills/lama/SKILL.md", "x")
+	write("new-skills/rilis/SKILL.md", "isi")
+	write("new-skills/rilis/scripts/a.sh", "true")
+	write("new-skills/rilis/scripts/__pycache__/a.pyc", "sampah")
+	write("rahasia", "kunci")
+	if err := os.Symlink(filepath.Join(dir, "rahasia"), filepath.Join(dir, "new-skills/rilis/tautan")); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(); got != "lama rilis/SKILL.md=isi rilis/scripts/a.sh=true" {
+		t.Errorf("read %q", got)
+	}
+	if got := read(); got != "" {
+		t.Errorf("the same skills came again: %q", got)
+	}
+	write("new-skills/SKILL.md", "tanpa folder")
+	if got := read(); got != "there is no folder with a skill" {
+		t.Errorf("without the folder of a skill: %q", got)
+	}
+	write("new-skills/besar/isi", strings.Repeat("x", maxTaken+1))
+	if got := read(); got != "unexpected EOF" {
+		t.Errorf("too large: %q", got)
 	}
 }

@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -145,8 +146,22 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 	m.Servers.OnGit(m.Git.Serve)
 	m.Emergency.OnStop(m.Git)
 	m.Skills = skill.New(skillrepo.New(deps.DB), m.Audit, m.hub, func(ctx context.Context, ownerID uuid.UUID, r *skill.Record) {
+		who, from := r.Proposal.App.Name, ""
+		if by := r.Proposal.Agent; by != nil {
+			who, from = "Worker", " dari "+brief(by.Session.Name)
+		}
 		setup.notify(ctx, pushservice.Notification{UserID: ownerID, Permission: permission.MCPManage, Kind: pushservice.KindApproval, ID: r.ID,
-			Title: brief(r.Proposal.App.Name) + " mengusulkan skill", Body: "Skill " + r.Name + " menunggu persetujuanmu", Path: "/skill/" + r.ID.String()})
+			Title: brief(who) + " mengusulkan skill", Body: "Skill " + r.Name + from + " menunggu persetujuanmu", Path: "/skill/" + r.ID.String()})
+	})
+	m.AI.OnSkills(func(ctx context.Context, r *ai.RunRecord, got []string, wrote []ai.Skill) string {
+		g, err := connections.Look(ctx, *r.ConnectionID)
+		if err != nil {
+			slog.Error("Finding the connection of an agent failed", "run_id", r.ID, "error", err)
+			return ""
+		}
+		ctx = core.WithActor(ctx, core.Ref{ID: r.StartedByID, Name: r.StartedByName})
+		ctx = core.WithVia(ctx, m.Audit.At(ctx, core.Via{Connection: g.Ref(), Chat: core.RefOf(r.ChatID, r.ChatName)}, r.ActivityID))
+		return m.Skills.FromAgent(ctx, g.Connection.OwnerID, r, got, wrote)
 	})
 	connections.OnPauseAnswered(func(ctx context.Context, r *connection.AccessRequest) error {
 		if r.Status == connection.StatusDenied && r.Session != nil {
