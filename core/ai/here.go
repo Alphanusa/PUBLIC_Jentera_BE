@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 
@@ -31,9 +32,17 @@ type LoginState struct {
 	Method    string
 }
 
+func (h Here) find(ctx context.Context) (*survey, error) {
+	found, err := lookAt(ctx, h.Run, h.Platform)
+	if err != nil {
+		return nil, fmt.Errorf("pencarian Codex dan Claude Code di komputer ini gagal (%w)", err)
+	}
+	return found, nil
+}
+
 // Look asks the programs who is logged in at each place.
 func (h Here) Look(ctx context.Context, places []Place) (map[Place]LoginState, error) {
-	found, err := lookAt(ctx, h.Run, h.Platform)
+	found, err := h.find(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -67,6 +76,7 @@ func (h Here) state(ctx context.Context, found *survey, at Place) LoginState {
 	st, err := p.at(found.home, at.Folder).status(ctx, h.Run, f)
 	switch {
 	case err != nil:
+		slog.Warn("An AI program did not say who is logged in", "provider", at.Provider, "error", err)
 		return LoginState{Installed: true, Status: Unknown}
 	case !st.loggedIn:
 		return LoginState{Installed: true, Status: LoggedOut}
@@ -85,7 +95,7 @@ func (h Here) program(ctx context.Context, at Place) (program, error) {
 	if at.Folder == "" {
 		return program{}, errors.New("login bawaan komputer ini tidak diubah oleh Jentera")
 	}
-	found, err := lookAt(ctx, h.Run, h.Platform)
+	found, err := h.find(ctx)
 	if err != nil {
 		return program{}, err
 	}
@@ -106,7 +116,7 @@ func (h Here) Login(ctx context.Context, at Place, code <-chan string, show func
 		return err
 	}
 	if err := p.prepare(ctx, h.Run); err != nil {
-		return err
+		return fmt.Errorf("folder untuk login ini tidak bisa dibuat (%w)", err)
 	}
 	login := p.claudeLogin
 	if p.provider == Codex {
@@ -119,8 +129,7 @@ func (h Here) Login(ctx context.Context, at Place, code <-chan string, show func
 	case problem != "":
 		return errors.New(problem)
 	case err != nil:
-		slog.Warn("A login of an AI program failed", "provider", at.Provider, "error", err)
-		return errors.New("programnya berhenti sebelum login selesai")
+		return fmt.Errorf("programnya berhenti sebelum login selesai (%w)", err)
 	}
 	return nil
 }
