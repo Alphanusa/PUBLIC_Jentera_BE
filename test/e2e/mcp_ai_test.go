@@ -490,11 +490,13 @@ func (b *browser) tasks(list string) map[string]object {
 func (b *browser) taskIs(list, title, status string) object {
 	b.t.Helper()
 	var found object
-	eventually(b.t, title+" "+status, 40*time.Second, func() bool {
-		found = b.tasks(list)[title]
-		return found["status"] == status
-	})
-	return found
+	for end := time.Now().Add(40 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if found = b.tasks(list)[title]; found["status"] == status {
+			return found
+		}
+	}
+	b.t.Fatalf("not within 40s: %s %s, the task is %v", title, status, found)
+	return nil
 }
 
 func TestMCPTasks(t *testing.T) {
