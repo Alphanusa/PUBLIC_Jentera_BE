@@ -291,9 +291,11 @@ func (x *tab) until(what string, f func() bool) {
 	}
 }
 
+// shows waits for a text. tmux sometimes paints the whole screen again instead of sending
+// only what is new, and then clears the rest of every line.
 func (x *tab) shows(text string) {
 	x.t.Helper()
-	x.until(text, func() bool { return strings.Contains(x.screen.String(), text) })
+	x.until(text, func() bool { return strings.Contains(strings.ReplaceAll(x.screen.String(), "\x1b[K", ""), text) })
 }
 
 func (x *tab) types(text string) {
@@ -660,7 +662,7 @@ func TestSudo(t *testing.T) {
 	run := func(command string) {
 		t.Helper()
 		x.screen.Reset()
-		x.types("jentera-sudo " + command + "; echo kode-$?-\r")
+		x.types("clear; jentera-sudo " + command + "; echo kode-$?-\r")
 	}
 	approve := func(r object) string { return "/v1/approvals/" + r["id"].(string) + "/approve" }
 
@@ -1047,7 +1049,7 @@ func TestEmergencyStop(t *testing.T) {
 	x := admin.terminal(id, "")
 	ask := func(command string) string {
 		x.screen.Reset()
-		x.types("jentera-sudo " + command + "; echo kode-$?-\r")
+		x.types("clear; jentera-sudo " + command + "; echo kode-$?-\r")
 		return "/v1/approvals/" + pending(admin, command)["id"].(string)
 	}
 	admin.ok("POST", ask("id -un")+"/approve", object{"always": true})

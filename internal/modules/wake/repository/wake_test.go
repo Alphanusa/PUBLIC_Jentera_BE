@@ -409,7 +409,12 @@ func TestSubscribeAgain(t *testing.T) {
 	a.next(t, soon, key)
 	lapsed := func(want bool) {
 		t.Helper()
-		if got, err := f.repo.Lapsed(t.Context(), f.chat, time.Now()); err != nil || got != want {
+		got, err := f.repo.Lapsed(t.Context(), f.chat, time.Now())
+		// The service stores that the app took the event just after the app answered.
+		for end := time.Now().Add(soon); err == nil && got != want && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			got, err = f.repo.Lapsed(t.Context(), f.chat, time.Now())
+		}
+		if err != nil || got != want {
 			t.Errorf("lapsed = %v %v, want %v", got, err, want)
 		}
 	}
