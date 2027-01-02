@@ -92,6 +92,7 @@ type Server struct {
 	Tags               []string        `json:"tags"`
 	Description        string          `json:"description"`
 	ProjectFolder      string          `json:"project_folder"`
+	HeavyLimit         int             `json:"heavy_limit"`
 	Enabled            bool            `json:"enabled"`
 	Status             string          `json:"status"`
 	StatusReason       *string         `json:"status_reason"`
@@ -127,7 +128,7 @@ type InstallFunc func(server *Record, script string, programs map[string][]byte)
 
 func (s *Service) view(row *Record) *Server {
 	v := &Server{ID: row.ID, Name: row.Name, Platform: row.Platform, Agent: row.Agent, Host: row.Host, Port: row.Port, Username: row.Username, Environment: row.Environment,
-		Tags: row.Tags, Description: row.Description, ProjectFolder: projectFolder(row), Enabled: row.Enabled, AgentVersion: row.AgentVersion, LatestAgentVersion: &s.agent.Version,
+		Tags: row.Tags, Description: row.Description, ProjectFolder: projectFolder(row), HeavyLimit: row.HeavyLimit, Enabled: row.Enabled, AgentVersion: row.AgentVersion, LatestAgentVersion: &s.agent.Version,
 		Sudo: row.Sudo, SudoHeldReason: row.SudoHeldReason, Readiness: row.Readiness, ActiveSessions: row.ActiveSessions,
 		LastConnectedAt: row.LastConnectedAt, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
 	if key := parseHostKey(row.HostKey); key != nil {
@@ -352,7 +353,9 @@ type Change struct {
 	Description *string
 	// ProjectFolder is for servers. A computer with an agent has its own setting.
 	ProjectFolder *string
-	Enabled       *bool
+	// HeavyLimit is not for Windows yet.
+	HeavyLimit *int
+	Enabled    *bool
 }
 
 func (s *Service) Update(ctx context.Context, id uuid.UUID, change Change) (*Server, error) {
@@ -361,6 +364,9 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, change Change) (*Ser
 		return nil, err
 	}
 	if row.Agent && (change.Host != nil || change.Port != nil || change.ProjectFolder != nil) {
+		return nil, errUnsupported
+	}
+	if row.Platform == PlatformWindows && change.HeavyLimit != nil {
 		return nil, errUnsupported
 	}
 	var fields []string
@@ -380,6 +386,13 @@ func (s *Service) Update(ctx context.Context, id uuid.UUID, change Change) (*Ser
 				if err := s.MakeFolder(ctx, id, projectFolder(row)); err != nil {
 					return nil, err
 				}
+			}
+		}
+	}
+	if before := row.HeavyLimit; change.HeavyLimit != nil {
+		if set(&fields, "heavy_limit", &row.HeavyLimit, change.HeavyLimit); row.HeavyLimit != before && s.Connected(id) {
+			if err := s.applyHeavy(ctx, row); err != nil {
+				return nil, err
 			}
 		}
 	}

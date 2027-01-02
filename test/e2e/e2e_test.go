@@ -1383,6 +1383,7 @@ func TestWindowsPC(t *testing.T) {
 	}
 	eventually(t, "the folder that the PC chose", 5*time.Second, func() bool { return projects() == "/D:/Kerja" })
 	admin.refused(409, "unsupported", "PATCH", path, object{"project_folder": "/tmp"})
+	admin.refused(409, "unsupported", "PATCH", path, object{"heavy_limit": 1})
 	testFiles(t, admin, pc.ServerID, t.TempDir())
 	upload(t, admin, pc.ServerID, t.TempDir()+"/unggahan", []byte("lewat PC"))
 

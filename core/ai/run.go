@@ -475,8 +475,12 @@ func machine(on *server.Server) string {
 	if on.Platform == server.PlatformWindows {
 		folder = strings.TrimPrefix(folder, "/")
 	}
-	return "What Jentera set up on this machine:\n- Root: " + root + "\n- GitHub: " + server.GitHubGuide +
+	guide := "What Jentera set up on this machine:\n- Root: " + root + "\n- GitHub: " + server.GitHubGuide +
 		"\n- Folder: new clones and projects belong in " + folder + ", unless you were told another place.\n"
+	if on.HeavyLimit > 0 {
+		guide += fmt.Sprintf(server.HeavyGuide, on.HeavyLimit)
+	}
+	return guide
 }
 
 // The events that say what the agent is doing.
@@ -603,6 +607,9 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 		"JENTERA_GITHUB_ADVICE=" + quote(server.GitHubAdvice) + "; export JENTERA_GITHUB_ADVICE\n"
 	if p.provider == Claude && run.ConnectionID != nil { // no connectors of the account for what an AI starts
 		start += "ENABLE_CLAUDEAI_MCP_SERVERS=false; export ENABLE_CLAUDEAI_MCP_SERVERS\n"
+	}
+	if p.provider == Claude && on.HeavyLimit > 0 { // it allows 10 minutes, and server.HeavyGuide asks for an hour
+		start += `: "${BASH_MAX_TIMEOUT_MS:=3600000}"; export BASH_MAX_TIMEOUT_MS` + "\n"
 	}
 	if len(in.MCPs) > 0 {
 		start += tokenName + "=" + server.Quote(token) + "; export " + tokenName + "\n" + fmt.Sprintf("MCP_TOOL_TIMEOUT=%d; export MCP_TOOL_TIMEOUT\n", MCPWait.Milliseconds())

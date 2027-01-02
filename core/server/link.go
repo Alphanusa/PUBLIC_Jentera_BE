@@ -281,6 +281,7 @@ func (s *Service) inspect(ctx context.Context, l *link, row *Record) error {
 			return err
 		}
 		s.openGit(l, client, row, home)
+		s.keepHeavy(ctx, client, row)
 		s.set(l, row.ID, func() { l.clock = clock })
 		return s.repo.Update(ctx, row, "readiness", "agent_version", "host", "username", "project_folder")
 	}
@@ -306,6 +307,7 @@ func (s *Service) inspect(ctx context.Context, l *link, row *Record) error {
 		}
 	}
 	s.openGit(l, client, row, c.Home)
+	s.keepHeavy(ctx, client, row)
 	s.set(l, row.ID, func() { l.clock = c.clock })
 
 	readiness, err := json.Marshal(c.Readiness)

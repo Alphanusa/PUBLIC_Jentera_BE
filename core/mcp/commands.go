@@ -34,6 +34,13 @@ func (s *Server) viewCommand(ctx context.Context, job *action.Job, full bool) co
 	view := commandView{ID: job.ID, Status: r.Action.Status, ExitCode: r.Action.ExitCode, Stdout: plain([]byte(r.Stdout)), Stderr: plain([]byte(r.Stderr)),
 		Truncated: r.Truncated, Seconds: end.Sub(r.Action.CreatedAt).Round(time.Millisecond).Seconds()}
 	view.SudoAdvice, view.GitHubAdvice = s.sudoAdvice(ctx, job.Server.ID, view.Stdout+"\n"+view.Stderr), gitHubAdvice(view.Stdout+"\n"+view.Stderr)
+	select {
+	case <-job.Begun:
+	default:
+		if view.Status == action.StatusRunning {
+			view.Status = "queued"
+		}
+	}
 	if !full {
 		var cutOut, cutErr bool
 		view.Stdout, cutOut = last(view.Stdout, maxBrief)
@@ -52,6 +59,7 @@ func (s *Server) addCommands() {
 		WorkingDirectory string            `json:"working_directory,omitempty" jsonschema:"full path of an existing folder; empty is the work folder of this chat, which Jentera makes"`
 		Env              map[string]string `json:"env,omitempty" jsonschema:"no secrets: they would be in your chat"`
 		Stdin            string            `json:"stdin,omitempty"`
+		Heavy            bool              `json:"heavy,omitempty" jsonschema:"true for a build, a full test run, and other work that keeps the processor or memory busy: where the server has a heavy_limit it waits for its turn with status \"queued\", and timeout_seconds counts from its start"`
 		TimeoutSeconds   int               `json:"timeout_seconds,omitempty" jsonschema:"when to stop it; default 120, at most 3600; use 660 with jentera-sudo, which waits for a person"`
 		Full             bool              `json:"full,omitempty" jsonschema:"return the last 20 KB of stdout and stderr each instead of 4 KB; only when you will read all of it"`
 		Purpose          string            `json:"purpose,omitempty" jsonschema:"why, for the user"`
@@ -76,7 +84,7 @@ func (s *Server) addCommands() {
 			if err != nil {
 				return nil, err
 			}
-			job, err := s.Actions.Run(ctx, action.Command{ServerID: server.ID, Script: in.Command, Cwd: folder, Env: in.Env, Stdin: in.Stdin, Timeout: timeout, Purpose: purpose(in.Purpose)})
+			job, err := s.Actions.Run(ctx, action.Command{ServerID: server.ID, Script: in.Command, Cwd: folder, Env: in.Env, Stdin: in.Stdin, Timeout: timeout, Purpose: purpose(in.Purpose), Heavy: in.Heavy})
 			if err != nil {
 				return nil, err
 			}

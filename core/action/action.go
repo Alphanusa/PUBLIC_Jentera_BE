@@ -41,6 +41,8 @@ type Servers interface {
 	ID() uuid.UUID
 	Name(ctx context.Context, id uuid.UUID) (string, error)
 	Exec(ctx context.Context, id uuid.UUID, in server.ExecInput, stdout, stderr io.Writer) (int, error)
+	// Turn waits until one more heavy command may run.
+	Turn(ctx context.Context, id uuid.UUID) (release func(), err error)
 }
 
 // Service logs the steps and holds the running commands.
@@ -136,7 +138,8 @@ type Command struct {
 	Cwd      string
 	Env      map[string]string
 	Stdin    string
-	Timeout  time.Duration // zero means DefaultTimeout
+	Timeout  time.Duration // from its beginning; zero means DefaultTimeout
+	Heavy    bool          // it waits for its turn among those of the server
 	Purpose  string
 	Kind     string // KindCommand when empty
 }
@@ -146,6 +149,7 @@ type Job struct {
 	ID     uuid.UUID
 	Server core.Ref
 	Origin core.Via
+	Begun  <-chan struct{} // closed when it runs, after its turn came
 	Done   <-chan struct{} // closed at the end
 
 	stdout, stderr tail
@@ -174,9 +178,9 @@ func (s *Service) Run(ctx context.Context, c Command) (*Job, error) {
 	}
 	ref := core.Ref{ID: c.ServerID, Name: name}
 	r := row(ctx, Entry{Kind: c.Kind, Server: &ref, Content: c.Script, Purpose: c.Purpose})
-	done := make(chan struct{})
+	begun, done := make(chan struct{}), make(chan struct{})
 	running, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
-	job := &Job{ID: r.ID, Server: ref, Origin: core.ViaFrom(ctx), Done: done, cancel: cancel, row: r}
+	job := &Job{ID: r.ID, Server: ref, Origin: core.ViaFrom(ctx), Begun: begun, Done: done, cancel: cancel, row: r}
 
 	s.mu.Lock()
 	n := 0
@@ -206,6 +210,16 @@ func (s *Service) Run(ctx context.Context, c Command) (*Job, error) {
 	core.Background.Go("Command failed", func() {
 		defer close(done)
 		defer cancel(nil)
+		if c.Heavy {
+			release, err := s.servers.Turn(running, c.ServerID)
+			if err != nil {
+				s.finish(running, job, 0, err)
+				return
+			}
+			defer release()
+			env["JENTERA_HEAVY"] = "1" // what it starts itself has its turn with it
+		}
+		close(begun)
 		timer := time.AfterFunc(c.Timeout, func() { cancel(errTimeout) })
 		defer timer.Stop()
 		code, err := s.servers.Exec(running, c.ServerID, server.ExecInput{Script: c.Script, Cwd: c.Cwd, Env: env, Stdin: strings.NewReader(c.Stdin)}, &job.stdout, &job.stderr)

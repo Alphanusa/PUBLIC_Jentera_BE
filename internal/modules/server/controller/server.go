@@ -34,7 +34,9 @@ type patchServer struct {
 	Description *string   `json:"description" validate:"omitnil,max=2000"`
 	// ProjectFolder "" goes back to the default.
 	ProjectFolder *string `json:"project_folder" validate:"omitnil,max=4096"`
-	Enabled       *bool   `json:"enabled"`
+	// HeavyLimit 0 means no limit.
+	HeavyLimit *int  `json:"heavy_limit" validate:"omitnil,min=0,max=20"`
+	Enabled    *bool `json:"enabled"`
 }
 
 type postConnect struct {

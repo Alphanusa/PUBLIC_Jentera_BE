@@ -41,6 +41,7 @@ const (
 	ForAI       = "stopped"
 	ForAccess   = "access"
 	ForApproval = "approval" // of a person, for an account that has to be asked for
+	ForHeavy    = "heavy"    // while Checking: other heavy commands run on the server
 )
 
 // ListRecord is a list of tasks.
