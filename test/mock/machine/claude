@@ -73,8 +73,12 @@ case "$1 $2" in
 	cat /tmp/ai-email 2>/dev/null >"$login" || printf uji@contoh.id >"$login" ;;
 "auth logout") rm "$login" ;;
 "-p "*)
-	read -r _
-	echo '{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{"models":[{"value":"default","displayName":"Default","description":""},{"value":"sonnet","displayName":"Sonnet","description":"Model tiruan","supportedEffortLevels":["low","high"]}]}}}'
+	read -r request
+	case $request in
+	*get_usage*)
+		echo '{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":30,"resets_at":"2099-01-01T05:00:00.5+00:00"},"seven_day":{"utilization":12,"resets_at":null},"model_scoped":[{"display_name":"Model Uji","utilization":64,"resets_at":null}]},"behaviors":null}}}' ;;
+	*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"1","response":{"models":[{"value":"default","displayName":"Default","description":""},{"value":"sonnet","displayName":"Sonnet","description":"Model tiruan","supportedEffortLevels":["low","high"]}]}}}' ;;
+	esac
 	cat >/dev/null ;;
 *)
 	prompt=

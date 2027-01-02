@@ -4075,13 +4075,23 @@ components:
         queued: { type: integer, description: Tugas yang menunggu akun ini }
         chat_connections: { type: array, description: Koneksi yang chat-nya memakai akun ini menurut user, items: { $ref: "#/components/schemas/Ref" } }
         limits:
-          description: Sisa limit dari penyedia. null berarti tidak tersedia, misalnya untuk API key.
+          description: Limit akun menurut penyedianya, termasuk pemakaian di luar Jentera. Dibaca dari CLI resmi saat status akun dicek dan selama sesi berjalan. null berarti tidak tersedia, misalnya untuk API key.
           oneOf:
             - type: object
               required: [five_hour, seven_day, measured_at]
               properties:
                 five_hour: { oneOf: [{ $ref: "#/components/schemas/AILimit" }, { type: "null" }] }
                 seven_day: { oneOf: [{ $ref: "#/components/schemas/AILimit" }, { type: "null" }] }
+                models:
+                  type: array
+                  description: Limit yang dihitung penyedia khusus untuk satu model, di samping limit untuk semua model. Tidak ada kalau CLI tidak menyebutnya.
+                  items:
+                    type: object
+                    required: [name, five_hour, seven_day]
+                    properties:
+                      name: { type: string }
+                      five_hour: { oneOf: [{ $ref: "#/components/schemas/AILimit" }, { type: "null" }] }
+                      seven_day: { oneOf: [{ $ref: "#/components/schemas/AILimit" }, { type: "null" }] }
                 measured_at: { type: string, format: date-time }
             - type: "null"
         today:

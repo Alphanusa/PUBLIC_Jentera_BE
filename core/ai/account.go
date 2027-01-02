@@ -37,6 +37,7 @@ type Service struct {
 
 	mu       sync.Mutex
 	checking map[uuid.UUID]*sync.Mutex // by server
+	asked    map[uuid.UUID]time.Time   // when Claude Code was asked for the limits, by account
 	watching map[uuid.UUID]bool        // servers with runs
 	followed map[uuid.UUID]*follower   // by run
 	logins   map[uuid.UUID]*Login
@@ -50,7 +51,7 @@ func New(repo Repository, servers *server.Service, terminals *terminal.Service, 
 		chats:    func(context.Context) (map[uuid.UUID][]core.Ref, error) { return nil, nil },
 		queued:   func(context.Context) (map[uuid.UUID]int, error) { return nil, nil },
 		ctx:      context.Background(),
-		checking: map[uuid.UUID]*sync.Mutex{}, watching: map[uuid.UUID]bool{}, followed: map[uuid.UUID]*follower{}, logins: map[uuid.UUID]*Login{},
+		checking: map[uuid.UUID]*sync.Mutex{}, asked: map[uuid.UUID]time.Time{}, watching: map[uuid.UUID]bool{}, followed: map[uuid.UUID]*follower{}, logins: map[uuid.UUID]*Login{},
 		installs: map[uuid.UUID]uuid.UUID{}, changed: make(chan struct{})}
 }
 
