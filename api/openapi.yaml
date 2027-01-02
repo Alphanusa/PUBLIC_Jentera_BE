@@ -1746,6 +1746,32 @@ paths:
             application/json:
               schema: { type: object, required: [message, data], properties: { message: { type: string }, data: { type: object, required: [active_sessions], properties: { active_sessions: { type: integer } } } } }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/connections/{id}/notices:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [connections]
+      operationId: listConnectionNotices
+      summary: Kabar untuk chat di koneksi ini
+      description: |
+        Butuh `mcp:manage`. Urut dari yang terbaru, selama 30 hari. Kabar dibuat saat pekerjaan yang dimulai sebuah chat siap
+        atau membutuhkan chat itu. `history` menyebut apa yang terjadi dengannya, urut dari yang pertama.
+      parameters:
+        - { $ref: "#/components/parameters/Page" }
+        - { $ref: "#/components/parameters/Size" }
+      responses:
+        "200":
+          description: Daftar kabar
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, data, meta]
+                properties:
+                  message: { type: string }
+                  data: { type: array, items: { $ref: "#/components/schemas/ChatNotice" } }
+                  meta: { $ref: "#/components/schemas/PageMeta" }
+        "404": { $ref: "#/components/responses/Error" }
   /v1/access-requests:
     get:
       tags: [connections]
@@ -3432,6 +3458,7 @@ components:
         - task_list.pause
         - task_list.resume
         - task_list.cancel
+        - task_list.handover
         - task.review
         - task.retry
         - task.cancel
@@ -3676,6 +3703,41 @@ components:
         active_sessions: { type: integer }
         last_used_at: { type: [string, "null"], format: date-time }
         created_at: { type: string, format: date-time }
+    ChatNotice:
+      type: object
+      required: [id, chat, about, object_id, title, status, state, created_at, taken_at, history]
+      properties:
+        id: { type: string, format: uuid }
+        chat: { $ref: "#/components/schemas/Ref" }
+        about: { type: string, enum: [agent, task, task_list] }
+        object_id: { type: string, format: uuid, description: "ID sesi untuk `agent`, atau ID tugas atau daftar tugasnya" }
+        title: { type: string }
+        status: { type: string, description: "Status agent, tugas, atau daftar tugas saat kabar dibuat" }
+        state:
+          type: string
+          enum: [waiting, taken, over]
+          description: "`waiting`: belum diambil chat. `taken`: sudah diambil. `over`: sudah tidak berlaku sebelum diambil."
+        created_at: { type: string, format: date-time }
+        taken_at: { type: [string, "null"], format: date-time }
+        history:
+          type: array
+          items:
+            type: object
+            required: [event, detail, created_at]
+            properties:
+              event:
+                type: string
+                enum: [sent, failed, given_up, taken, taken_again, moved, over]
+                description: |
+                  - `sent`: diterima aplikasi chat, belum tentu dibaca chat-nya
+                  - `failed`: aplikasi chat tidak menerima. Alasannya di `detail`, misalnya `timeout` atau `http_5xx`
+                  - `given_up`: tidak dikirim lagi. Chat masih bisa mengambilnya sendiri
+                  - `taken`: diambil chat
+                  - `taken_again`: diberikan sekali lagi, karena jawaban pertama mungkin tidak sampai
+                  - `moved`: dipindah ke chat ini. `detail` berisi nama chat sebelumnya
+                  - `over`: diganti kabar yang lebih baru, atau sudah tidak berlaku
+              detail: { type: string }
+              created_at: { type: string, format: date-time }
     ConnectionRequest:
       type: object
       required: [id, app, callback_host, callback_local, existing, expires_at]

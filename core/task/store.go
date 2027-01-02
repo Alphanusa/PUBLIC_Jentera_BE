@@ -131,13 +131,19 @@ func (t *Record) Moves() bool {
 	return false
 }
 
+// Needs reports whether somebody has to do something before the task can go on.
+func (t *Record) Needs() bool {
+	return t.Status == WaitingInput || t.Status == WaitingLogin || t.Status == Failed || t.Status == Review
+}
+
 // Filter narrows a list of lists; a zero field matches every list.
 type Filter struct {
 	ConnectionID uuid.UUID
 	IDs          []uuid.UUID // with ConnectionID: or one of these
 	ChatID       uuid.UUID
 	ProjectID    uuid.UUID
-	Active       *bool // not done or cancelled
+	Active       *bool     // not done or cancelled
+	OpenSince    time.Time // not ended before then
 }
 
 // Repository keeps the lists and tasks.
@@ -151,6 +157,8 @@ type Repository interface {
 	// Open returns the lists with a task that still happens by itself, the oldest first.
 	Open(ctx context.Context) ([]ListRecord, error)
 	SaveList(ctx context.Context, l *ListRecord) error
+	// Hand gives a list to another chat of its connection, and to what that chat does now.
+	Hand(ctx context.Context, id, chatID uuid.UUID, activityID *uuid.UUID) error
 
 	Task(ctx context.Context, id uuid.UUID) (*Record, error)
 	// Tasks returns the tasks of lists by position.

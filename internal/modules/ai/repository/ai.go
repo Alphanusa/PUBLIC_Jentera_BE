@@ -186,7 +186,9 @@ func (r *Repository) DeleteRun(ctx context.Context, id uuid.UUID) error {
 }
 
 func (r *Repository) runs(ctx context.Context, filter ai.RunFilter) *gorm.DB {
-	query := r.db.WithContext(ctx).Table("(?) AS runs", r.db.Table("ai.runs AS r").Select("r.*, r.started_at AS created_at, t.status AS session_status").Joins("LEFT JOIN terminal.sessions AS t ON t.id = r.session_id"))
+	query := r.db.WithContext(ctx).Table("(?) AS runs", r.db.Table("ai.runs AS r").
+		Select("r.*, r.started_at AS created_at, t.status AS session_status, l.id AS leader_id, l.connection_id AS leader_connection_id").
+		Joins("LEFT JOIN terminal.sessions AS t ON t.id = r.session_id").Joins("LEFT JOIN connection.chats AS l ON l.id = COALESCE(t.chat_id, r.chat_id)"))
 	if filter.AccountID != uuid.Nil {
 		query = query.Where("account_id = ?", filter.AccountID)
 	}
@@ -204,8 +206,11 @@ func (r *Repository) runs(ctx context.Context, filter ai.RunFilter) *gorm.DB {
 	if filter.TaskIDs != nil {
 		query = query.Where("task_id IN ?", filter.TaskIDs)
 	}
-	if filter.ChatID != uuid.Nil {
-		query = query.Where("chat_id = ?", filter.ChatID)
+	if filter.LeaderID != uuid.Nil {
+		query = query.Where("leader_id = ?", filter.LeaderID)
+	}
+	if !filter.StateSince.IsZero() {
+		query = query.Where("state_at >= ?", filter.StateSince)
 	}
 	if filter.MCPToken != nil {
 		query = query.Where("mcp_token_hash = ?", filter.MCPToken)
