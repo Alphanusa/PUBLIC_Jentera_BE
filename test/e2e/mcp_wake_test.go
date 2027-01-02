@@ -183,7 +183,8 @@ func TestMCPWake(t *testing.T) {
 		t.Errorf("the event says %v", d)
 	}
 	one := a.use("wait_for_work", object{"controller_id": chat})
-	if w := one["ready"].([]any); len(w) != 1 || w[0].(object)["session_id"] != session || one["still_running"] != 0.0 {
+	const off = "subscription of this chat to work.ready is off"
+	if w := one["ready"].([]any); len(w) != 1 || w[0].(object)["session_id"] != session || one["still_running"] != 0.0 || strings.Contains(one["what_next"].(string), off) {
 		t.Errorf("the work is %v", one)
 	}
 	// The answer may have been lost on the way, so a chat that did nothing else gets it once more.
@@ -236,6 +237,9 @@ func TestMCPWake(t *testing.T) {
 		if _, failure := a.rpc(chatGPTSpeaks, "events/unsubscribe", params(chat)); failure != nil {
 			t.Errorf("unsubscribe: %v", failure)
 		}
+	}
+	if w := a.use("wait_for_work", object{"controller_id": chat}); !strings.Contains(w["what_next"].(string), off) {
+		t.Errorf("without its subscription the chat hears %v", w["what_next"])
 	}
 
 	// ---- Claude, with MCP Tasks

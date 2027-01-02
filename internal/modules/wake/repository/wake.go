@@ -32,6 +32,9 @@ const (
 	// apart is the time between the deliveries of notices that are old already. The chat
 	// takes all of them when the first one wakes it.
 	apart = 30 * time.Second
+	// answered is how long after a new subscription the first old notice is sent. Before it
+	// has the answer to its subscription, an app does not know what the event belongs to.
+	answered = 5 * time.Second
 )
 
 func (r *Repository) Add(ctx context.Context, n *wake.Notice, next time.Time) error {
@@ -255,12 +258,22 @@ func (r *Repository) SaveSubscription(ctx context.Context, s *wake.Subscription,
 		if err := tx.Table("wake.notices").Where("chat_id = ? AND "+open, s.ChatID).Order("created_at DESC").Pluck("id", &ids).Error; err != nil {
 			return err
 		}
-		return catchUp(tx, ids, []string{s.ID}, now)
+		return catchUp(tx, ids, []string{s.ID}, now.Add(answered))
 	})
 }
 
 func (r *Repository) Sent(ctx context.Context, id string, problem *string, deliveredAt *time.Time) error {
 	return r.table(ctx, "subscriptions").Where("id = ?", id).Updates(map[string]any{"last_error": problem, "delivered_at": deliveredAt}).Error
+}
+
+func (r *Repository) Lapsed(ctx context.Context, chatID uuid.UUID, now time.Time) (bool, error) {
+	live, err := subscriptions(r.db.WithContext(ctx), chatID, now)
+	if err != nil || len(live) > 0 {
+		return false, err
+	}
+	var sent int64
+	err = r.db.WithContext(ctx).Table("wake.history AS h").Joins("JOIN wake.notices AS n ON n.id = h.notice_id").Where("n.chat_id = ? AND h.event = ?", chatID, wake.Sent).Count(&sent).Error
+	return sent > 0, err
 }
 
 func (r *Repository) DeleteSubscription(ctx context.Context, id string) error {
