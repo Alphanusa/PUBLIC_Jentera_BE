@@ -16,6 +16,7 @@ import (
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/server"
+	"github.com/alphanusa/public_jentera_be/core/task"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
 )
 
@@ -527,11 +528,20 @@ func (s *Server) addSessions() {
 		})
 
 	type handoverIn struct {
-		actIn
-		Reason string `json:"reason" jsonschema:"why you need it, for the user"`
+		controller
+		SessionID string `json:"session_id,omitempty" jsonschema:"only this terminal"`
+		From      string `json:"from_controller_id,omitempty" jsonschema:"instead of session_id: an earlier chat of this connection, whose whole work you go on with"`
+		Reason    string `json:"reason,omitempty" jsonschema:"why you need the terminal, for the user"`
 	}
-	add(s, tool{name: "request_handover", title: "Ask for control", about: "Asks for control of a terminal. From another chat of this connection it comes at once. A user who holds it has to agree in Jentera; poll get_access_request."},
+	add(s, tool{name: "request_handover", title: "Ask for control", about: "Asks for control of a terminal. From another chat of this connection it comes at once. A user who holds it has to agree in Jentera; poll get_access_request. " +
+		"When you go on in place of an earlier chat of this connection, give from_controller_id instead: its terminals, agents, and task lists become yours, and their news comes to you and no longer to that chat."},
 		func(ctx context.Context, c *call, in handoverIn) (any, error) {
+			if (in.SessionID == "") == (in.From == "") {
+				return nil, bad("give session_id or from_controller_id")
+			}
+			if in.From != "" {
+				return s.inherit(ctx, c, in.From)
+			}
 			if err := c.Need(connection.Terminal); err != nil {
 				return nil, err
 			}
@@ -558,6 +568,48 @@ func (s *Server) addSessions() {
 			}
 			return s.Connections.RequestAccess(ctx, c.Grant, c.chat, connection.Ask{Kind: connection.KindHandover, Object: &core.Ref{ID: row.ID, Name: row.Name}, Reason: in.Reason})
 		})
+}
+
+// inherit gives the chat everything that goes on for an earlier one of its connection.
+func (s *Server) inherit(ctx context.Context, c *call, from string) (any, error) {
+	id, err := parseID("from_controller_id", from)
+	if err != nil {
+		return nil, err
+	}
+	if id == c.chat.ID {
+		return nil, bad("from_controller_id is this chat")
+	}
+	if _, err := s.Connections.Chat(ctx, c.Grant, id); errors.Is(err, core.ErrNotFound) {
+		return nil, bad("from_controller_id is not a chat of this connection. A terminal of another connection needs session_id, and a user who agrees")
+	} else if err != nil {
+		return nil, err
+	}
+	active := true
+	// Not by what the connection may open: the news of all of them has to come along.
+	sessions, err := s.Sessions(ctx, terminal.Filter{ChatID: id, Active: &active}, 1000)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range sessions {
+		if err := s.Terminals.Inherit(ctx, row.ID, c.chat.ID); err != nil && core.ErrorCode(err) != "session_ended" {
+			return nil, err
+		}
+	}
+	lists, err := s.Tasks.Repo.Lists(ctx, task.Filter{ChatID: id, Active: &active}, 1000)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range lists {
+		if err := s.Tasks.Handover(ctx, l.ID); err != nil {
+			return nil, err
+		}
+	}
+	// Also about what has ended, which the chat before may never have heard.
+	if err := s.Wake.MoveAll(ctx, id, c.Connection.ID, c.chat.ID); err != nil {
+		return nil, err
+	}
+	return map[string]any{"status": "approved", "sessions": len(sessions), "task_lists": len(lists),
+		"what_next": "The work is yours now. See it with list_sessions and list_tasks, and call wait_for_work for what the chat before did not hear. If your app can subscribe to work.ready, subscribe this chat."}, nil
 }
 
 // look returns what a terminal printed after offset, or what it shows. seen says that the

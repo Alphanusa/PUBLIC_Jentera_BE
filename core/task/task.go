@@ -604,10 +604,17 @@ func (s *Service) changeTask(ctx context.Context, id uuid.UUID, f func(l *ListRe
 	err = s.change(ctx, row.ListID, func(l *ListRecord, tasks []Record) error {
 		for i := range tasks {
 			if tasks[i].ID == id {
+				was := tasks[i].Status
 				if err := f(l, &tasks[i]); err != nil {
 					return err
 				}
-				return s.Repo.SaveTask(ctx, &tasks[i])
+				if err := s.Repo.SaveTask(ctx, &tasks[i]); err != nil {
+					return err
+				}
+				if tasks[i].Status != was {
+					s.notify(ctx, l, &tasks[i])
+				}
+				return nil
 			}
 		}
 		return core.ErrNotFound
@@ -761,6 +768,24 @@ func (s *Service) again(t *Record, runs []ai.RunRecord, note string) {
 	t.Status, t.WaitingFor, t.Error, t.Checked, t.EndedAt = Queued, nil, nil, nil, nil
 	t.TriedAt = nil // the runs so far say nothing of the next attempt
 	delete(s.later, t.ID)
+}
+
+// Handover gives a list to the chat in ctx, which goes on with it in place of the chat that
+// made it. Both are of the same connection.
+func (s *Service) Handover(ctx context.Context, id uuid.UUID) error {
+	s.mu.Lock() // so that no agent starts for the chat before
+	defer s.mu.Unlock()
+	l, err := s.Repo.List(ctx, id)
+	if err != nil {
+		return err
+	}
+	via := core.ViaFrom(ctx)
+	if err := s.Repo.Hand(ctx, id, via.Chat.ID, via.Activity); err != nil {
+		return err
+	}
+	s.record(ctx, "task_list.handover", l, nil, map[string]any{"from": l.ChatLabel, "to": via.Chat})
+	s.publish(ctx, l, nil)
+	return nil
 }
 
 // ConnectionEnded pauses the lists of a connection that was ended.

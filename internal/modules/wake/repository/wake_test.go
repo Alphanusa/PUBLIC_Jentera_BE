@@ -11,18 +11,22 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/audit"
 	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/permission"
 	"github.com/alphanusa/public_jentera_be/core/wake"
+	"github.com/alphanusa/public_jentera_be/internal/common/pgtest"
+	"github.com/alphanusa/public_jentera_be/internal/common/types"
 	auditrepo "github.com/alphanusa/public_jentera_be/internal/modules/audit/repository"
 	connectionrepo "github.com/alphanusa/public_jentera_be/internal/modules/connection/repository"
 	"github.com/alphanusa/public_jentera_be/internal/sqlite"
@@ -37,8 +41,12 @@ func (owners) Permissions(context.Context, uuid.UUID) (permission.Set, error) {
 type fixture struct {
 	*testing.T
 	svc              *wake.Service
+	repo             *Repository
 	connection, chat uuid.UUID
+	register         func(label string) uuid.UUID
 	stopped, revoked atomic.Bool
+	lost             atomic.Pointer[[]wake.Notice] // what Ready returns
+	unheard          chan wake.Notice
 }
 
 // setup uses a database of its own, because the service sends from another goroutine. The
@@ -46,6 +54,17 @@ type fixture struct {
 func setup(t *testing.T, local bool) *fixture {
 	t.Helper()
 	t.Parallel()
+	return setupOn(t, openSQLite(t), local)
+}
+
+// both runs a test that needs no sending on both databases.
+func both(t *testing.T, test func(f *fixture)) {
+	t.Run("sqlite", func(t *testing.T) { test(setupOn(t, openSQLite(t), false)) })
+	t.Run("postgres", func(t *testing.T) { test(setupOn(t, pgtest.DB(t), false)) })
+}
+
+func openSQLite(t *testing.T) *gorm.DB {
+	t.Helper()
 	db, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "jentera.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -55,6 +74,11 @@ func setup(t *testing.T, local bool) *fixture {
 			_ = pool.Close()
 		}
 	})
+	return db
+}
+
+func setupOn(t *testing.T, db *gorm.DB, local bool) *fixture {
+	t.Helper()
 	ctx := core.WithActor(t.Context(), core.Ref{ID: core.NewID(), Name: "Dana"})
 	servers := func(context.Context, uuid.UUID) (string, error) { return "", core.ErrNotFound }
 	connections := connection.New(connectionrepo.New(db), owners{}, servers, audit.New(auditrepo.New(db)), core.NewEvents())
@@ -66,21 +90,33 @@ func setup(t *testing.T, local bool) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat, err := connections.Register(ctx, grant, connection.Registration{Label: "Toko"})
-	if err != nil {
-		t.Fatal(err)
+	register := func(label string) uuid.UUID {
+		chat, err := connections.Register(ctx, grant, connection.Registration{Label: label})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return chat.ID
 	}
 	vault, err := core.NewVault("a secret key of the tests, 32 characters")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{T: t, connection: row.ID, chat: chat.ID}
-	f.svc = wake.New(wake.Deps{Repo: New(db), Vault: vault, Stopped: f.stopped.Load, Local: local, Allowed: func(context.Context, uuid.UUID) error {
-		if f.revoked.Load() {
-			return core.ErrNotFound
-		}
-		return nil
-	}})
+	f := &fixture{T: t, repo: New(db), connection: row.ID, chat: register("Toko"), register: register, unheard: make(chan wake.Notice, 10)}
+	f.svc = wake.New(wake.Deps{Repo: f.repo, Vault: vault, Stopped: f.stopped.Load, Local: local,
+		Allowed: func(context.Context, uuid.UUID) error {
+			if f.revoked.Load() {
+				return core.ErrNotFound
+			}
+			return nil
+		},
+		Current: func(_ context.Context, n *wake.Notice) (bool, error) { return n.Status != "over", nil },
+		Ready: func(context.Context, time.Time) ([]wake.Notice, error) {
+			if list := f.lost.Load(); list != nil {
+				return *list, nil
+			}
+			return nil, nil
+		},
+		Unheard: func(_ context.Context, n *wake.Notice) { f.unheard <- *n }})
 	return f
 }
 
@@ -90,38 +126,153 @@ func (f *fixture) add(object uuid.UUID, status string) time.Time {
 	return at
 }
 
-func (f *fixture) take(wait string) (statuses string) {
+func (f *fixture) take(wait string) string { return f.takeFor(f.chat, wait) }
+
+// takeFor is a wait of a chat that begins now.
+func (f *fixture) takeFor(chat uuid.UUID, wait string) (statuses string) {
 	f.Helper()
-	list, err := f.svc.Take(f.Context(), f.chat, wait, func(n *wake.Notice) (bool, error) { return n.Status != "over", nil })
+	list, err := f.svc.Take(f.Context(), chat, wait, time.Now())
 	if err != nil {
 		f.Fatal(err)
 	}
 	for _, n := range list {
-		statuses += n.Status + " "
+		if statuses += n.Status; n.Again {
+			statuses += "(again)"
+		}
+		statuses += " "
 	}
 	return strings.TrimSpace(statuses)
 }
 
+// history returns what people see of the notices: their state and events, the newest first.
+func (f *fixture) history() (lines []string) {
+	f.Helper()
+	page, err := f.repo.Page(f.Context(), f.connection, &types.PaginationQuery{})
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, n := range page.Items {
+		entries, err := f.repo.History(f.Context(), []uuid.UUID{n.ID})
+		if err != nil {
+			f.Fatal(err)
+		}
+		line := n.ChatLabel + " " + n.Status + ":"
+		for _, e := range entries {
+			line += " " + strings.TrimSpace(e.Event+" "+e.Detail)
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+func (f *fixture) wantHistory(want ...string) {
+	f.Helper()
+	if got := f.history(); !slices.Equal(got, want) {
+		f.Errorf("the history is\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 func TestNotices(t *testing.T) {
-	f := setup(t, false)
-	one, two := core.NewID(), core.NewID()
-	f.add(one, "waiting_input")
-	at := f.add(one, "idle") // replaces the first
-	f.add(two, "over")
-	if got := f.take("a"); got != "idle" {
-		t.Errorf("the first wait got %q", got)
+	both(t, func(f *fixture) {
+		one, two := core.NewID(), core.NewID()
+		f.add(one, "waiting_input")
+		at := f.add(one, "idle") // replaces the first
+		f.add(two, "over")
+		before := time.Now()
+		if got := f.take("a"); got != "idle" {
+			f.Errorf("the first wait got %q", got)
+		}
+		if again := f.take("a"); again != "idle" {
+			f.Errorf("the same wait got %q", again)
+		}
+		// One that began before the answer was not made because the answer got lost.
+		if list, err := f.svc.Take(f.Context(), f.chat, "b", before); err != nil || len(list) != 0 {
+			f.Errorf("a wait at the same time got %v, %v", list, err)
+		}
+		if got := f.take("c"); got != "idle(again)" {
+			f.Errorf("after an answer that may be lost: %q", got)
+		}
+		if got := f.take("d"); got != "" {
+			f.Errorf("told a third time: %q", got)
+		}
+		// A run is reported again when its numbers change, and that is no news.
+		f.svc.Add(f.Context(), wake.Notice{ConnectionID: f.connection, ChatID: f.chat, About: wake.Agent, ObjectID: one, Title: "agent", Status: "idle", CreatedAt: at})
+		if got := f.take("e"); got != "" {
+			f.Errorf("the same state was told twice: %q", got)
+		}
+		f.add(one, "idle")
+		if got := f.take("f"); got != "idle" {
+			f.Errorf("the next turn: %q", got)
+		}
+		f.svc.Confirm(f.Context(), f.chat) // it did something else
+		if got := f.take("g"); got != "" {
+			f.Errorf("told again although the chat went on: %q", got)
+		}
+		f.wantHistory("Toko idle: taken", "Toko over:", "Toko idle: taken taken_again", "Toko waiting_input: over")
+	})
+}
+
+func TestMove(t *testing.T) {
+	both(t, func(f *fixture) {
+		one, two, three := core.NewID(), core.NewID(), core.NewID()
+		next := f.register("Toko lanjutan")
+		f.add(one, "idle")
+		f.svc.Move(f.Context(), one, f.connection, next)
+		if old, now := f.take("a"), f.takeFor(next, "b"); old != "" || now != "idle" {
+			f.Errorf("after the handover the old chat got %q, and the new one %q", old, now)
+		}
+		f.svc.Confirm(f.Context(), next)
+
+		// The new chat takes everything: what nobody has seen, and what may not have arrived.
+		f.add(two, "failed")
+		f.take("c")
+		f.add(three, "idle")
+		if err := f.svc.MoveAll(f.Context(), f.chat, f.connection, next); err != nil {
+			f.Fatal(err)
+		}
+		if old, now := f.take("d"), f.takeFor(next, "e"); old != "" || now != "failed idle" {
+			f.Errorf("after all was handed over the old chat got %q, and the new one %q", old, now)
+		}
+		f.wantHistory("Toko lanjutan idle: moved Toko taken", "Toko lanjutan failed: taken moved Toko taken", "Toko lanjutan idle: moved Toko taken")
+
+		f.svc.Confirm(f.Context(), next)
+
+		// The work went to another chat at the moment of the notice.
+		four := core.NewID()
+		at := f.add(four, "idle")
+		f.svc.Add(f.Context(), wake.Notice{ConnectionID: f.connection, ChatID: next, About: wake.Agent, ObjectID: four, Title: "agent", Status: "idle", CreatedAt: at})
+		if old, now := f.take("f"), f.takeFor(next, "g"); old != "" || now != "idle" {
+			f.Errorf("a late handover: the old chat got %q, and the new one %q", old, now)
+		}
+	})
+}
+
+// due makes everything due that waits to be sent, after the app took it this often.
+func (f *fixture) due(accepted int) {
+	f.Helper()
+	eventually(f.T, func() bool {
+		list, err := f.repo.Deliveries(f.Context(), 1)
+		return err == nil && len(list) == 1 && list[0].Accepted == accepted
+	})
+	list, err := f.repo.Deliveries(f.Context(), 100)
+	if err != nil {
+		f.Fatal(err)
 	}
-	if again, other := f.take("a"), f.take("b"); again != "idle" || other != "" {
-		t.Errorf("the same wait got %q, and another %q", again, other)
+	for _, d := range list {
+		d.NextAt = time.Now().Add(-time.Second)
+		if err := f.repo.SaveDelivery(f.Context(), &d); err != nil {
+			f.Fatal(err)
+		}
 	}
-	// A run is reported again when its numbers change, and that is no news.
-	f.svc.Add(f.Context(), wake.Notice{ConnectionID: f.connection, ChatID: f.chat, About: wake.Agent, ObjectID: one, Title: "agent", Status: "idle", CreatedAt: at})
-	if got := f.take("c"); got != "" {
-		t.Errorf("the same state was told twice: %q", got)
-	}
-	f.add(one, "idle")
-	if got := f.take("d"); got != "idle" {
-		t.Errorf("the next turn: %q", got)
+	f.svc.Move(f.Context(), core.NewID(), f.connection, f.chat) // nothing, but the service looks
+}
+
+func eventually(t *testing.T, ok func() bool) {
+	t.Helper()
+	for until := time.Now().Add(soon); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("it did not happen in time")
+		}
 	}
 }
 
@@ -239,7 +390,7 @@ func TestWebhook(t *testing.T) {
 
 	// A chat that takes the notice itself is not woken.
 	f.add(session, "failed")
-	if got := f.take("a"); got != "idle failed" && got != "failed" {
+	if got := f.take("a"); got != "failed" {
 		t.Errorf("took %q", got)
 	}
 	a.silent(t, soon)
@@ -311,5 +462,66 @@ func TestSubscribeRefuses(t *testing.T) {
 	}
 	if err := try(real, inside.URL, secret()); reason(err) != "connection_refused" {
 		t.Errorf("an address inside the network: %v", err)
+	}
+}
+
+// TestReminder has an app that takes the events, and a chat that does nothing with them.
+func TestReminder(t *testing.T) {
+	f, a := setup(t, true), newApp(t)
+	key := secret()
+	f.add(core.NewID(), "idle") // before the chat subscribes
+	f.subscribe(a.URL, key)
+	a.next(t, soon, key)
+	f.svc.Start(f.Context())
+	first, _ := a.next(t, soon, key)
+	f.due(1)
+	if again, _ := a.next(t, soon, key); again == first || !strings.HasPrefix(again, first) {
+		t.Errorf("sent again as %s after %s", again, first)
+	}
+	select {
+	case n := <-f.unheard:
+		t.Errorf("a person heard too early of %v", n)
+	default:
+	}
+	f.due(2)
+	select {
+	case n := <-f.unheard:
+		if n.ChatID != f.chat {
+			t.Errorf("a person heard of %v", n)
+		}
+	case <-time.After(soon):
+		t.Error("nobody heard of it")
+	}
+	a.silent(t, time.Second)
+	if got := f.take("a"); got != "idle" {
+		t.Errorf("the chat can no longer ask for it: %q", got)
+	}
+
+	// A chat that does something has woken up.
+	f.add(core.NewID(), "idle")
+	a.next(t, soon, key)
+	eventually(t, func() bool {
+		list, err := f.repo.Deliveries(t.Context(), 1)
+		return err == nil && len(list) == 1 && list[0].Accepted == 1
+	})
+	f.svc.Confirm(t.Context(), f.chat)
+	if list, err := f.repo.Deliveries(t.Context(), 1); err != nil || len(list) != 0 {
+		t.Errorf("still to send: %v %v", list, err)
+	}
+}
+
+// TestLost has notices that were not stored when it happened.
+func TestLost(t *testing.T) {
+	f := setup(t, false)
+	known, lost := core.NewID(), core.NewID()
+	at := f.add(known, "idle")
+	n := wake.Notice{ConnectionID: f.connection, ChatID: f.chat, About: wake.Agent, ObjectID: known, Title: "agent", Status: "idle", CreatedAt: at}
+	other, over := n, n
+	other.ObjectID, other.Status, over.ObjectID, over.Status = lost, "failed", core.NewID(), "over"
+	f.lost.Store(&[]wake.Notice{n, other, over})
+	f.svc.Start(t.Context())
+	eventually(t, func() bool { return len(f.history()) > 1 })
+	if got := f.take("a"); got != "idle failed" && got != "failed idle" {
+		t.Errorf("the chat got %q", got)
 	}
 }

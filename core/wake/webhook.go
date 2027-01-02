@@ -42,9 +42,16 @@ const (
 	maxTTL     = 30 * 24 * time.Hour
 )
 
-// retries are the waits after a failed attempt. After the last one the notice is no longer
-// sent; the chat still finds it when it asks.
-var retries = []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute, 10 * time.Minute}
+// retries are the waits after a failed attempt, for about a day. After the last one the
+// notice is no longer sent; the chat still finds it when it asks.
+var retries = []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute, 10 * time.Minute, time.Hour, 3 * time.Hour, 8 * time.Hour, 12 * time.Hour}
+
+// tellAfter is the failed attempt at which a person hears that the app cannot be reached.
+const tellAfter = 5
+
+// reminders are how long a chat has to do something after its app took a delivery. After
+// the first it is sent once more, and after the last a person is told.
+var reminders = []time.Duration{15 * time.Minute, time.Hour}
 
 // Errors of a subscription that the app can do something about.
 var (
@@ -97,12 +104,13 @@ func (s *Service) Subscribe(ctx context.Context, connectionID, chatID uuid.UUID,
 	}
 	now := time.Now()
 	sub := &Subscription{ID: SubscriptionID(connectionID, chatID, address), ConnectionID: connectionID, ChatID: chatID, URL: address, CreatedAt: now}
-	known := false
+	known, isNew := false, true
 	old, err := s.Repo.Subscription(ctx, sub.ID)
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return nil, err
 	}
 	if err == nil && !old.expired(now) {
+		isNew = false
 		before, err := s.Vault.Open(label(old.ID), old.Secret)
 		if err != nil {
 			return nil, err
@@ -124,7 +132,9 @@ func (s *Service) Subscribe(ctx context.Context, connectionID, chatID uuid.UUID,
 		until := now.Add(*ttl)
 		sub.ExpiresAt = &until
 	}
-	return sub, s.Repo.SaveSubscription(ctx, sub)
+	err = s.Repo.SaveSubscription(ctx, sub, isNew)
+	s.news()
+	return sub, err
 }
 
 // Unsubscribe ends a subscription, or returns core.ErrNotFound.
@@ -205,11 +215,12 @@ type Data struct {
 	TaskID       *uuid.UUID `json:"task_id,omitempty"`
 	SessionID    *uuid.UUID `json:"session_id,omitempty"`
 	WhatNext     string     `json:"what_next"`
+	Again        bool       `json:"told_before,omitempty"`
 }
 
 // Data returns what is known of the notice.
 func (n *Notice) Data(next string) Data {
-	d := Data{ControllerID: n.ChatID, About: n.About, Status: n.Status, Title: n.Title, WhatNext: next}
+	d := Data{ControllerID: n.ChatID, About: n.About, Status: n.Status, Title: n.Title, WhatNext: next, Again: n.Again}
 	switch n.About {
 	case TaskList:
 		d.TaskListID = &n.ObjectID
@@ -272,8 +283,16 @@ func (s *Service) attempt(ctx context.Context, d *Delivery) error {
 		return err
 	}
 	now := time.Now()
-	if sub.expired(now) || s.Allowed(ctx, sub.ConnectionID) != nil {
+	if s.Allowed(ctx, sub.ConnectionID) != nil {
 		return s.Repo.DeleteDelivery(ctx, d.ID)
+	}
+	if current, err := s.Current(ctx, n); err != nil {
+		return err
+	} else if !current {
+		return s.Repo.End(ctx, n.ID)
+	}
+	if sub.expired(now) || d.Accepted >= len(reminders) {
+		return s.giveUp(ctx, n, d)
 	}
 	raw, err := s.Vault.Open(label(sub.ID), sub.Secret)
 	if err != nil {
@@ -287,6 +306,9 @@ func (s *Service) attempt(ctx context.Context, d *Delivery) error {
 		keys = append(keys, raw)
 	}
 	id := "evt_" + d.ID.String()
+	if d.Accepted > 0 { // the app drops an event that it had already
+		id += "_" + strconv.Itoa(d.Accepted+1)
+	}
 	body, err := json.Marshal(map[string]any{"eventId": id, "name": Event, "timestamp": n.CreatedAt.UTC().Format(time.RFC3339Nano), "cursor": nil,
 		"data": n.Data("Call wait_for_work with this controller_id. It returns everything that is ready and says what each asks of you.")})
 	if err != nil {
@@ -311,16 +333,24 @@ func (s *Service) attempt(ctx context.Context, d *Delivery) error {
 		if err := s.Repo.Sent(ctx, sub.ID, nil, &now); err != nil {
 			return err
 		}
-		return s.Repo.DeleteDelivery(ctx, d.ID)
+		s.log(ctx, n.ID, Sent, "")
+		d.NextAt = time.Now().Add(reminders[d.Accepted])
+		d.Accepted++
+		d.Attempts = 0
+		return s.Repo.SaveDelivery(ctx, d)
 	}
 	slog.Warn("An app did not take a notice", "subscription_id", sub.ID, "problem", problem, "attempt", d.Attempts+1)
 	if err := s.Repo.Sent(ctx, sub.ID, &problem, sub.DeliveredAt); err != nil {
 		return err
 	}
+	s.log(ctx, n.ID, NotSent, problem)
 	if !again || d.Attempts >= len(retries) {
-		return s.Repo.DeleteDelivery(ctx, d.ID)
+		return s.giveUp(ctx, n, d)
 	}
 	d.NextAt = time.Now().Add(retries[d.Attempts])
 	d.Attempts++
+	if d.Attempts == tellAfter {
+		s.tell(ctx, n)
+	}
 	return s.Repo.SaveDelivery(ctx, d)
 }

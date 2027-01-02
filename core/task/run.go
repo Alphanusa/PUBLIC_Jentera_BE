@@ -218,7 +218,7 @@ func (s *Service) advance(ctx context.Context, l *ListRecord) error {
 func same[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
 
 func (s *Service) notify(ctx context.Context, l *ListRecord, t *Record) {
-	if t != nil && t.Status != WaitingInput && t.Status != WaitingLogin && t.Status != Failed && t.Status != Review {
+	if t != nil && !t.Needs() {
 		return
 	}
 	if grant, err := s.Connections.Look(ctx, l.ConnectionID); err == nil {
@@ -439,7 +439,11 @@ func (s *Service) start(ctx context.Context, t Record, g *connection.Grant, acco
 			case now.Status == Running && err == nil:
 			case now.Status == Running:
 				s.refused(now, err)
-				s.notify(ctx, l, now)
+				if err := s.Repo.SaveTask(ctx, now); err != nil {
+					return err
+				}
+				s.notify(s.ctx, l, now) // ctx acts for the chat, which knows nothing of it
+				return nil
 			case session != nil: // cancelled meanwhile
 				s.end(ctx, session.ID)
 			}
@@ -642,12 +646,18 @@ func (s *Service) check(ctx context.Context, t *Record, g *connection.Grant) err
 
 // await follows the command that checks a task, and stores what comes of it.
 func (s *Service) await(id, listID uuid.UUID, job *action.Job) {
-	change := func(f func(l *ListRecord, t *Record)) {
+	change := func(set func(t *Record)) {
 		err := s.change(s.ctx, listID, func(l *ListRecord, tasks []Record) error {
 			for i := range tasks {
 				if t := &tasks[i]; t.ID == id && t.Status == Checking && s.checks[id] == job {
-					f(l, t)
-					return s.Repo.SaveTask(s.ctx, t)
+					set(t)
+					if err := s.Repo.SaveTask(s.ctx, t); err != nil {
+						return err
+					}
+					if t.Status != Checking {
+						s.notify(s.ctx, l, t)
+					}
+					return nil
 				}
 			}
 			return nil
@@ -661,10 +671,10 @@ func (s *Service) await(id, listID uuid.UUID, job *action.Job) {
 	case <-job.Done:
 	case <-s.ctx.Done():
 	case <-time.After(noTurn):
-		change(func(_ *ListRecord, t *Record) { t.WaitingFor = text(ForHeavy) })
+		change(func(t *Record) { t.WaitingFor = text(ForHeavy) })
 		select {
 		case <-job.Begun:
-			change(func(_ *ListRecord, t *Record) { t.WaitingFor = nil })
+			change(func(t *Record) { t.WaitingFor = nil })
 		case <-job.Done:
 		case <-s.ctx.Done():
 		}
@@ -674,10 +684,7 @@ func (s *Service) await(id, listID uuid.UUID, job *action.Job) {
 	case <-s.ctx.Done(): // the next start goes on, or says that it is not certain
 		return
 	}
-	change(func(l *ListRecord, t *Record) {
-		s.result(t, job)
-		s.notify(s.ctx, l, t)
-	})
+	change(func(t *Record) { s.result(t, job) })
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.checks[id] == job {

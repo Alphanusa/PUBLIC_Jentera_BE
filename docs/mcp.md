@@ -255,9 +255,30 @@ Yang menjadi kabar:
 | Claude Code, dan aplikasi lain dengan **MCP Tasks** | Panggilan `wait_for_work` menjadi task di latar belakang. Aplikasinya bertanya sendiri setiap 10 detik, dan melanjutkan chat saat ada kabar |
 | Aplikasi lain | `wait_for_work` menunggu paling lama 20 detik, lalu menyuruh AI mengakhiri gilirannya. Setelah itu user mendapat notifikasi, dan `wait_for_work` berikutnya mengembalikan kabar yang terlewat |
 
-- Setiap kabar diberikan satu kali, lewat jalur mana pun yang lebih dulu. Kabar lama tentang tugas atau agent yang sama diganti yang baru, dan kabar yang sudah tidak berlaku tidak diberikan. Kabar yang tidak pernah diambil dihapus setelah 30 hari.
+- Kabar lama tentang tugas atau agent yang sama diganti yang baru, dan kabar yang sudah tidak berlaku tidak diberikan. Kabar dan riwayatnya dihapus setelah 30 hari.
 - Notifikasi ke HP tetap dikirim, supaya user tahu walaupun aplikasinya tidak melanjutkan chat.
 - Stop darurat menahan semua kabar sampai user melanjutkan AI. Memutuskan koneksi menghapus langganannya.
+
+### Supaya kabar tidak hilang
+
+| Yang bisa terjadi | Yang dilakukan Jentera |
+|---|---|
+| Jentera atau databasenya berhenti tepat saat agent selesai | Setiap 5 menit, dan saat mulai, mencocokkan keadaan agent dan tugas selama 24 jam terakhir dengan kabarnya, lalu membuat yang belum ada |
+| Aplikasi chat tidak bisa dihubungi | Mengirim ulang selama sekitar satu hari. Kalau aplikasinya memperpanjang langganan, kiriman yang gagal langsung dicoba lagi |
+| Aplikasi menerima kiriman, tetapi chat-nya tidak berbuat apa-apa | Mengirim sekali lagi setelah 15 menit, dengan ID event baru |
+| Jawaban `wait_for_work` hilang di jalan | `wait_for_work` berikutnya memberikan kabar yang sama sekali lagi, dengan `told_before: true`, kecuali chat itu sudah memakai tool lain setelahnya |
+| Chat baru berlangganan setelah kabarnya ada | Langsung mengirim kabar yang masih menunggu |
+| Semua itu tidak berhasil | Memberi tahu pemilik koneksi lewat notifikasi, paling sering satu kali per jam untuk setiap chat |
+
+Halaman Koneksi memperlihatkan riwayat setiap kabar: kapan dikirim, gagal, diambil, atau dipindah.
+
+### Chat lain yang melanjutkan
+
+Kabar mengikuti chat yang memimpin pekerjaannya sekarang, bukan chat yang memulainya.
+
+- `request_handover` dengan `session_id` memindahkan satu terminal beserta kabar agent-nya, juga ke chat dari koneksi lain setelah user setuju.
+- `request_handover` dengan `from_controller_id` memindahkan semua pekerjaan chat sebelumnya di koneksi yang sama: terminal, agent, daftar tugas, dan kabar yang belum sampai. User yang sedang memegang kendali sebuah terminal tetap memegangnya.
+- Daftar tugas tidak bisa pindah ke koneksi lain, karena izinnya mengikuti koneksi yang membuatnya.
 
 ### Menyalakannya di ChatGPT
 
@@ -276,7 +297,7 @@ Claude Code 2.1.304 atau yang lebih baru memakai MCP Tasks tanpa pengaturan. Min
 - Alamatnya harus `https` di internet. Alamat di jaringan sendiri ditolak dan redirect tidak diikuti, jadi langganan tidak bisa dipakai untuk membuka layanan di dalam jaringan.
 - Alamat atau secret baru harus menjawab sebuah tantangan dulu. Setelah secret diganti, yang lama ikut menandatangani selama 10 menit.
 - Isinya hanya jenis, judul, status, dan ID. Hasil pekerjaan dibaca chat itu sendiri dengan izin koneksinya. Tanda tangannya mengikuti Standard Webhooks, dan secret-nya disimpan terenkripsi dengan `SECRET_KEY`.
-- Kiriman yang gagal diulang setelah 5 detik, 30 detik, 2 menit, dan 10 menit dengan ID event yang sama. Setelah itu kabarnya tetap menunggu di `wait_for_work`.
+- Kiriman yang gagal diulang dengan ID event yang sama setelah 5 detik, 30 detik, 2 menit, 10 menit, 1 jam, 3 jam, 8 jam, dan 12 jam. Setelah kegagalan kelima, yaitu sekitar 13 menit, user diberi tahu. Sesudah yang terakhir, kabarnya tetap menunggu di `wait_for_work`.
 - Langganan berlaku 24 jam kalau aplikasinya tidak meminta waktu lain, paling lama 30 hari, atau tanpa batas kalau diminta begitu. Aplikasi memperpanjangnya sendiri.
 
 ## Login koneksi
