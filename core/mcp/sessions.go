@@ -59,11 +59,12 @@ type sessionView struct {
 
 // agentRef is the agent of a session in short; get_agent_status has the rest.
 type agentRef struct {
-	Provider string    `json:"provider"`
-	Account  core.Ref  `json:"account"`
-	Model    string    `json:"model"`
-	State    string    `json:"state"`
-	Task     *core.Ref `json:"task,omitempty"`
+	Provider string      `json:"provider"`
+	Account  core.Ref    `json:"account"`
+	Model    string      `json:"model"`
+	State    string      `json:"state"`
+	Task     *core.Ref   `json:"task,omitempty"`
+	Results  []ai.Result `json:"results,omitempty"`
 }
 
 func (s *Server) viewSession(c *call, v *terminal.Session) sessionView {
@@ -73,7 +74,7 @@ func (s *Server) viewSession(c *call, v *terminal.Session) sessionView {
 		view.Project = &v.Project.Name
 	}
 	if r, ok := v.Agent.(*ai.Run); ok {
-		view.Agent = &agentRef{r.Provider, r.Account, r.Model, r.State, r.Task}
+		view.Agent = &agentRef{r.Provider, r.Account, r.Model, r.State, r.Task, r.Results}
 	}
 	if h := v.Control.Holder; h != nil {
 		view.Control = holder{Kind: *v.Control.Kind, Name: h.Name, You: c.chat != nil && h.ID == c.chat.ID}

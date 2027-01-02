@@ -21,6 +21,7 @@ What a worker knows: its prompt and the files in its folder, and nothing of this
 - how to check that it is right;
 - whether to commit, push, or open a pull request;
 - what to report.
+A worker lists its commits, pull requests, files, and tests at the end of its report. You see them as results in get_agent_status, get_task, and get_work_context. The worker of a task gets those of the tasks in its depends_on. One that you start with start_agent gets nothing, so write in its prompt which results it needs. They are what the worker says: check them too.
 
 What a worker can do: read and change files, run commands, tests, and git, and use the MCP servers that you gave it. Root only when a person allows it. It can also propose a skill. Its report then begins with what Jentera did with that: tell the user, who approves it in Jentera, or send the worker what was wrong.
 What it cannot do: ask the user, see this chat, start other workers, or approve anything. When it needs a decision it ends its turn with a question. Answer it, or ask the user.

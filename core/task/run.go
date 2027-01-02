@@ -353,9 +353,45 @@ func acting(ctx context.Context, l *ListRecord, g *connection.Grant) context.Con
 	return core.WithVia(ctx, core.Via{Connection: g.Ref(), Chat: &core.Ref{ID: l.ChatID, Name: l.ChatLabel}, Activity: l.ActivityID})
 }
 
-// prompt is what the agent of the next attempt reads. A conversation that goes on knows
-// the task already.
-func (t *Record) prompt() string {
+// before tells the agent of a task what the agents before it left behind: those of the
+// tasks that it waited for, and of its own earlier attempts.
+func (s *Service) before(ctx context.Context, t *Record) (string, error) {
+	tasks, err := s.Repo.Tasks(ctx, []uuid.UUID{t.ListID})
+	if err != nil {
+		return "", err
+	}
+	runs, err := s.AI.OfTasks(ctx, append([]uuid.UUID{t.ID}, t.DependsOn...))
+	if err != nil {
+		return "", err
+	}
+	text := ""
+	for i := range tasks {
+		from := &tasks[i]
+		results := ai.Results(ofTask(runs, from.ID))
+		if len(results) == 0 {
+			continue
+		}
+		name := "Tugas \"" + from.Title + "\""
+		if from.ID == t.ID {
+			name = "Percobaan sebelumnya dari tugas ini"
+		}
+		text += "\n\n" + name + ", di server " + from.ServerName + ", folder " + from.WorkingDirectory
+		if from.Branch != nil {
+			text += ", branch " + *from.Branch
+		}
+		for _, r := range results {
+			text += "\n- " + r.Kind + ": " + r.Text
+		}
+	}
+	if text == "" {
+		return "", nil
+	}
+	return "Hasil dari agent sebelumnya, menurut laporannya sendiri. Periksa dulu yang kamu pakai." + text, nil
+}
+
+// prompt is what the agent of the next attempt reads, with the text of before. A
+// conversation that goes on knows the task already.
+func (t *Record) prompt(before string) string {
 	if t.Conversation != "" {
 		if t.Note != "" {
 			return t.Note
@@ -371,6 +407,9 @@ func (t *Record) prompt() string {
 	}
 	if t.Criteria != "" {
 		parts = append(parts, "Selesai kalau:\n"+t.Criteria)
+	}
+	if before != "" {
+		parts = append(parts, before)
 	}
 	if t.Note != "" {
 		parts = append(parts, "Dari percobaan sebelumnya:\n"+t.Note)
@@ -409,16 +448,21 @@ func (s *Service) start(ctx context.Context, t Record, g *connection.Grant, acco
 	}
 	var session *terminal.Session
 	var skills []ai.Skill
-	mcps, err := s.MCPs(ctx, g, ids)
+	before, err := s.before(ctx, &t)
+	prompt := t.prompt(before)
+	var mcps []ai.MCP
+	if err == nil {
+		mcps, err = s.MCPs(ctx, g, ids)
+	}
 	if err == nil {
 		skills, err = s.Skills(ctx, g.Connection.OwnerID, t.Skills)
 	}
 	if err == nil {
 		session, err = s.AI.Run(ctx, viewer(g), ai.StartInput{ServerID: t.ServerID, AccountID: account, Model: t.Model, Effort: effort, Name: t.Title, Purpose: "Tugas: " + t.Title,
-			Folder: t.WorkingDirectory, Prompt: t.prompt(), Cols: 120, Rows: 40, Task: &core.Ref{ID: t.ID, Name: t.Title}, Resume: t.Conversation,
+			Folder: t.WorkingDirectory, Prompt: prompt, Cols: 120, Rows: 40, Task: &core.Ref{ID: t.ID, Name: t.Title}, Resume: t.Conversation,
 			Approved: t.ApprovedAccountID != nil && *t.ApprovedAccountID == account, MCPs: mcps, Skills: skills})
 	}
-	entry := action.Entry{Kind: action.KindPrompt, Server: &core.Ref{ID: t.ServerID, Name: t.ServerName}, Content: t.prompt(), Purpose: "Tugas: " + t.Title}
+	entry := action.Entry{Kind: action.KindPrompt, Server: &core.Ref{ID: t.ServerID, Name: t.ServerName}, Content: prompt, Purpose: "Tugas: " + t.Title}
 	if session != nil {
 		entry.Session = &core.Ref{ID: session.ID, Name: session.Name}
 	}

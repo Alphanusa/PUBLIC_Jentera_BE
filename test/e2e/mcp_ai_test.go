@@ -550,8 +550,18 @@ func TestMCPTasks(t *testing.T) {
 	if ran := admin.ok("GET", "/v1/audit?action=command.run&activity_id="+doing[0]["id"].(string), nil).list(t); len(ran) != 1 {
 		t.Errorf("the check is recorded as %v", ran)
 	}
-	if check := last["check"].(object); last["status"] != "done" || check["exit_code"] != 0.0 || !strings.Contains(check["output"].(string), "b/hasil.txt") || last["summary"] != "Selesai: gabungkan" || last["usage"] == nil {
+	if check := last["check"].(object); last["status"] != "done" || check["exit_code"] != 0.0 || !strings.Contains(check["output"].(string), "b/hasil.txt") || !strings.HasPrefix(last["summary"].(string), "Selesai: gabungkan") || last["usage"] == nil {
 		t.Errorf("the last task = %v", last)
+	}
+	// What an agent lists is kept, and the agent of the next task is told.
+	wrote := a.use("get_task", object{"task_id": admin.tasks(list)["web"]["id"]})["results"].([]any)
+	if len(wrote) != 2 || wrote[0].(object)["kind"] != "file" || wrote[0].(object)["text"] != "/tmp/kerja/b/hasil.txt isi uji" || len(last["results"].([]any)) != 0 {
+		t.Errorf("results = %v, and of the last task %v", wrote, last["results"])
+	}
+	for _, folder := range []string{"a", "b"} {
+		if !strings.Contains(last["summary"].(string), "folder /tmp/kerja/"+folder+"- file: /tmp/kerja/"+folder+"/hasil.txt isi uji- test: ") {
+			t.Errorf("the last task was not told of %s: %v", folder, last["summary"])
+		}
 	}
 	if o := a.use("wait_for_tasks", object{"task_list_id": list, "revision": revision, "seconds": 1}); o["changed"] != false || o["tasks"] != nil {
 		t.Errorf("without a change: %v", o)

@@ -164,7 +164,7 @@ func (s *Service) advance(r *RunRecord, news []byte, conn *server.Conn) {
 	if turned && r.Problem == nil { // after a turn that was stopped, a skill may be half written
 		s.takeSkills(conn, r)
 	}
-	if err := s.repo.UpdateRun(s.ctx, r, "state", "state_at", "model_used", "conversation", "message", "problem", "turns", "input_tokens", "output_tokens", "cached_tokens",
+	if err := s.repo.UpdateRun(s.ctx, r, "state", "state_at", "model_used", "conversation", "message", "results", "problem", "turns", "input_tokens", "output_tokens", "cached_tokens",
 		"cost_usd", "measured_at", "read_bytes", "exit_code", "ended_at"); err != nil {
 		slog.Error("Storing a run failed", "error", err)
 		return

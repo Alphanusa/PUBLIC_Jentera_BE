@@ -175,7 +175,8 @@ type RunRecord struct {
 	MCPTokenHash  []byte     `gorm:"column:mcp_token_hash"`       // of the token that opens them while it runs
 	Conversation  string     // the program's own id of the conversation
 	Folder        string
-	Message       string // the last thing the agent said
+	Message       string   // the last thing the agent said
+	Results       []Result `gorm:"serializer:json"` // that it listed, the last time it did
 	Problem       *string
 	Turns         int // that ended
 	InputTokens   *int64

@@ -3890,7 +3890,7 @@ components:
       enum: [queued, running, waiting_input, waiting_login, checking, review, done, failed, cancelled]
     Task:
       type: object
-      required: [id, list_id, title, instructions, criteria, check_command, server, working_directory, branch, provider, account, account_reason, backup_account, model, model_used, model_reason, effort, mcps, skills, max_minutes, depends_on, status, waiting_for, attempt, session, summary, links, error, check, usage, position, started_at, ended_at, created_at]
+      required: [id, list_id, title, instructions, criteria, check_command, server, working_directory, branch, provider, account, account_reason, backup_account, model, model_used, model_reason, effort, mcps, skills, max_minutes, depends_on, status, waiting_for, attempt, session, summary, links, results, error, check, usage, position, started_at, ended_at, created_at]
       properties:
         id: { type: string, format: uuid }
         list_id: { type: string, format: uuid }
@@ -3930,6 +3930,10 @@ components:
           oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }]
         summary: { type: string, description: "Hasil. Pesan terakhir agent, atau ringkasan dari AI yang memeriksanya." }
         links: { type: array, items: { type: string }, description: Misalnya link pull request }
+        results:
+          type: array
+          items: { $ref: "#/components/schemas/AIResult" }
+          description: "Hasil kerja yang dicatat agent, dari percobaan terakhir yang mencatatnya. Agent di tugas berikutnya ikut menerimanya."
         error: { type: [string, "null"], description: Kalimat untuk ditampilkan }
         check:
           description: Hasil command pemeriksaan terakhir
@@ -4098,9 +4102,20 @@ components:
           description: Pemakaian lewat Jentera dalam 24 jam terakhir. null berarti tidak tersedia.
           oneOf: [{ $ref: "#/components/schemas/AIUsage" }, { type: "null" }]
         created_at: { type: string, format: date-time }
+    AIResult:
+      type: object
+      description: Satu hasil kerja menurut laporan agent sendiri. Jentera tidak memeriksanya.
+      required: [kind, text]
+      properties:
+        kind: { type: string, enum: [commit, pr, file, test] }
+        text:
+          type: string
+          description: |
+            `commit` hash lalu keterangan, `pr` hanya alamat `http` atau `https`, `file` path lalu keterangan, `test` command
+            lalu hasilnya. Paling banyak 300 karakter.
     AIRun:
       type: object
-      required: [id, session, server, provider, account, model, model_used, effort, state, chat, task, mcps, started_by, usage, started_at, ended_at]
+      required: [id, session, server, provider, account, model, model_used, effort, state, chat, task, mcps, results, started_by, usage, started_at, ended_at]
       properties:
         id: { type: string, format: uuid }
         session: { $ref: "#/components/schemas/Ref" }
@@ -4120,6 +4135,7 @@ components:
         chat: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         task: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         mcps: { type: array, items: { $ref: "#/components/schemas/Ref" }, description: MCP dari pusat MCP yang boleh dipakai agent ini }
+        results: { type: array, items: { $ref: "#/components/schemas/AIResult" }, description: Hasil kerja yang dicatat agent }
         started_by: { $ref: "#/components/schemas/Ref" }
         usage: { oneOf: [{ $ref: "#/components/schemas/AIUsage" }, { type: "null" }] }
         started_at: { type: string, format: date-time }

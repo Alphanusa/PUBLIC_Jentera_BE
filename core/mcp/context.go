@@ -199,7 +199,7 @@ func (s *Server) addContext() {
 			return map[string]any{"projects": projects}, nil
 		})
 
-	add(s, tool{name: "get_work_context", title: "Earlier work", about: "What was done before: the summaries of the chats of the same project (a long one is cut and ends with …; get_controller with its controller_id has all of it), the running and recent sessions with their folders, and recent task lists. Read it at the start of a chat that continues something.", reads: true},
+	add(s, tool{name: "get_work_context", title: "Earlier work", about: "What was done before: the summaries of the chats of the same project (a long one is cut and ends with …; get_controller with its controller_id has all of it), the running and recent sessions with their folders, and recent task lists, with the commits, pull requests, files, and tests that their agents listed. Read it at the start of a chat that continues something.", reads: true},
 		func(ctx context.Context, c *call, _ controller) (any, error) {
 			chats, err := s.Connections.Chats(ctx, c.Grant)
 			if err != nil {

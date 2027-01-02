@@ -197,7 +197,7 @@ func (f *fixture) agent(ctx context.Context, servers ...*mcphub.Server) (*ai.Run
 	via, token := core.ViaFrom(ctx), core.RandomToken()
 	run := &ai.RunRecord{ID: core.NewID(), SessionID: ptr(core.NewID()), SessionName: "Navbar", ServerID: core.NewID(), ServerName: "dev", Provider: ai.Codex, AccountID: core.NewID(), AccountLabel: "a",
 		State: ai.Working, StateAt: time.Now(), ConnectionID: &via.Connection.ID, ChatID: &via.Chat.ID, ChatName: &via.Chat.Name, StartedByID: f.user.ID, StartedByName: f.user.Name,
-		ActivityID: via.Activity, MCPTokenHash: core.HashToken(token), StartedAt: time.Now()}
+		ActivityID: via.Activity, MCPTokenHash: core.HashToken(token), Results: []ai.Result{}, StartedAt: time.Now()}
 	for _, m := range servers {
 		run.MCPs = append(run.MCPs, core.Ref{ID: m.ID, Name: m.Name})
 	}
