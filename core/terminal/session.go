@@ -56,6 +56,7 @@ type Service struct {
 	agents  func(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]any, error)
 	halting func(ctx context.Context)
 	ended   func(ctx context.Context, id uuid.UUID)
+	handed  func(ctx context.Context, id, connectionID, chatID uuid.UUID)
 }
 
 func New(repo Repository, servers Servers, audit *audit.Service, events *core.Events, recordings *recording.Service, maxPerServer int) *Service {
@@ -378,9 +379,24 @@ func (s *Service) Take(ctx context.Context, id uuid.UUID, note string) (*Session
 	return s.control(ctx, id, "session.control_take", note, func(row *Record, user core.Ref) { row.hold(ControlUser, user) })
 }
 
+// OnHandover sets what is told of a session that now belongs to another chat.
+func (s *Service) OnHandover(f func(ctx context.Context, id, connectionID, chatID uuid.UUID)) {
+	s.handed = f
+}
+
 // Handover gives the session and control of it to a chat. The caller has checked that it
 // may have both.
 func (s *Service) Handover(ctx context.Context, id uuid.UUID, chatID uuid.UUID) error {
+	return s.hand(ctx, id, chatID, false)
+}
+
+// Inherit gives the session to a chat that goes on in place of the one before. A user who
+// holds control keeps it, and gives it to the new chat.
+func (s *Service) Inherit(ctx context.Context, id uuid.UUID, chatID uuid.UUID) error {
+	return s.hand(ctx, id, chatID, true)
+}
+
+func (s *Service) hand(ctx context.Context, id uuid.UUID, chatID uuid.UUID, keepUser bool) error {
 	t, err := s.Terminal(ctx, id)
 	if err != nil {
 		return err
@@ -404,7 +420,13 @@ func (s *Service) Handover(ctx context.Context, id uuid.UUID, chatID uuid.UUID) 
 	if err != nil {
 		return err
 	}
-	if err := t.update(ctx, func(row *Record) error { row.Names = stored.Names; row.release(); return nil }); err != nil {
+	if err := t.update(ctx, func(row *Record) error {
+		row.Names = stored.Names
+		if !keepUser || !row.ControlLocal && (row.ControlKind == nil || *row.ControlKind == ControlAI) {
+			row.release()
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	details := map[string]any{"to": core.RefOf(stored.ChatID, stored.Names.ChatLabel)}
@@ -412,6 +434,9 @@ func (s *Service) Handover(ctx context.Context, id uuid.UUID, chatID uuid.UUID) 
 		details["from"] = from
 	}
 	s.audit.Record(ctx, audit.Entry{Action: "session.handover", Server: t.server(), Session: t.ref(), Details: details})
+	if s.handed != nil && stored.Names.ChatConnectionID != nil {
+		s.handed(ctx, id, *stored.Names.ChatConnectionID, chatID)
+	}
 	return nil
 }
 

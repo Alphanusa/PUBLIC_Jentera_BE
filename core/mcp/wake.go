@@ -158,38 +158,12 @@ func (s *Server) running(ctx context.Context, chat uuid.UUID) (int, error) {
 	return count, err
 }
 
-// current reports whether a notice still says how things are.
-func (s *Server) current(ctx context.Context, n *wake.Notice) (bool, error) {
-	status := ""
-	var err error
-	switch n.About {
-	case wake.TaskList:
-		var l *task.ListRecord
-		if l, err = s.Tasks.Repo.List(ctx, n.ObjectID); err == nil {
-			status = l.Status
-		}
-	case wake.Task:
-		var t *task.Record
-		if t, err = s.Tasks.Repo.Task(ctx, n.ObjectID); err == nil {
-			status = t.Status
-		}
-	case wake.Agent:
-		var r *ai.RunRecord
-		if r, err = s.AI.OfSession(ctx, n.ObjectID); err == nil {
-			status = r.State
-		}
-	}
-	if errors.Is(err, core.ErrNotFound) {
-		return false, nil
-	}
-	return status == n.Status, err
-}
-
 // work returns what is ready for a chat.
 func (s *Server) work(ctx context.Context, chat uuid.UUID, wait string) (*work, error) {
 	if err := s.Emergency.Check(); err != nil {
 		return nil, err
 	}
+	_, began, _ := parseWait(wait)
 	var running int
 	var notices []wake.Notice
 	for last := false; ; last = true {
@@ -197,7 +171,7 @@ func (s *Server) work(ctx context.Context, chat uuid.UUID, wait string) (*work, 
 		if running, err = s.running(ctx, chat); err != nil {
 			return nil, err
 		}
-		notices, err = s.Wake.Take(ctx, chat, wait, func(n *wake.Notice) (bool, error) { return s.current(ctx, n) })
+		notices, err = s.Wake.Take(ctx, chat, wait, began)
 		if err != nil {
 			return nil, err
 		}
@@ -211,8 +185,9 @@ func (s *Server) work(ctx context.Context, chat uuid.UUID, wait string) (*work, 
 			return nil, ctx.Err()
 		}
 	}
-	w := &work{Ready: []wake.Data{}, Running: running}
+	w, again := &work{Ready: []wake.Data{}, Running: running}, false
 	for i := range notices {
+		again = again || notices[i].Again
 		w.Ready = append(w.Ready, notices[i].Data(whatNext(&notices[i])))
 	}
 	switch {
@@ -225,13 +200,16 @@ func (s *Server) work(ctx context.Context, chat uuid.UUID, wait string) (*work, 
 	default:
 		w.Next = "Do what each asks of you. Nothing else is running."
 	}
+	if again {
+		w.Next += " You got those with told_before once already, and did nothing after that, so the answer may have been lost. Leave out what you dealt with."
+	}
 	return w, nil
 }
 
 func (s *Server) addWake() {
 	s.sdk.AddReceivingMiddleware(s.extend)
 
-	add(s, tool{name: waitTool, title: "Wait for work", about: "Waits until something that this chat started is ready for it: an agent of start_agent ended its turn, failed, or asks something, a task needs you, or a task list is over. Returns each of these once, with what it asks of you, also when it became ready while this chat was away. " +
+	add(s, tool{name: waitTool, title: "Wait for work", about: "Waits until something that this chat started is ready for it: an agent of start_agent ended its turn, failed, or asks something, a task needs you, or a task list is over. Returns each of these with what it asks of you, also when it became ready while this chat was away. " +
 		"In an app that supports MCP tasks this runs in the background until then, so call it once after you started work and do something else or end your turn. In other apps it returns after 20 seconds at most: when nothing is ready by then, end your turn instead of calling it again.", reads: true},
 		func(ctx context.Context, c *call, _ controller) (any, error) {
 			chat, name := c.chat.ID, newWait(c.chat.ID)

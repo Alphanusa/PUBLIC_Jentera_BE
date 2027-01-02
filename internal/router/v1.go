@@ -72,6 +72,7 @@ import (
 	taskrepo "github.com/alphanusa/public_jentera_be/internal/modules/task/repository"
 	terminalcontroller "github.com/alphanusa/public_jentera_be/internal/modules/terminal/controller"
 	terminalrepo "github.com/alphanusa/public_jentera_be/internal/modules/terminal/repository"
+	wakecontroller "github.com/alphanusa/public_jentera_be/internal/modules/wake/controller"
 	wakerepo "github.com/alphanusa/public_jentera_be/internal/modules/wake/repository"
 )
 
@@ -189,19 +190,45 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 				return err
 			}
 			return g.Active()
+		},
+		Current: m.current,
+		Ready: func(ctx context.Context, since time.Time) ([]wake.Notice, error) {
+			return ready(ctx, airepo.New(deps.DB), taskrepo.New(deps.DB), since)
+		},
+		Unheard: func(ctx context.Context, n *wake.Notice) {
+			g, err := connections.Look(ctx, n.ConnectionID)
+			if err != nil {
+				return // nobody is left to tell
+			}
+			chat, err := connections.Chat(ctx, g, n.ChatID)
+			if err != nil {
+				return
+			}
+			setup.notify(ctx, pushservice.Notification{UserID: g.Connection.OwnerID, Permission: permission.MCPManage, Kind: pushservice.KindAgentWaiting, ID: n.ObjectID,
+				Title: "Chat belum menerima kabar", Body: "Buka chat " + brief(chat.Label) + " dan minta lanjut. Kabarnya tentang " + brief(n.Title), Path: "/koneksi"})
 		}})
+	m.Terminals.OnHandover(m.Wake.Move)
 	m.AI.OnRun(func(ctx context.Context, r *ai.RunRecord) {
+		if _, ok := runNotice(r); !ok {
+			return
+		}
+		// Read again, because r may be from before a handover.
+		now, err := m.AI.OfSession(ctx, *r.SessionID)
+		if err != nil {
+			slog.Error("Finding the chat of an agent failed", "run_id", r.ID, "error", err)
+			return
+		}
+		r.LeaderID, r.LeaderConnectionID = now.LeaderID, now.LeaderConnectionID
 		if n, ok := runNotice(r); ok {
 			m.Wake.Add(ctx, n)
 		}
 	})
 	m.Tasks = task.New(task.Deps{Repo: taskrepo.New(deps.DB), AI: m.AI, Terminals: m.Terminals, Servers: m.Servers, Actions: m.Actions, Connections: connections,
 		Emergency: m.Emergency, Audit: m.Audit, Events: m.hub, MCPs: m.MCPs.ForAgent, Skills: m.Skills.ForAgent, Notify: func(ctx context.Context, ownerID uuid.UUID, l *task.ListRecord, t *task.Record) {
-			if n, ok := taskNotice(ctx, l, t); ok {
-				m.Wake.Add(ctx, n)
-			}
+			n := taskNotice(ctx, l, t)
+			m.Wake.Add(ctx, n)
 			byPerson := core.Actor(ctx).ID != uuid.Nil && core.ViaFrom(ctx).Connection.ID == uuid.Nil
-			if t != nil || !byPerson { // who ends a list in the web app knows that
+			if !byPerson && (t == nil || n.SeenBy == nil) { // who did it knows that
 				setup.notify(ctx, taskNotification(ownerID, l, t))
 			}
 		}})
@@ -216,6 +243,7 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 	m.AI.Chats(connectionRepo.ChatAccounts)
 
 	connectioncontroller.Register(router, connections, auth)
+	wakecontroller.Register(router, wakerepo.New(deps.DB), connections, auth)
 	mcphubcontroller.Register(router, m.MCPs, auth)
 	gitcontroller.Register(router, m.Git, auth)
 	skillcontroller.Register(router, m.Skills, auth)
@@ -321,10 +349,79 @@ func notifyRun(ctx context.Context, setup setup, r *ai.RunRecord) {
 	setup.notify(ctx, n)
 }
 
-// runNotice tells the chat that started an agent that it needs the chat. Tasks tell of
-// their agents themselves.
+// current reports whether a notice still says how things are.
+func (m *Modules) current(ctx context.Context, n *wake.Notice) (bool, error) {
+	status := ""
+	var err error
+	switch n.About {
+	case wake.TaskList:
+		var l *task.ListRecord
+		if l, err = m.Tasks.Repo.List(ctx, n.ObjectID); err == nil {
+			status = l.Status
+		}
+	case wake.Task:
+		var t *task.Record
+		if t, err = m.Tasks.Repo.Task(ctx, n.ObjectID); err == nil {
+			status = t.Status
+		}
+	case wake.Agent:
+		var r *ai.RunRecord
+		if r, err = m.AI.OfSession(ctx, n.ObjectID); err == nil {
+			status = r.State
+		}
+	}
+	if errors.Is(err, core.ErrNotFound) {
+		return false, nil
+	}
+	return status == n.Status, err
+}
+
+// ready returns the notices that there should be for what happened since then. A task does
+// not know when it got its status, so its notice has the time of the last attempt.
+func ready(ctx context.Context, agents *airepo.Repository, tasks *taskrepo.Repository, since time.Time) ([]wake.Notice, error) {
+	runs, err := agents.Runs(ctx, ai.RunFilter{StateSince: since}, 1000)
+	if err != nil {
+		return nil, err
+	}
+	var notices []wake.Notice
+	for i := range runs {
+		if n, ok := runNotice(&runs[i]); ok {
+			notices = append(notices, n)
+		}
+	}
+	lists, err := tasks.Lists(ctx, task.Filter{OpenSince: since}, 1000)
+	if err != nil {
+		return nil, err
+	}
+	byID, ids := map[uuid.UUID]*task.ListRecord{}, []uuid.UUID{}
+	for i := range lists {
+		l := &lists[i]
+		byID[l.ID], ids = l, append(ids, l.ID)
+		if l.Status == task.Done && l.EndedAt != nil {
+			n := taskNotice(ctx, l, nil)
+			n.CreatedAt = *l.EndedAt
+			notices = append(notices, n)
+		}
+	}
+	all, err := tasks.Tasks(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range all {
+		t := &all[i]
+		if t.Needs() && t.TriedAt != nil && !t.TriedAt.Before(since) {
+			n := taskNotice(ctx, byID[t.ListID], t)
+			n.CreatedAt = *t.TriedAt
+			notices = append(notices, n)
+		}
+	}
+	return notices, nil
+}
+
+// runNotice tells the chat that leads an agent that it needs the chat. Tasks tell of their
+// agents themselves.
 func runNotice(r *ai.RunRecord) (wake.Notice, bool) {
-	if r.TaskID != nil || r.ChatID == nil || r.ConnectionID == nil || r.SessionID == nil {
+	if r.TaskID != nil || r.LeaderID == nil || r.LeaderConnectionID == nil || r.SessionID == nil {
 		return wake.Notice{}, false
 	}
 	switch r.State {
@@ -340,18 +437,21 @@ func runNotice(r *ai.RunRecord) (wake.Notice, bool) {
 	default:
 		return wake.Notice{}, false
 	}
-	return wake.Notice{ConnectionID: *r.ConnectionID, ChatID: *r.ChatID, About: wake.Agent, ObjectID: *r.SessionID, Title: r.SessionName, Status: r.State, CreatedAt: r.StateAt}, true
+	return wake.Notice{ConnectionID: *r.LeaderConnectionID, ChatID: *r.LeaderID, About: wake.Agent, ObjectID: *r.SessionID, Title: r.SessionName, Status: r.State, CreatedAt: r.StateAt}, true
 }
 
-// taskNotice tells the chat that made a list the same as taskNotification tells the user,
-// unless the chat itself did it.
-func taskNotice(ctx context.Context, l *task.ListRecord, t *task.Record) (wake.Notice, bool) {
+// taskNotice tells the chat of a list the same as taskNotification tells the user. What the
+// chat did itself it has seen already.
+func taskNotice(ctx context.Context, l *task.ListRecord, t *task.Record) wake.Notice {
 	n := wake.Notice{ConnectionID: l.ConnectionID, ChatID: l.ChatID, About: wake.TaskList, ObjectID: l.ID, Title: l.Title, Status: l.Status, CreatedAt: time.Now()}
 	if t != nil {
 		n.About, n.ObjectID, n.ListID, n.Title, n.Status = wake.Task, t.ID, &l.ID, t.Title, t.Status
 	}
-	by := core.ViaFrom(ctx).Chat
-	return n, by == nil || by.ID != l.ChatID
+	if by := core.ViaFrom(ctx).Chat; by != nil && by.ID == l.ChatID {
+		itself := wake.Itself
+		n.SeenBy = &itself
+	}
+	return n
 }
 
 // taskNotification tells the owner of a list what a task waits for. Without a task the

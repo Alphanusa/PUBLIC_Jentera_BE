@@ -214,7 +214,7 @@ func (s *Service) advance(ctx context.Context, l *ListRecord) error {
 func same[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
 
 func (s *Service) notify(ctx context.Context, l *ListRecord, t *Record) {
-	if t != nil && t.Status != WaitingInput && t.Status != WaitingLogin && t.Status != Failed && t.Status != Review {
+	if t != nil && !t.Needs() {
 		return
 	}
 	if grant, err := s.Connections.Look(ctx, l.ConnectionID); err == nil {
@@ -435,7 +435,11 @@ func (s *Service) start(ctx context.Context, t Record, g *connection.Grant, acco
 			case now.Status == Running && err == nil:
 			case now.Status == Running:
 				s.refused(now, err)
-				s.notify(ctx, l, now)
+				if err := s.Repo.SaveTask(ctx, now); err != nil {
+					return err
+				}
+				s.notify(s.ctx, l, now) // ctx acts for the chat, which knows nothing of it
+				return nil
 			case session != nil: // cancelled meanwhile
 				s.end(ctx, session.ID)
 			}
@@ -634,8 +638,11 @@ func (s *Service) check(ctx context.Context, t *Record, g *connection.Grant) err
 			for i := range tasks {
 				if now := &tasks[i]; now.ID == t.ID && now.Status == Checking {
 					s.result(now, job)
+					if err := s.Repo.SaveTask(s.ctx, now); err != nil {
+						return err
+					}
 					s.notify(s.ctx, l, now)
-					return s.Repo.SaveTask(s.ctx, now)
+					return nil
 				}
 			}
 			return nil

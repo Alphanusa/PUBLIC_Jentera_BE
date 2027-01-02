@@ -186,8 +186,12 @@ func TestMCPWake(t *testing.T) {
 	if w := one["ready"].([]any); len(w) != 1 || w[0].(object)["session_id"] != session || one["still_running"] != 0.0 {
 		t.Errorf("the work is %v", one)
 	}
-	if again := a.use("wait_for_work", object{"controller_id": chat}); len(again["ready"].([]any)) != 0 {
-		t.Errorf("told twice: %v", again)
+	// The answer may have been lost on the way, so a chat that did nothing else gets it once more.
+	if again := a.use("wait_for_work", object{"controller_id": chat})["ready"].([]any); len(again) != 1 || again[0].(object)["told_before"] != true {
+		t.Errorf("after an answer that may be lost: %v", again)
+	}
+	if third := a.use("wait_for_work", object{"controller_id": chat}); len(third["ready"].([]any)) != 0 {
+		t.Errorf("told a third time: %v", third)
 	}
 	// The person hears of it once in the desktop app too, and nobody else does.
 	if n := told(t, hears); n["type"] != "agent_done" || n["title"] != "Agent selesai" || n["path"] != "/sesi/"+session {
@@ -221,6 +225,12 @@ func TestMCPWake(t *testing.T) {
 	}
 	if w := a.use("wait_for_work", object{"controller_id": chat})["ready"].([]any); len(w) != 1 || w[0].(object)["about"] != "task_list" {
 		t.Errorf("after the list: %v", w) // that the task had to be looked at is over
+	}
+	// One that cannot even start.
+	ready(t, admin, server, "claude")
+	a.use("create_tasks", object{"controller_id": chat, "title": "Tanpa folder", "tasks": []object{task("hilang", claude, "/tmp/bangun/tidak-ada", "biasa", "true")}})
+	if d := told(t, events); d["about"] != "task" || d["status"] != "failed" || d["title"] != "hilang" {
+		t.Errorf("a task that did not start is told as %v", d)
 	}
 	for range 2 { // ending it twice is fine
 		if _, failure := a.rpc(chatGPTSpeaks, "events/unsubscribe", params(chat)); failure != nil {
@@ -283,6 +293,38 @@ func TestMCPWake(t *testing.T) {
 	if _, failure := a.rpc(claudeSpeaks, "tasks/get", object{"taskId": "x"}); failure["code"] != -32602.0 {
 		t.Errorf("an unknown wait: %v", failure)
 	}
+
+	// ---- another chat goes on with the work
+	heir := register("Lanjutan")
+	ready(t, admin, server, "claude")
+	session = start(chat, claude, "TANYA", "/tmp/bangun/a")
+	a.fails("validation_error", "request_handover", object{"controller_id": heir})
+	if given := a.use("request_handover", object{"controller_id": heir, "from_controller_id": chat}); given["sessions"] != 1.0 {
+		t.Errorf("the handover of a chat: %v", given)
+	}
+	var news []any
+	eventually(t, "the question at the new chat", 40*time.Second, func() bool {
+		news = a.use("wait_for_work", object{"controller_id": heir})["ready"].([]any)
+		return len(news) > 0
+	})
+	if d := news[0].(object); len(news) != 1 || d["session_id"] != session || d["status"] != "waiting_input" {
+		t.Errorf("the new chat hears %v", news)
+	}
+	if left := a.use("wait_for_work", object{"controller_id": chat}); len(left["ready"].([]any)) != 0 || left["still_running"] != 0.0 {
+		t.Errorf("the chat before hears %v", left)
+	}
+	var notices []struct {
+		Chat          struct{ Name string }
+		Status, State string
+		History       []struct{ Event string }
+	}
+	if err := json.Unmarshal(admin.ok("GET", "/v1/connections/"+a.connection+"/notices", nil).Data, &notices); err != nil {
+		t.Fatal(err)
+	}
+	if len(notices) < 5 || notices[0].Chat.Name != "Lanjutan" || notices[0].Status != "waiting_input" || notices[0].State != "taken" || len(notices[0].History) == 0 {
+		t.Errorf("the history of the notices: %+v", notices)
+	}
+	open(t, "pengamat").refused(403, "forbidden", "GET", "/v1/connections/"+a.connection+"/notices", nil)
 	admin.call("POST", "/v1/sessions/"+session+"/terminate", nil)
 	admin.ok("DELETE", "/v1/connections/"+a.connection, nil)
 	admin.ok("DELETE", "/v1/connections/"+other.connection, nil)
