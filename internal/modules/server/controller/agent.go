@@ -143,8 +143,11 @@ func (s *agentStream) Write(p []byte) (int, error) {
 // SetDeadline is for reading only: every write has a deadline of its own.
 func (s *agentStream) SetDeadline(t time.Time) error { return s.SetReadDeadline(t) }
 
-// Close ends the stream but not the WebSocket, which still has to say why.
+// Close ends the stream but not the WebSocket, which still has to say why. It ends a
+// blocked read at once, but gives a write a second: after one that failed, the WebSocket
+// sends nothing anymore.
 func (s *agentStream) Close() error {
 	s.closed.Store(true)
-	return s.NetConn().SetDeadline(time.Unix(1, 0)) // ends a blocked read or write
+	_ = s.SetReadDeadline(time.Unix(1, 0))
+	return s.NetConn().SetWriteDeadline(time.Now().Add(time.Second))
 }
