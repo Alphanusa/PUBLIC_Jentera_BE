@@ -92,7 +92,7 @@ Supaya konteks tidak habis, tidak ada yang mendapat semuanya:
   - Leader memakai `save_skill`.
   - Worker menulis folder `~/.jentera/runs/ID/new-skills/NAMA`, berisi `SKILL.md` dengan `description`, `compatibility`, dan `reason` di bagian atasnya, ditambah script kalau perlu. Jentera mengambilnya saat gilirannya selesai, paling banyak 3 skill per giliran. Hasilnya, termasuk alasan kalau ditolak, ditulis di awal laporan worker itu, supaya leader membacanya.
   - Worker diminta mengusulkan hanya kalau tugasnya meminta, atau kalau caranya sulit ditemukan dan jelas akan dipakai lagi. Worker tahu nama skill lain yang ada. Skill yang tidak diterimanya tidak bisa diubahnya, dan usulan lain yang masih menunggu tidak bisa ditimpanya.
-  - Worker di komputer Windows belum bisa mengusulkan, karena Jentera belum tahu kapan gilirannya selesai di sana.
+  - Worker di komputer Windows belum bisa mengusulkan, karena Jentera belum bisa mengambil folder itu di sana.
 - **Skill yang dinonaktifkan** tetap tersimpan, tetapi tidak terlihat oleh leader maupun worker, dan perubahannya tidak bisa diusulkan.
 - **Skill adalah folder**: `SKILL.md` paling besar 64 KB, ditambah paling banyak 200 file lain, semuanya paling besar 2 MB. Di server, salinannya ada di `~/.jentera/runs/ID/skills/NAMA`, satu untuk setiap agent, dan dihapus setelah 30 hari. Jadi perubahan skill berlaku untuk agent berikutnya.
 - **Script** dijalankan worker sebagai user biasa di server itu, dengan batas yang sama seperti command lain dari worker. Root tetap lewat persetujuan. Leader tidak menjalankan script. Yang harus ada di server, misalnya Python atau Linux, ditulis di kebutuhan skill, supaya leader tidak memilihnya untuk server yang tidak cocok. Jentera tidak memeriksanya dan tidak memasang apa pun.
@@ -254,7 +254,7 @@ Belum bisa: MCP stdio, resource dan prompt dari MCP, agent di PC Windows, dan ag
   - Agent di tugas berikutnya menerima `results` dari tugas di `depends_on`, beserta server, folder, dan branch-nya. Percobaan ulang dengan akun lain menerima `results` percobaan sebelumnya.
   - AI yang memimpin, juga dari chat lain di project yang sama, membacanya di `get_task`, `get_agent_status`, `list_tasks`, dan `get_work_context`. Worker dari `start_agent` tidak menerimanya sendiri, jadi leader menuliskannya di prompt.
   - Isinya menurut worker sendiri, dan filenya tetap di server. Jentera tidak memeriksa atau menyalinnya. Kalau worker lupa menulis daftarnya, `results` kosong.
-  - Giliran yang tidak menulis daftar tidak menghapus daftar sebelumnya. Di komputer Windows `results` selalu kosong, karena Jentera belum bisa membaca laporan agent di sana.
+  - Giliran yang tidak menulis daftar tidak menghapus daftar sebelumnya.
 - Jentera tidak membuat git worktree. AI yang memimpin membuatnya dulu dengan `exec_command` untuk tugas yang mengubah kode bersamaan.
 
 ## Chat yang lanjut sendiri
@@ -364,4 +364,4 @@ Codex 0.180.0 dan Claude Code 2.1.358 yang asli sudah login ke `/mcp` dan membac
 - Koneksi dari ChatGPT dan Claude di web, karena butuh alamat yang terbuka di internet.
 - Chat yang lanjut sendiri di ChatGPT dan Claude Code sungguhan. ChatGPT sungguhan sudah bisa berlangganan, tetapi tugasnya dijeda beberapa menit kemudian (lihat di atas). Protokolnya diuji dengan aplikasi tiruan yang mengirim pesan yang sama. Kiriman yang diterima ChatGPT belum berarti jawabannya muncul di chat: ada laporan bahwa jawaban itu tidak tampil di chat asalnya ([openai/codex#70218](https://github.com/openai/codex/issues/70218)).
 - Akun langganan sungguhan. Alur login lewat link dan sisa limit langganan hanya diuji dengan CLI tiruan, yang dicocokkan dengan CLI asli tanpa akun.
-- Agent di PC Windows. Di sana Jentera tidak tahu apa yang sedang dikerjakan agent, jadi tugas baru dianggap selesai setelah programnya berakhir.
+- Agent di PC Windows milik user. Statusnya dibaca dengan cara yang sama seperti di Linux, dan sudah dicoba dengan CLI asli, Agent asli, dan model tiruan di Windows Server dari GitHub Actions.
