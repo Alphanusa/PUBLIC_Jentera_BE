@@ -159,6 +159,22 @@ func (s *Server) running(ctx context.Context, chat uuid.UUID) (int, error) {
 	return count, err
 }
 
+// afterWait tells the chat what to do after a wait. ChatGPT takes the event work.ready, but
+// does not always run the chat then. So a chat that has to go on by itself plans a check.
+func afterWait(ready, running int) string {
+	switch {
+	case ready == 0 && running == 0:
+		return "Nothing that this chat started is running, and nothing new is ready. list_tasks and list_sessions show what there is."
+	case ready == 0:
+		return "Nothing is ready yet. Do not call this or another tool again and again to wait: each call uses up the limit of this chat. The work goes on, and Jentera tells the user when something is ready. " +
+			"If your app can run a task later in this chat, as ChatGPT can with a scheduled task, plan one check now, unless one is planned already. It runs once and in this same chat, at the time you expect the work to be done, and 15 minutes from now at the earliest. Its instruction is to call wait_for_work with this controller_id, written out, and to go on with the work. When nothing is ready at a check, plan the next one twice as far away. Do this also when this chat is subscribed to work.ready: the event does not always wake it. " +
+			"Then tell the user what is running and when you look again, and end your turn. The next call returns what became ready."
+	case running > 0:
+		return "Do what each asks of you, then call this once more for the rest."
+	}
+	return "Do what each asks of you. Nothing else is running."
+}
+
 // work returns what is ready for a chat.
 func (s *Server) work(ctx context.Context, chat uuid.UUID, wait string) (*work, error) {
 	if err := s.Emergency.Check(); err != nil {
@@ -191,16 +207,7 @@ func (s *Server) work(ctx context.Context, chat uuid.UUID, wait string) (*work, 
 		again = again || notices[i].Again
 		w.Ready = append(w.Ready, notices[i].Data(whatNext(&notices[i])))
 	}
-	switch {
-	case len(w.Ready) == 0 && running == 0:
-		w.Next = "Nothing that this chat started is running, and nothing new is ready. list_tasks and list_sessions show what there is."
-	case len(w.Ready) == 0:
-		w.Next = "Nothing is ready yet. Tell the user what is running and end your turn now. Do not call this or another tool again and again to wait: each call uses up the limit of this chat. The work goes on, and Jentera tells the user when something is ready, and wakes this chat if it is subscribed to work.ready. The next call returns what became ready."
-	case running > 0:
-		w.Next = "Do what each asks of you, then call this once more for the rest."
-	default:
-		w.Next = "Do what each asks of you. Nothing else is running."
-	}
+	w.Next = afterWait(len(w.Ready), running)
 	if again {
 		w.Next += " You got those with told_before once already, and did nothing after that, so the answer may have been lost. Leave out what you dealt with."
 	}
@@ -210,7 +217,7 @@ func (s *Server) work(ctx context.Context, chat uuid.UUID, wait string) (*work, 
 		return nil, err
 	}
 	if lapsed {
-		w.Next += " The subscription of this chat to work.ready is off: your app ended it, or it expired. So nothing wakes this chat now. When work goes on after your turn, turn the subscription on again before you end your turn, and tell the user if you cannot."
+		w.Next += " The subscription of this chat to work.ready is off: your app ended it, or it expired. So the event does not wake this chat now. When work goes on after your turn, turn the subscription on again before you end your turn, and tell the user if you cannot."
 	}
 	return w, nil
 }
@@ -219,7 +226,7 @@ func (s *Server) addWake() {
 	s.sdk.AddReceivingMiddleware(s.extend)
 
 	add(s, tool{name: waitTool, title: "Wait for work", about: "Waits until something that this chat started is ready for it: an agent of start_agent ended its turn, failed, or asks something, a task needs you, or a task list is over. Returns each of these with what it asks of you, also when it became ready while this chat was away. " +
-		"In an app that supports MCP tasks this runs in the background until then, so call it once after you started work and do something else or end your turn. In other apps it returns after 20 seconds at most: when nothing is ready by then, end your turn instead of calling it again.", reads: true},
+		"In an app that supports MCP tasks this runs in the background until then, so call it once after you started work and do something else or end your turn. In other apps it returns after 20 seconds at most: when nothing is ready by then, do what what_next says and end your turn instead of calling it again.", reads: true},
 		func(ctx context.Context, c *call, _ controller) (any, error) {
 			chat, name := c.chat.ID, newWait(c.chat.ID)
 			waiting, cancel := context.WithTimeout(ctx, maxWait)
