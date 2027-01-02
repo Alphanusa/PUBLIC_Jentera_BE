@@ -264,6 +264,9 @@ func (s *Server) run(ctx context.Context, t tool, c *call, in any, run func(cont
 			return nil, err
 		}
 		c.chat, c.folder, c.role = &core.Ref{ID: chat.ID, Name: chat.Label}, chat.WorkFolder(), chat.RoleVersion
+		if t.name != waitTool {
+			s.Wake.Confirm(ctx, chat.ID)
+		}
 	}
 	// The owner answers for what their connection does, and the log says that it was AI.
 	ctx = core.WithActor(ctx, core.Ref{ID: c.Connection.OwnerID, Name: c.Connection.OwnerName})

@@ -41,6 +41,9 @@ func (r *Repository) lists(ctx context.Context, f task.Filter) *gorm.DB {
 	if f.Active != nil {
 		query = query.Where("(ended_at IS NULL) = ?", *f.Active)
 	}
+	if !f.OpenSince.IsZero() {
+		query = query.Where("ended_at IS NULL OR ended_at >= ?", f.OpenSince)
+	}
 	return query
 }
 
@@ -85,6 +88,10 @@ func (r *Repository) Open(ctx context.Context) ([]task.ListRecord, error) {
 
 func (r *Repository) SaveList(ctx context.Context, l *task.ListRecord) error {
 	return r.table(ctx, "lists").Where("id = ?", l.ID).Select("status", "held", "max_parallel", "revision", "ended_at").Updates(l).Error
+}
+
+func (r *Repository) Hand(ctx context.Context, id, chatID uuid.UUID, activityID *uuid.UUID) error {
+	return r.table(ctx, "lists").Where("id = ?", id).Updates(map[string]any{"chat_id": chatID, "activity_id": activityID}).Error
 }
 
 func (r *Repository) Task(ctx context.Context, id uuid.UUID) (*task.Record, error) {

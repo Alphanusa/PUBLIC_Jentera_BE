@@ -189,6 +189,9 @@ type RunRecord struct {
 	EndedAt       *time.Time
 
 	SessionStatus string `gorm:"->"`
+	// The chat that leads the agent now: after a handover of its session it is not ChatID.
+	LeaderID           *uuid.UUID `gorm:"->"`
+	LeaderConnectionID *uuid.UUID `gorm:"->"`
 }
 
 // RunFilter narrows a list of runs; a zero field matches every run.
@@ -198,8 +201,9 @@ type RunFilter struct {
 	Active     *bool
 	SessionIDs []uuid.UUID
 	TaskIDs    []uuid.UUID
-	ChatID     uuid.UUID
-	MCPToken   []byte // its hash
+	LeaderID   uuid.UUID
+	StateSince time.Time // it has its state since then, or for a shorter time
+	MCPToken   []byte    // its hash
 }
 
 // Repository keeps the accounts, programs, and runs.
