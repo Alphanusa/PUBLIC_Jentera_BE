@@ -63,6 +63,19 @@ Chat yang tersambung adalah **leader**, dan Codex atau Claude Code yang dimulain
 - **Semua agent yang dimulai lewat Jentera**, juga oleh user sendiri, diberi tahu sejak awal apa yang disiapkan Jentera di server itu: cara memakai root sesuai keadaan sudo-nya (`jentera-sudo`, `jentera-admin` di komputer, atau tidak bisa), git ke GitHub yang sudah login, dan folder project.
 - Ini petunjuk, bukan pagar: leader dengan kemampuan `terminal` atau `files` tetap bisa menulis file. Jentera tidak mencegahnya, karena leader butuh kemampuan yang sama untuk memeriksa hasil worker-nya.
 
+### Referensi project
+
+Di halaman Project, user bisa mencatat tautan dokumen dan repo milik project itu, paling banyak 20. Jentera memberikannya sendiri, jadi tidak perlu ditulis ulang di chat atau di setiap tugas:
+
+- **Leader** menerimanya di `project_references` dari `register_controller` dan `get_controller`.
+- **Worker** menerimanya saat dimulai atau dilanjutkan, bersama panduannya. Worker yang sedang berjalan tetap memakai daftar lama.
+
+Yang masuk konteks hanya nama dan tautannya. Worker membuka isinya saat tugasnya membutuhkan, dengan akses yang sudah ia punya: repo GitHub lewat [git yang sudah login](github.md), halaman web kalau bisa dibuka tanpa login. Jentera tidak mengambil isinya, dan referensi tidak menambah izin apa pun.
+
+Hanya user dengan `session:control` yang bisa mengubahnya, bukan AI, karena semua worker di project itu membacanya. Project dikenali dari aplikasi dan namanya, jadi project "Toko" di ChatGPT dan di Claude punya daftar sendiri-sendiri. Chat tanpa project tidak punya referensi.
+
+Yang lain sudah punya tempat sendiri: cara kerja di [skill](#skill), aturan repo di `CLAUDE.md` atau `AGENTS.md`, dan catatan hasil kerja di [folder project](#tempat-ai-menaruh-pekerjaannya).
+
 ### Skill
 
 Skill adalah panduan milik user untuk satu jenis pekerjaan, misalnya cara menulis kode atau pesan commit, boleh dengan script dan file referensi. User menyimpannya sekali di halaman Skill, lalu semua worker di semua akun, server, dan komputer bisa memakainya. Rancangannya ada di [`core/skill`](../core/skill).

@@ -2274,15 +2274,22 @@ paths:
     patch:
       tags: [connections]
       operationId: renameProject
-      summary: Betulkan nama project
-      description: Butuh `session:control`. Nama dari user tidak ditimpa pendaftaran berikutnya. Nama tidak memengaruhi akses.
+      summary: Betulkan nama project atau ganti referensinya
+      description: |
+        Butuh `session:control`. Field yang tidak dikirim tidak berubah. Nama dari user tidak ditimpa pendaftaran berikutnya,
+        dan nama tidak memengaruhi akses. `references` mengganti seluruh daftarnya.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { type: object, required: [name], properties: { name: { type: string, minLength: 1, maxLength: 100 } } }
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                references: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/ProjectReference" } }
       responses:
         "200": { $ref: "#/components/responses/Project" }
+        "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /v1/chats/{id}:
     parameters:
@@ -3457,6 +3464,7 @@ components:
         - access.approve
         - access.deny
         - chat.register
+        - project.references
         - command.run
         - task_list.create
         - task_list.update
@@ -3903,9 +3911,18 @@ components:
         active_sessions: { type: integer }
         last_active_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
+    ProjectReference:
+      type: object
+      description: |
+        Tautan dokumen atau repo milik project. Semua leader dan worker di project ini menerimanya saat dimulai. Hanya user yang
+        mengisinya, bukan AI.
+      required: [name, url]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100, examples: [Spesifikasi API] }
+        url: { type: string, maxLength: 500, description: "Diawali `https://` atau `http://`, tanpa username atau password", examples: ["https://github.com/alphanusa/toko"] }
     Project:
       type: object
-      required: [id, name, original_name, app, chats, servers, folders, active_sessions, last_active_at]
+      required: [id, name, original_name, app, references, chats, servers, folders, active_sessions, last_active_at]
       properties:
         id: { type: [string, "null"], format: uuid }
         name: { type: string }
@@ -3913,6 +3930,7 @@ components:
         app:
           description: null untuk "Tanpa project"
           oneOf: [{ $ref: "#/components/schemas/App" }, { type: "null" }]
+        references: { type: array, items: { $ref: "#/components/schemas/ProjectReference" }, description: Selalu kosong untuk "Tanpa project" }
         chats: { type: array, items: { $ref: "#/components/schemas/Chat" } }
         servers: { type: array, items: { $ref: "#/components/schemas/Ref" } }
         folders:

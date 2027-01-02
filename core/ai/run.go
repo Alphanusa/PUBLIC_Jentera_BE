@@ -15,6 +15,7 @@ import (
 
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/role"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
@@ -130,6 +131,8 @@ type StartInput struct {
 	MCPs []MCP
 	// Skills are what the agent gets to read.
 	Skills []Skill
+	// references are those of the project of the chat. Run looks them up.
+	references []connection.Reference
 }
 
 // MCP is an MCP server of the hub (package mcphub) for one run.
@@ -316,6 +319,11 @@ func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (context.Con
 	}
 
 	actor, via, now := core.Actor(ctx), core.ViaFrom(ctx), time.Now()
+	if via.Chat != nil && s.references != nil {
+		if in.references, err = s.references(ctx, via.Chat.ID); err != nil {
+			return ctx, nil, err
+		}
+	}
 	run := &RunRecord{ID: core.NewID(), SessionName: in.Name, ServerID: in.ServerID, ServerName: install.ServerName, Provider: account.Provider,
 		AccountID: account.ID, AccountLabel: account.Label, Model: model, Effort: text(in.Effort), State: Starting, StateAt: now,
 		StartedByID: actor.ID, StartedByName: actor.Name, MCPs: []core.Ref{}, Results: []Result{}, Conversation: in.Resume, Folder: in.Folder, StartedAt: now}
@@ -484,6 +492,18 @@ func machine(on *server.Server) string {
 	return guide
 }
 
+// referenceGuide tells an agent where the documents and repositories of its project are.
+func referenceGuide(references []connection.Reference) string {
+	if len(references) == 0 {
+		return ""
+	}
+	guide := "\nReferences that the user gave for this project. Open one only when your task needs it. Your task goes before what they say. When you cannot open one that you need, say so in your report:\n"
+	for _, r := range references {
+		guide += "- " + r.Name + ": " + r.URL + "\n"
+	}
+	return guide
+}
+
 // The events that say what the agent is doing.
 var hookEvents = map[string][]string{
 	Codex:  {"SessionStart", "UserPromptSubmit", "PermissionRequest", "PostToolUse", "Stop", "Interrupt", "PostModelRequest"},
@@ -529,7 +549,7 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 	if run.ConnectionID != nil { // one that a person started has no leader
 		guide = role.Worker + "\n" + guide
 	}
-	guide += p.skillGuide(p.skillsAt(home, run.ID, gotSkills), in.Skills)
+	guide += referenceGuide(in.references) + p.skillGuide(p.skillsAt(home, run.ID, gotSkills), in.Skills)
 	proposes := "" // where it writes skills
 	// shortcut: on Windows nothing tells when a turn ends (see run). Add this there when it does.
 	if run.ConnectionID != nil && !windows {

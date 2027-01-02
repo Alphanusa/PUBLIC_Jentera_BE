@@ -46,15 +46,16 @@ type Folder struct {
 // Project is a project with its chats. The one without an id holds the chats that are
 // in no project.
 type Project struct {
-	ID             *uuid.UUID `json:"id"`
-	Name           string     `json:"name"`
-	OriginalName   string     `json:"original_name"`
-	App            *App       `json:"app"`
-	Chats          []*Chat    `json:"chats"`
-	Servers        []core.Ref `json:"servers"`
-	Folders        []Folder   `json:"folders"`
-	ActiveSessions int        `json:"active_sessions"`
-	LastActiveAt   *time.Time `json:"last_active_at"`
+	ID             *uuid.UUID  `json:"id"`
+	Name           string      `json:"name"`
+	OriginalName   string      `json:"original_name"`
+	App            *App        `json:"app"`
+	References     []Reference `json:"references"`
+	Chats          []*Chat     `json:"chats"`
+	Servers        []core.Ref  `json:"servers"`
+	Folders        []Folder    `json:"folders"`
+	ActiveSessions int         `json:"active_sessions"`
+	LastActiveAt   *time.Time  `json:"last_active_at"`
 }
 
 func (s *Service) projectChanged(id *uuid.UUID) {
@@ -238,11 +239,11 @@ func (s *Service) Projects(ctx context.Context) ([]*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	none := &Project{Chats: []*Chat{}, Servers: []core.Ref{}, Folders: []Folder{}}
+	none := &Project{References: []Reference{}, Chats: []*Chat{}, Servers: []core.Ref{}, Folders: []Folder{}}
 	byID := map[uuid.UUID]*Project{}
 	list := make([]*Project, 0, len(rows)+1)
 	for _, row := range rows {
-		p := &Project{ID: &row.ID, Name: row.Name, OriginalName: row.OriginalName, App: &row.App, Chats: []*Chat{}, Servers: []core.Ref{}, Folders: []Folder{}}
+		p := &Project{ID: &row.ID, Name: row.Name, OriginalName: row.OriginalName, App: &row.App, References: row.References, Chats: []*Chat{}, Servers: []core.Ref{}, Folders: []Folder{}}
 		byID[row.ID] = p
 		list = append(list, p)
 	}
@@ -299,12 +300,38 @@ func (s *Service) Project(ctx context.Context, id uuid.UUID) (*Project, error) {
 	return nil, core.ErrNotFound
 }
 
-// RenameProject corrects the name; later registrations do not change it back.
-func (s *Service) RenameProject(ctx context.Context, id uuid.UUID, name string) (*Project, error) {
-	if err := s.repo.RenameProject(ctx, id, name); err != nil {
+// ProjectChange holds the fields to change; nil leaves one as it is.
+type ProjectChange struct {
+	Name       *string // later registrations do not change it back
+	References *[]Reference
+}
+
+// UpdateProject changes what a user says about a project.
+func (s *Service) UpdateProject(ctx context.Context, id uuid.UUID, change ProjectChange) (*Project, error) {
+	row, columns := &ProjectRecord{ID: id}, []string{}
+	if change.Name != nil {
+		row.Name, columns = *change.Name, append(columns, "name")
+	}
+	if change.References != nil {
+		var err error
+		if row.References, err = cleanReferences(*change.References); err != nil {
+			return nil, err
+		}
+		columns = append(columns, "refs")
+	}
+	if len(columns) == 0 {
+		return s.Project(ctx, id)
+	}
+	if err := s.repo.UpdateProject(ctx, row, columns...); err != nil {
 		return nil, err
 	}
 	s.projectChanged(&id)
-	s.renames(ctx)
-	return s.Project(ctx, id)
+	if change.Name != nil {
+		s.renames(ctx)
+	}
+	project, err := s.Project(ctx, id)
+	if err == nil && change.References != nil { // agents act on them, so it stays known who wrote them
+		s.audit.Record(ctx, audit.Entry{Action: "project.references", Details: map[string]any{"project": project.Name, "references": project.References}})
+	}
+	return project, err
 }

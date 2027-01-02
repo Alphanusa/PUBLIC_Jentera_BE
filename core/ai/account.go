@@ -13,6 +13,7 @@ import (
 
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/audit"
+	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/permission"
 	"github.com/alphanusa/public_jentera_be/core/server"
 	"github.com/alphanusa/public_jentera_be/core/terminal"
@@ -30,6 +31,8 @@ type Service struct {
 	chats  func(ctx context.Context) (map[uuid.UUID][]core.Ref, error)
 	queued func(ctx context.Context) (map[uuid.UUID]int, error)
 	onRun  []func(ctx context.Context, r *RunRecord)
+	// references may be nil.
+	references func(ctx context.Context, chatID uuid.UUID) ([]connection.Reference, error)
 	// onSkills may be nil.
 	onSkills func(ctx context.Context, r *RunRecord, got []string, wrote []Skill) string
 
@@ -60,6 +63,11 @@ func (s *Service) Chats(f func(ctx context.Context) (map[uuid.UUID][]core.Ref, e
 
 // Queued sets what counts the tasks that wait for each account.
 func (s *Service) Queued(f func(ctx context.Context) (map[uuid.UUID]int, error)) { s.queued = f }
+
+// References sets what returns the references of the project of a chat, for its agents.
+func (s *Service) References(f func(ctx context.Context, chatID uuid.UUID) ([]connection.Reference, error)) {
+	s.references = f
+}
 
 // OnSkills sets what takes the skills that an agent of an AI wrote, and returns a sentence
 // about them for its leader. got are the names of those that it was given.

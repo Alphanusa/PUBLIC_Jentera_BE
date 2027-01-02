@@ -49,6 +49,8 @@ type ChatRecord struct {
 	ProjectName     *string `gorm:"->"`
 	ProjectOriginal *string `gorm:"->"` // its name before a user corrected it
 	ActiveSessions  int     `gorm:"->"`
+	// References are those of the project.
+	References []Reference `gorm:"column:project_refs;->;serializer:json"`
 }
 
 // ProjectRecord is a group of chats.
@@ -57,6 +59,7 @@ type ProjectRecord struct {
 	App          App `gorm:"embedded;embeddedPrefix:app_"`
 	OriginalName string
 	Name         string
+	References   []Reference `gorm:"column:refs;serializer:json"`
 	CreatedAt    time.Time
 }
 
@@ -140,7 +143,7 @@ type Repository interface {
 	SaveProject(ctx context.Context, project *ProjectRecord) error
 	FindProject(ctx context.Context, id uuid.UUID) (*ProjectRecord, error)
 	Projects(ctx context.Context) ([]ProjectRecord, error)
-	RenameProject(ctx context.Context, id uuid.UUID, name string) error
+	UpdateProject(ctx context.Context, project *ProjectRecord, columns ...string) error
 	// Folders returns the folders of the AI's sessions, the last used first.
 	Folders(ctx context.Context) ([]FolderRecord, error)
 
