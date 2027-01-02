@@ -56,14 +56,23 @@ type Notification struct {
 	ExpiresAt  *time.Time // when it stops being useful
 }
 
-// message is what the device receives, documented in docs/aplikasi.md.
-type message struct {
+// Message is what the device receives, documented in docs/aplikasi.md.
+type Message struct {
 	Type      string     `json:"type"`
 	ID        *uuid.UUID `json:"id"`
 	Title     string     `json:"title"`
 	Body      string     `json:"body"`
 	Path      string     `json:"path"`
 	ExpiresAt *time.Time `json:"expires_at"`
+}
+
+// Message returns n as devices receive it.
+func (n Notification) Message() Message {
+	m := Message{Type: n.Kind, Title: n.Title, Body: n.Body, Path: n.Path, ExpiresAt: n.ExpiresAt}
+	if n.ID != uuid.Nil {
+		m.ID = &n.ID
+	}
+	return m
 }
 
 // Service sends notifications.
@@ -214,11 +223,7 @@ func (s *Service) send(ctx context.Context, sub *repository.Subscription, n Noti
 	if n.ExpiresAt != nil {
 		keep = max(time.Until(*n.ExpiresAt), 0)
 	}
-	out := message{Type: n.Kind, Title: n.Title, Body: n.Body, Path: n.Path, ExpiresAt: n.ExpiresAt}
-	if n.ID != uuid.Nil {
-		out.ID = &n.ID
-	}
-	payload, err := json.Marshal(out)
+	payload, err := json.Marshal(n.Message())
 	if err != nil {
 		return false, err
 	}

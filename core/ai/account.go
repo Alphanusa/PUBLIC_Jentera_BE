@@ -67,7 +67,7 @@ func (s *Service) OnSkills(f func(ctx context.Context, r *RunRecord, got []strin
 	s.onSkills = f
 }
 
-// OnRun registers what is told of every change of a run.
+// OnRun registers what is told of a run when its state changes, a turn ends, or it ends.
 func (s *Service) OnRun(f func(ctx context.Context, r *RunRecord)) { s.onRun = append(s.onRun, f) }
 
 // Viewer is the user who asks, or whose connection does.

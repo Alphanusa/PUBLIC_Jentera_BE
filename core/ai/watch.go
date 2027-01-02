@@ -172,8 +172,14 @@ func (s *Service) advance(r *RunRecord, news []byte, conn *server.Conn) {
 	if r.State == LoggedOut && was.State != LoggedOut {
 		s.loggedOut(r)
 	}
-	if r.State != was.State || turned || ended || !same(r.ModelUsed, was.ModelUsed) || limits != nil {
+	moved := r.State != was.State || turned || ended
+	if moved || !same(r.ModelUsed, was.ModelUsed) || limits != nil {
 		s.runChanged(s.ctx, r)
+	}
+	if moved {
+		for _, f := range s.onRun {
+			f(s.ctx, r)
+		}
 	}
 	if r.Provider == Codex && (turned || r.State == Limited && was.State != Limited) {
 		s.checkSoon(r.AccountID) // only Codex itself tells of its limits
@@ -205,9 +211,6 @@ func (s *Service) runChanged(ctx context.Context, r *RunRecord) {
 		s.terminals.Refresh(ctx, r.SessionID)
 	}
 	s.Changed(ctx, r.AccountID)
-	for _, f := range s.onRun {
-		f(ctx, r)
-	}
 }
 
 // Prompted notes that a prompt was typed for the agent of a session, so that a wait right
