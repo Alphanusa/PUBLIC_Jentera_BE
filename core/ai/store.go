@@ -43,9 +43,17 @@ type Limit struct {
 
 // Limits is what the program last said about the limits of an account.
 type Limits struct {
-	FiveHour   *Limit    `json:"five_hour"`
-	SevenDay   *Limit    `json:"seven_day"`
-	MeasuredAt time.Time `json:"measured_at"`
+	FiveHour   *Limit        `json:"five_hour"`
+	SevenDay   *Limit        `json:"seven_day"`
+	Models     []ModelLimits `json:"models,omitempty"`
+	MeasuredAt time.Time     `json:"measured_at"`
+}
+
+// ModelLimits are limits that the provider counts for one model, next to those for all.
+type ModelLimits struct {
+	Name     string `json:"name"`
+	FiveHour *Limit `json:"five_hour"`
+	SevenDay *Limit `json:"seven_day"`
 }
 
 // AccountRecord is one account.

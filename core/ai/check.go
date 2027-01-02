@@ -24,6 +24,10 @@ const (
 	atOnce = 4
 	// keepModels is how long a list of models is used.
 	keepModels = time.Hour
+	// limitsTimeout is how long Claude Code may take to tell the limits of an account.
+	limitsTimeout = 15 * time.Second
+	// keepLimits is how long it is not asked again. Anthropic refuses whoever asks too often.
+	keepLimits = time.Minute
 )
 
 // Start takes up the runs of the previous process, and looks at the servers from time to
@@ -218,6 +222,9 @@ func (s *Service) checkInstall(ctx context.Context, conn *server.Conn, found *su
 			if st.plan != nil {
 				a.Plan, columns = st.plan, append(columns, "plan")
 			}
+			if a.Provider == Claude && st.method == MethodBrowser { // a token may not read the limits
+				st.limits = s.claudeLimits(ctx, conn, found.programs[Claude].of(found.home, a), a.ID)
+			}
 			if st.limits != nil {
 				a.Limits, columns = st.limits, append(columns, "limits")
 			}
@@ -229,6 +236,30 @@ func (s *Service) checkInstall(ctx context.Context, conn *server.Conn, found *su
 		}
 	}
 	return s.repo.SaveInstall(ctx, i, "status", "email", "method", "expires_at", "key_last4", "checked_at")
+}
+
+// claudeLimits returns nil when the limits are not known. The servers of an account are
+// checked together and all know the same limits, so only the first one is asked.
+func (s *Service) claudeLimits(ctx context.Context, conn Runner, p program, id uuid.UUID) *Limits {
+	s.mu.Lock()
+	recent := time.Since(s.asked[id]) < keepLimits
+	if !recent {
+		s.asked[id] = time.Now()
+	}
+	s.mu.Unlock()
+	if recent {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, limitsTimeout)
+	defer cancel()
+	limits, err := p.claudeLimits(ctx, conn)
+	if err != nil {
+		slog.Warn("Claude Code did not tell the limits", "account_id", id, "error", err)
+		s.mu.Lock()
+		delete(s.asked, id) // another server may answer
+		s.mu.Unlock()
+	}
+	return limits
 }
 
 // matches reports whether the login is not known to be of somebody else.

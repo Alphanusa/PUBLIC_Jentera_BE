@@ -150,6 +150,9 @@ func (s *Service) advance(r *RunRecord, news []byte, conn *server.Conn) {
 		s.endActivity(s.ctx, r)
 	}
 	if limits != nil {
+		if a, err := s.repo.Account(s.ctx, r.AccountID); err == nil && a.Limits != nil {
+			limits.Models = a.Limits.Models // the status line does not tell them
+		}
 		if err := s.repo.UpdateAccount(s.ctx, &AccountRecord{ID: r.AccountID, Limits: limits}, "limits"); err != nil {
 			slog.Error("Storing the limits of an account failed", "error", err)
 		}

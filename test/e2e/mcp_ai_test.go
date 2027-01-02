@@ -86,6 +86,10 @@ func TestAIAccounts(t *testing.T) {
 	if a := account(admin, claude); a["email"] != "uji@contoh.id" || a["plan"] != "max" { // filled in from the login
 		t.Errorf("account = %v", a)
 	}
+	// Its limits are known before the first session.
+	if l := account(admin, claude)["limits"].(object); l["five_hour"].(object)["used_percent"] != 30.0 || l["models"].([]any)[0].(object)["seven_day"].(object)["used_percent"] != 64.0 {
+		t.Errorf("limits = %v", l)
+	}
 
 	// Somebody else logs in: no new sessions until the user says what is right.
 	if out, err := world.Machine("printf lain@contoh.id > /tmp/ai-email"); err != nil {
@@ -179,10 +183,12 @@ func TestAIRuns(t *testing.T) {
 			runs := admin.ok("GET", "/v1/ai/runs?account_id="+ids[provider], nil).list(t)
 			return len(runs) == 1 && runs[0]["state"] == "finished" && runs[0]["ended_at"] != nil
 		})
+		if provider == "claude" { // its status line is newer, and keeps what only the check knows
+			if l := account(admin, ids[provider])["limits"].(object); l["five_hour"].(object)["used_percent"] != 81.5 || l["models"] == nil {
+				t.Errorf("limits = %v", l)
+			}
+		}
 		admin.ok("POST", "/v1/ai/accounts/"+ids[provider]+"/check", nil)
-	}
-	if l := account(admin, ids["claude"])["limits"].(object)["five_hour"].(object); l["used_percent"] != 81.5 {
-		t.Errorf("limits = %v", l)
 	}
 	admin.refused(400, "working_directory_missing", "POST", "/v1/ai/runs", object{"server_id": server, "account_id": ids["codex"], "working_directory": "/tidak/ada"})
 	admin.ok("PATCH", "/v1/ai/accounts/"+ids["codex"], object{"models": []object{{"id": "gpt-uji"}}, "max_sessions": 2})

@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -528,29 +530,113 @@ func codexLimits(raw json.RawMessage) *Limits {
 		WindowDurationMins int64   `json:"windowDurationMins"`
 		ResetsAt           any     `json:"resetsAt"`
 	}
+	type bucket struct {
+		Name               string `json:"limitName"`
+		Primary, Secondary *window
+	}
 	var answer struct {
-		RateLimits *struct{ Primary, Secondary *window } `json:"rateLimits"`
+		RateLimits *bucket            `json:"rateLimits"`
+		ByID       map[string]*bucket `json:"rateLimitsByLimitId"`
 	}
 	if raw == nil || json.Unmarshal(raw, &answer) != nil || answer.RateLimits == nil {
 		return nil
 	}
+	read := func(b *bucket) (five, seven *Limit) {
+		for _, w := range []*window{b.Primary, b.Secondary} {
+			if w == nil {
+				continue
+			}
+			limit := &Limit{UsedPercent: w.UsedPercent, ResetsAt: moment(w.ResetsAt)}
+			switch w.WindowDurationMins {
+			case 300:
+				five = limit
+			case 10080:
+				seven = limit
+			}
+		}
+		return five, seven
+	}
 	limits := &Limits{MeasuredAt: time.Now()}
-	for _, w := range []*window{answer.RateLimits.Primary, answer.RateLimits.Secondary} {
-		if w == nil {
+	limits.FiveHour, limits.SevenDay = read(answer.RateLimits)
+	for _, id := range slices.Sorted(maps.Keys(answer.ByID)) {
+		b := answer.ByID[id]
+		if id == "codex" || b == nil || b.Name == "" { // "codex" is the one for all models
 			continue
 		}
-		limit := &Limit{UsedPercent: w.UsedPercent, ResetsAt: moment(w.ResetsAt)}
-		switch w.WindowDurationMins {
-		case 300:
-			limits.FiveHour = limit
-		case 10080:
-			limits.SevenDay = limit
+		if five, seven := read(b); five != nil || seven != nil {
+			limits.Models = append(limits.Models, ModelLimits{b.Name, five, seven})
 		}
 	}
-	if limits.FiveHour == nil && limits.SevenDay == nil {
+	if limits.FiveHour == nil && limits.SevenDay == nil && limits.Models == nil {
 		return nil
 	}
 	return limits
+}
+
+// control sends one request of the interface that the official Agent SDK uses to Claude
+// Code. Nothing is asked of a model here, so it uses nothing of the limits.
+func (p program) control(ctx context.Context, conn Runner, body string, answer any) error {
+	failure := errors.New("claude gave no answer")
+	request := `{"type":"control_request","request_id":"1","request":` + body + "}\n"
+	err := talk(ctx, conn, p.run("-p", "--strict-mcp-config", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"), nil, func(line []byte) (string, bool) {
+		if len(line) == 0 {
+			return request, false
+		}
+		var m struct {
+			Type     string `json:"type"`
+			Response struct {
+				Error    string          `json:"error"`
+				Response json.RawMessage `json:"response"`
+			} `json:"response"`
+		}
+		if json.Unmarshal(line, &m) != nil || m.Type != "control_response" {
+			return "", false
+		}
+		if failure = json.Unmarshal(m.Response.Response, answer); m.Response.Error != "" {
+			failure = errors.New("claude: " + m.Response.Error)
+		}
+		return "", true
+	})
+	if err != nil {
+		return err
+	}
+	return failure
+}
+
+// claudeLimits asks for what /usage of Claude Code shows. The Agent SDK calls this request
+// experimental. Without it, the limits come only from the status line of a run.
+func (p program) claudeLimits(ctx context.Context, conn Runner) (*Limits, error) {
+	type window struct {
+		Name        string   `json:"display_name"`
+		Utilization *float64 `json:"utilization"`
+		ResetsAt    any      `json:"resets_at"`
+	}
+	var answer struct {
+		RateLimits *struct {
+			FiveHour *window  `json:"five_hour"`
+			SevenDay *window  `json:"seven_day"`
+			Models   []window `json:"model_scoped"`
+		} `json:"rate_limits"`
+	}
+	if err := p.control(ctx, conn, `{"subtype":"get_usage","skip_behaviors":true}`, &answer); err != nil || answer.RateLimits == nil {
+		return nil, err
+	}
+	read := func(w *window) *Limit {
+		if w == nil || w.Utilization == nil {
+			return nil
+		}
+		return &Limit{UsedPercent: *w.Utilization, ResetsAt: moment(w.ResetsAt)}
+	}
+	limits := &Limits{FiveHour: read(answer.RateLimits.FiveHour), SevenDay: read(answer.RateLimits.SevenDay), MeasuredAt: time.Now()}
+	for i := range answer.RateLimits.Models {
+		if w := &answer.RateLimits.Models[i]; read(w) != nil {
+			limits.Models = append(limits.Models, ModelLimits{Name: w.Name, SevenDay: read(w)})
+		}
+	}
+	if limits.FiveHour == nil && limits.SevenDay == nil && limits.Models == nil {
+		return nil, nil
+	}
+	return limits, nil
 }
 
 // models asks the program which models it offers. Both answer without a login.
@@ -587,34 +673,20 @@ func (p program) models(ctx context.Context, conn Runner) ([]CLIModel, error) {
 		}
 		return models, nil
 	}
-	// The interface that the official Agent SDK uses. Nothing is asked of a model here.
-	err := talk(ctx, conn, p.run("-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"), nil, func(line []byte) (string, bool) {
-		if len(line) == 0 {
-			return `{"type":"control_request","request_id":"1","request":{"subtype":"initialize"}}` + "\n", false
+	var answer struct {
+		Models []struct {
+			Value       string   `json:"value"`
+			DisplayName string   `json:"displayName"`
+			Description string   `json:"description"`
+			Efforts     []string `json:"supportedEffortLevels"`
+		} `json:"models"`
+	}
+	err := p.control(ctx, conn, `{"subtype":"initialize"}`, &answer)
+	for _, m := range answer.Models {
+		if m.Value != "default" { // the choice of no model
+			models = append(models, CLIModel{ID: m.Value, Name: m.DisplayName, Description: m.Description, Efforts: append([]string{}, m.Efforts...)})
 		}
-		var answer struct {
-			Type     string `json:"type"`
-			Response struct {
-				Response struct {
-					Models []struct {
-						Value       string   `json:"value"`
-						DisplayName string   `json:"displayName"`
-						Description string   `json:"description"`
-						Efforts     []string `json:"supportedEffortLevels"`
-					} `json:"models"`
-				} `json:"response"`
-			} `json:"response"`
-		}
-		if json.Unmarshal(line, &answer) != nil || answer.Type != "control_response" {
-			return "", false
-		}
-		for _, m := range answer.Response.Response.Models {
-			if m.Value != "default" { // the choice of no model
-				models = append(models, CLIModel{ID: m.Value, Name: m.DisplayName, Description: m.Description, Efforts: append([]string{}, m.Efforts...)})
-			}
-		}
-		return "", true
-	})
+	}
 	if err == nil && len(models) == 0 {
 		err = errors.New("claude listed no models")
 	}

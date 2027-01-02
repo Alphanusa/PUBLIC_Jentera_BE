@@ -117,7 +117,7 @@ type here struct{ home string }
 
 func (h here) Exec(ctx context.Context, in server.ExecInput, stdout, stderr io.Writer) (int, error) {
 	cmd := exec.CommandContext(ctx, "sh", "-c", in.Script)
-	cmd.Env, cmd.Stdout, cmd.Stderr = append(os.Environ(), "HOME="+h.home), stdout, stderr
+	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = append(os.Environ(), "HOME="+h.home), in.Stdin, stdout, stderr
 	err := cmd.Run()
 	return cmd.ProcessState.ExitCode(), err
 }
