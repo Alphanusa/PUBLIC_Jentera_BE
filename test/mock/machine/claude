@@ -22,6 +22,7 @@ turn() {
 	event '{"hook_event_name":"UserPromptSubmit"}'
 	printf '\n> %s\n' "$1"
 	sleep 1
+	results=
 	case $1 in
 	"MCP "*) mcp "${1#MCP }" ;;
 	*LIMIT*)
@@ -36,7 +37,9 @@ turn() {
 		read -r _
 		event '{"hook_event_name":"PostToolUse","tool_name":"Bash"}' ;;
 	*LAMA*) sleep 20 ;;
-	*TULIS*) echo hasil >hasil.txt ;;
+	*TULIS*)
+		echo hasil >hasil.txt
+		results="\\n\\nResults:\\n- file: $(pwd)/hasil.txt isi uji\\n- test: test -f hasil.txt passed" ;;
 	*USUL*)
 		skill=$(dirname "$JENTERA_EVENTS")/new-skills/rilis
 		mkdir -p "$skill/scripts"
@@ -44,7 +47,7 @@ turn() {
 		printf '#!/bin/sh\necho dirilis\n' >"$skill/scripts/rilis.sh" ;;
 	esac
 	status_line
-	event "{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"Selesai: $(printf %s "$1" | tr -d '"\\\n')\"}"
+	event "{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"Selesai: $(printf %s "$1" | tr -d '"\\\n')$results\"}"
 	echo "Selesai: $1"
 	case $1 in *STATUS*) sleep 3; status_line ;; esac # as when a person looks at a finished session
 }

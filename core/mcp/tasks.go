@@ -28,6 +28,7 @@ type taskView struct {
 	Attempt    int         `json:"attempt"`
 	SessionID  *uuid.UUID  `json:"session_id,omitempty"`
 	Summary    string      `json:"summary,omitempty"` // the beginning
+	Results    []ai.Result `json:"results,omitempty"`
 	Error      *string     `json:"error,omitempty"`
 }
 
@@ -49,7 +50,7 @@ func viewList(l *task.List) listView {
 	}
 	for _, t := range l.Tasks {
 		one := taskView{ID: t.ID, Title: t.Title, Status: t.Status, WaitingFor: t.WaitingFor, Account: t.Account, Model: t.Model, DependsOn: t.DependsOn, Attempt: t.Attempt,
-			Summary: action.Cut(t.Summary, 200), Error: t.Error}
+			Summary: action.Cut(t.Summary, 200), Results: t.Results, Error: t.Error}
 		if t.Session != nil {
 			one.SessionID = &t.Session.ID
 		}
@@ -140,7 +141,7 @@ func (s *Server) task(ctx context.Context, c *call, text string, own bool) (*tas
 func (s *Server) addTasks() {
 	add(s, tool{name: "create_tasks", title: "Create tasks", about: "Divides work into tasks, each done by a new Codex or Claude Code. Jentera starts a task when those in its depends_on are done, also after this chat has ended. " +
 		"Make tasks small: one clear result that can be checked, and no two that change the same files at the same time. Tasks that change code in parallel need a git worktree and branch each; make those first with exec_command. " +
-		"You choose the account and model for every task from list_ai_accounts and list_models; Jentera never replaces them. A task with an account that has ask_first waits until the user allows it; Jentera asks them. With check_command a task is done when that command succeeds. Without one it waits for your record_task_update, and so do the tasks after it.", destroys: true},
+		"You choose the account and model for every task from list_ai_accounts and list_models; Jentera never replaces them. A task with an account that has ask_first waits until the user allows it; Jentera asks them. With check_command a task is done when that command succeeds. Without one it waits for your record_task_update, and so do the tasks after it. An agent also gets the results, such as commits and files, that the agents of the tasks in its depends_on listed.", destroys: true},
 		func(ctx context.Context, c *call, in struct {
 			controller
 			IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"any unique text; a repeated call with the same key returns the first list"`
@@ -288,7 +289,7 @@ func (s *Server) addTasks() {
 			Attempts []attempt `json:"attempts"` // the last first
 		}{t, attempts}, nil
 	}
-	add(s, tool{name: "get_task", title: "Task", about: "Everything about a task: its instructions, result, check, usage, and every attempt with its account, model, and session. Long texts are cut and end with …; full returns them whole.", reads: true},
+	add(s, tool{name: "get_task", title: "Task", about: "Everything about a task: its instructions, report, results (commits, pull requests, files, and tests that its agent listed), check, usage, and every attempt with its account, model, and session. Long texts are cut and end with …; full returns them whole.", reads: true},
 		func(ctx context.Context, c *call, in struct {
 			taskIn
 			Full bool `json:"full,omitempty"`

@@ -198,13 +198,14 @@ type runView struct {
 	Turns      int       `json:"turns"`
 	// The rest is only there when the agent does not work: until then it is that of the
 	// turn before.
-	LastMessage string    `json:"last_message,omitempty"`
-	Truncated   bool      `json:"truncated,omitempty"` // LastMessage is only the beginning
-	Account     *core.Ref `json:"account,omitempty"`
-	Model       string    `json:"model,omitempty"`
-	ModelUsed   *string   `json:"model_used,omitempty"`
-	Effort      *string   `json:"effort,omitempty"`
-	Usage       *ai.Usage `json:"usage,omitempty"`
+	LastMessage string      `json:"last_message,omitempty"`
+	Truncated   bool        `json:"truncated,omitempty"` // LastMessage is only the beginning
+	Results     []ai.Result `json:"results,omitempty"`
+	Account     *core.Ref   `json:"account,omitempty"`
+	Model       string      `json:"model,omitempty"`
+	ModelUsed   *string     `json:"model_used,omitempty"`
+	Effort      *string     `json:"effort,omitempty"`
+	Usage       *ai.Usage   `json:"usage,omitempty"`
 }
 
 // next tells what a state means for whoever leads the agent.
@@ -231,7 +232,7 @@ func viewRun(r *ai.RunRecord, full bool) runView {
 	}
 	v.LastMessage = action.Cut(r.Message, limit)
 	v.Truncated = utf8.RuneCountInString(r.Message) > limit
-	v.Account, v.Model, v.ModelUsed, v.Effort, v.Usage = &run.Account, run.Model, run.ModelUsed, run.Effort, run.Usage
+	v.Results, v.Account, v.Model, v.ModelUsed, v.Effort, v.Usage = run.Results, &run.Account, run.Model, run.ModelUsed, run.Effort, run.Usage
 	return v
 }
 

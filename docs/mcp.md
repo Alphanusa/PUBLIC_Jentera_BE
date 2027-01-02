@@ -237,6 +237,11 @@ Belum bisa: MCP stdio, resource dan prompt dari MCP, agent di PC Windows, dan ag
 - Akun cadangan hanya dipakai kalau akun utamanya penuh saat tugas akan mulai, bukan karena limit.
 - Kalau login habis di tengah tugas, tugas itu menunggu dan dilanjutkan dengan percakapan yang sama setelah user login lagi.
 - Stop darurat dan pemutusan koneksi menjeda daftar. Hanya user yang bisa melanjutkannya.
+- **Hasil kerja.** Worker diminta menutup laporannya dengan daftar commit, link PR, file yang dibutuhkan orang lain, dan hasil tes. Jentera menyimpannya sebagai `results`, terpisah dari ringkasan:
+  - Agent di tugas berikutnya menerima `results` dari tugas di `depends_on`, beserta server, folder, dan branch-nya. Percobaan ulang dengan akun lain menerima `results` percobaan sebelumnya.
+  - AI yang memimpin, juga dari chat lain di project yang sama, membacanya di `get_task`, `get_agent_status`, `list_tasks`, dan `get_work_context`. Worker dari `start_agent` tidak menerimanya sendiri, jadi leader menuliskannya di prompt.
+  - Isinya menurut worker sendiri, dan filenya tetap di server. Jentera tidak memeriksa atau menyalinnya. Kalau worker lupa menulis daftarnya, `results` kosong.
+  - Giliran yang tidak menulis daftar tidak menghapus daftar sebelumnya. Di komputer Windows `results` selalu kosong, karena Jentera belum bisa membaca laporan agent di sana.
 - Jentera tidak membuat git worktree. AI yang memimpin membuatnya dulu dengan `exec_command` untuk tugas yang mengubah kode bersamaan.
 
 ## Chat yang lanjut sendiri

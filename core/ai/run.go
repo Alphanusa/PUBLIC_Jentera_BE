@@ -87,6 +87,7 @@ type Run struct {
 	Chat      *core.Ref  `json:"chat"`
 	Task      *core.Ref  `json:"task"`
 	MCPs      []core.Ref `json:"mcps"` // of the hub, that it may use
+	Results   []Result   `json:"results"`
 	StartedBy core.Ref   `json:"started_by"`
 	Usage     *Usage     `json:"usage"`
 	StartedAt time.Time  `json:"started_at"`
@@ -97,7 +98,7 @@ type Run struct {
 func ViewRun(r *RunRecord) *Run {
 	v := &Run{ID: r.ID, Session: core.Ref{Name: r.SessionName}, Server: core.Ref{ID: r.ServerID, Name: r.ServerName}, Provider: r.Provider,
 		Account: core.Ref{ID: r.AccountID, Name: r.AccountLabel}, Model: r.Model, ModelUsed: r.ModelUsed, Effort: r.Effort, State: r.State,
-		Chat: core.RefOf(r.ChatID, r.ChatName), Task: core.RefOf(r.TaskID, r.TaskTitle), MCPs: r.MCPs, StartedBy: core.Ref{ID: r.StartedByID, Name: r.StartedByName},
+		Chat: core.RefOf(r.ChatID, r.ChatName), Task: core.RefOf(r.TaskID, r.TaskTitle), MCPs: r.MCPs, Results: r.Results, StartedBy: core.Ref{ID: r.StartedByID, Name: r.StartedByName},
 		Usage: r.usage(), StartedAt: r.StartedAt, EndedAt: r.EndedAt}
 	if r.SessionID != nil {
 		v.Session.ID = *r.SessionID
@@ -317,7 +318,7 @@ func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (context.Con
 	actor, via, now := core.Actor(ctx), core.ViaFrom(ctx), time.Now()
 	run := &RunRecord{ID: core.NewID(), SessionName: in.Name, ServerID: in.ServerID, ServerName: install.ServerName, Provider: account.Provider,
 		AccountID: account.ID, AccountLabel: account.Label, Model: model, Effort: text(in.Effort), State: Starting, StateAt: now,
-		StartedByID: actor.ID, StartedByName: actor.Name, MCPs: []core.Ref{}, Conversation: in.Resume, Folder: in.Folder, StartedAt: now}
+		StartedByID: actor.ID, StartedByName: actor.Name, MCPs: []core.Ref{}, Results: []Result{}, Conversation: in.Resume, Folder: in.Folder, StartedAt: now}
 	if run.SessionName == "" {
 		run.SessionName = productName[account.Provider] + " · " + account.Label
 	}
@@ -785,6 +786,9 @@ func (r *RunRecord) apply(e *event, f *follower, now time.Time) {
 	case "Stop":
 		state(Idle)
 		r.Turns, r.Message, r.Problem = r.Turns+1, e.LastMessage, nil
+		if results := listed(e.LastMessage); len(results) > 0 {
+			r.Results = results
+		}
 	case "Interrupt":
 		state(Idle)
 		r.Turns++

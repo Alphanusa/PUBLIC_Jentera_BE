@@ -104,6 +104,7 @@ type Task struct {
 	Session          *core.Ref   `json:"session"`
 	Summary          string      `json:"summary"`
 	Links            []string    `json:"links"`
+	Results          []ai.Result `json:"results"`
 	Error            *string     `json:"error"`
 	Check            *Check      `json:"check"`
 	Usage            *ai.Usage   `json:"usage"`
@@ -147,7 +148,7 @@ func view(t *Record, runs []ai.RunRecord) *Task {
 		CheckCommand: t.CheckCommand, Server: core.Ref{ID: t.ServerID, Name: t.ServerName}, WorkingDirectory: t.WorkingDirectory, Branch: t.Branch,
 		Provider: t.Provider, Account: core.Ref{ID: t.AccountID, Name: t.AccountName}, AccountReason: t.AccountReason,
 		BackupAccount: core.RefOf(t.BackupAccountID, t.BackupAccountName), Model: t.Model, ModelReason: t.ModelReason, Effort: t.Effort, MCPs: t.MCPs, Skills: t.Skills, MaxMinutes: t.MaxMinutes,
-		DependsOn: t.DependsOn, Status: t.Status, WaitingFor: t.WaitingFor, Attempt: t.Attempt, Summary: t.Summary, Links: t.Links, Error: t.Error,
+		DependsOn: t.DependsOn, Status: t.Status, WaitingFor: t.WaitingFor, Attempt: t.Attempt, Summary: t.Summary, Links: t.Links, Results: ai.Results(runs), Error: t.Error,
 		Check: t.Checked, Usage: ai.Sum(runs, all), Position: t.Position, StartedAt: t.StartedAt, EndedAt: t.EndedAt, CreatedAt: t.CreatedAt}
 	if len(runs) == 0 {
 		return v
