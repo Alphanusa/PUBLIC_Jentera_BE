@@ -269,7 +269,7 @@ Yang menjadi kabar:
 
 | Aplikasi | Cara chat-nya tahu |
 |---|---|
-| ChatGPT | **MCP Events.** Chat berlangganan event `work.ready`. Jentera mengirim webhook ke alamat yang diberikan ChatGPT, lalu ChatGPT menjalankan chat itu |
+| ChatGPT | **MCP Events.** Chat berlangganan event `work.ready`. Jentera mengirim webhook ke alamat yang diberikan ChatGPT, lalu ChatGPT menjalankan chat itu. Karena itu tidak selalu terjadi, chat-nya juga menjadwalkan satu pengecekan |
 | Claude Code, dan aplikasi lain dengan **MCP Tasks** | Panggilan `wait_for_work` menjadi task di latar belakang. Aplikasinya bertanya sendiri setiap 10 detik, dan melanjutkan chat saat ada kabar |
 | Aplikasi lain | `wait_for_work` menunggu paling lama 20 detik, lalu menyuruh AI mengakhiri gilirannya. Setelah itu user mendapat notifikasi, dan `wait_for_work` berikutnya mengembalikan kabar yang terlewat |
 
@@ -286,6 +286,7 @@ Yang menjadi kabar:
 | Aplikasi menerima kiriman, tetapi chat-nya tidak berbuat apa-apa | Mengirim sekali lagi setelah 15 menit, dengan ID event baru |
 | Jawaban `wait_for_work` hilang di jalan | `wait_for_work` berikutnya memberikan kabar yang sama sekali lagi, dengan `told_before: true`, kecuali chat itu sudah memakai tool lain setelahnya |
 | Chat baru berlangganan setelah kabarnya ada | Langsung mengirim kabar yang masih menunggu |
+| Aplikasi menerima kiriman, tetapi tidak membangunkan chat-nya | `wait_for_work` sudah menyuruh chat itu menjadwalkan satu pengecekan sebelum pergi, lihat [di bawah](#pengecekan-terjadwal) |
 | Semua itu tidak berhasil | Memberi tahu pemilik koneksi lewat notifikasi, paling sering satu kali per jam untuk setiap chat |
 
 Halaman Koneksi memperlihatkan riwayat setiap kabar: kapan dikirim, gagal, diambil, atau dipindah.
@@ -304,6 +305,16 @@ Kabar mengikuti chat yang memimpin pekerjaannya sekarang, bukan chat yang memula
 2. Di chat yang memimpin, minta ChatGPT berlangganan event `work.ready` dari Jentera untuk chat itu, lalu setujui. Lakukan sebelum pekerjaan dimulai. Jentera juga menyuruh AI menawarkannya satu kali per chat.
 3. Beri pekerjaannya, lalu tinggalkan chat itu.
 
+#### Pengecekan terjadwal
+
+Event saja belum bisa diandalkan: ChatGPT bisa menerima kabarnya tanpa menjalankan chat. Karena itu, kalau belum ada yang siap, `wait_for_work` menyuruh chat membuat **satu** tugas terjadwal sebelum mengakhiri gilirannya. Langganan tidak diperlukan untuk ini.
+
+- Tugasnya berjalan satu kali, di chat yang sama, pada perkiraan waktu pekerjaannya selesai, paling cepat 15 menit lagi.
+- Isinya memanggil `wait_for_work` dengan `controller_id` chat itu, lalu melanjutkan pekerjaannya.
+- Kalau saat itu belum ada yang siap, pengecekan berikutnya dijadwalkan dua kali lebih jauh. Jadi limit chat tidak habis untuk bertanya terus.
+
+Ini berupa petunjuk untuk AI, bukan sesuatu yang bisa dipaksakan Jentera. Aplikasi tanpa tugas terjadwal mengabaikannya, dan user tetap mendapat notifikasi.
+
 #### Kalau ChatGPT menjeda langganannya sendiri
 
 Langganan di ChatGPT adalah sebuah tugas di halaman **Scheduled**. Status `is_enabled` dan `paused` adalah milik tugas itu. Jentera tidak bisa membaca atau mengubahnya: protokolnya tidak punya pesan untuk menjeda, dan ChatGPT tidak mendukung pesan `terminated`. [Menurut OpenAI](https://help.openai.com/en/articles/10291617), tugas bisa dijeda kalau tidak aktif, menunggu persetujuan, atau chat-nya diarsipkan atau dihapus. Ada laporan bahwa tugasnya dijeda 4 detik setelah kiriman diterima, tanpa riwayat run, di [server MCP lain](https://community.openai.com/t/mcp-events-dot-task-pauses-4-seconds-after-http-200-with-no-visible-run/1453061).
@@ -320,7 +331,9 @@ Untuk tahu apa yang terjadi, cocokkan jam jeda di ChatGPT dengan:
 | `A request of an app was refused` dengan `method=events/subscribe` | Jentera menolak langganan atau perpanjangannya, dengan sebabnya |
 | `An app did not take a notice` | ChatGPT menolak kiriman |
 
-Pada pemakaian nyata pertama, 2 Januari 2027, langganannya tiga kali berhenti setelah tepat satu kabar diterima ChatGPT. Karena itu `wait_for_work` memberi tahu chat kalau langganannya mati, dan menyuruhnya menyalakan lagi sebelum mengakhiri giliran.
+Pada pemakaian nyata pertama, 2 Januari 2027, langganannya tiga kali berhenti setelah tepat satu kabar diterima ChatGPT. Pada percobaan keempat, log Jentera memperlihatkan ChatGPT menghentikan langganannya sendiri sekitar 5 detik setelah kabar dikirim, dan menurut ChatGPT chat-nya tidak terbangun. Penyebabnya ada di sisi ChatGPT dan belum diketahui.
+
+Karena itu `wait_for_work` memberi tahu chat kalau langganannya mati, menyuruhnya menyalakan lagi sebelum mengakhiri giliran, dan menyuruhnya menjadwalkan satu pengecekan.
 
 Kabar yang muncul selama langganan berhenti tidak hilang: Jentera mengirimnya saat chat berlangganan lagi, dan `wait_for_work` juga memberikannya.
 

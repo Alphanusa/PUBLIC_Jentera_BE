@@ -1,6 +1,9 @@
 package mcp
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestPlain(t *testing.T) {
 	for in, want := range map[string]string{
@@ -49,6 +52,19 @@ func TestKey(t *testing.T) {
 	for _, in := range []string{"", "ctrl+1", "Hyper", "rm -rf"} {
 		if got, ok := key(in); ok {
 			t.Errorf("key(%q) = %q", in, got)
+		}
+	}
+}
+
+func TestAfterWait(t *testing.T) {
+	const check = "plan one check"
+	for _, c := range []struct {
+		ready, running int
+		want           string
+		check          bool
+	}{{0, 0, "Nothing that this chat started is running", false}, {0, 2, "Nothing is ready yet", true}, {1, 1, "call this once more", false}, {1, 0, "Nothing else is running", false}} {
+		if got := afterWait(c.ready, c.running); !strings.Contains(got, c.want) || strings.Contains(got, check) != c.check {
+			t.Errorf("afterWait(%d, %d) = %q", c.ready, c.running, got)
 		}
 	}
 }
