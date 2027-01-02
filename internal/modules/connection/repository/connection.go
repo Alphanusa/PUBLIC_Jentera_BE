@@ -73,7 +73,7 @@ func (r *Repository) Used(ctx context.Context, id uuid.UUID, at time.Time) error
 
 func (r *Repository) chats(ctx context.Context) *gorm.DB {
 	return r.db.WithContext(ctx).Table("(?) AS chats", r.db.Table("connection.chats AS h").Select(`h.*, c.label AS connection_label, c.app_name, c.app_host,
-		p.name AS project_name, p.original_name AS project_original, (SELECT count(*) FROM terminal.sessions AS s WHERE s.chat_id = h.id AND s.status <> 'ended') AS active_sessions`).
+		p.name AS project_name, p.original_name AS project_original, p.refs AS project_refs, (SELECT count(*) FROM terminal.sessions AS s WHERE s.chat_id = h.id AND s.status <> 'ended') AS active_sessions`).
 		Joins("JOIN connection.connections AS c ON c.id = h.connection_id").Joins("LEFT JOIN connection.projects AS p ON p.id = h.project_id"))
 }
 
@@ -123,8 +123,8 @@ func (r *Repository) Projects(ctx context.Context) ([]connection.ProjectRecord, 
 	return rows, err
 }
 
-func (r *Repository) RenameProject(ctx context.Context, id uuid.UUID, name string) error {
-	result := r.db.WithContext(ctx).Exec("UPDATE connection.projects SET name = ? WHERE id = ?", name, id)
+func (r *Repository) UpdateProject(ctx context.Context, p *connection.ProjectRecord, columns ...string) error {
+	result := r.db.WithContext(ctx).Table("connection.projects").Where("id = ?", p.ID).Select(columns).Updates(p)
 	if result.Error == nil && result.RowsAffected == 0 {
 		return core.ErrNotFound
 	}

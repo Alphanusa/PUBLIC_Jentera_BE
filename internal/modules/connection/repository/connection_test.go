@@ -77,6 +77,62 @@ func (f *fixture) chat(g *connection.Grant, project, label string) *connection.C
 
 func ptr[T any](v T) *T { return &v }
 
+func TestReferences(t *testing.T) {
+	f := setup(t)
+	g := f.connect(connection.App{Name: "Claude", Host: core.NewID().String()}, connection.Access{})
+	chat, loose := f.chat(g, "Toko", "Buat login"), f.chat(g, "", "Coba-coba")
+	of := func(chat *connection.ChatRecord) []connection.Reference {
+		t.Helper()
+		got, err := f.svc.References(f.ctx, chat.ID)
+		f.must(err)
+		return got
+	}
+	set := func(list ...connection.Reference) error {
+		_, err := f.svc.UpdateProject(f.ctx, *chat.ProjectID, connection.ProjectChange{References: &list})
+		return err
+	}
+	if p, err := f.svc.Project(f.ctx, *chat.ProjectID); err != nil || p.References == nil || len(p.References) != 0 {
+		t.Errorf("a new project: %+v %v", p, err)
+	}
+
+	f.must(set(connection.Reference{Name: " Repo \n toko ", URL: " https://github.com/a/toko "}))
+	want := []connection.Reference{{Name: "Repo toko", URL: "https://github.com/a/toko"}}
+	if got := of(chat); !slices.Equal(got, want) {
+		t.Errorf("references of the chat = %v", got)
+	}
+	if got := of(loose); len(got) != 0 {
+		t.Errorf("references of a chat without a project = %v", got)
+	}
+
+	// Neither a new name nor another chat of the project changes them.
+	p, err := f.svc.UpdateProject(f.ctx, *chat.ProjectID, connection.ProjectChange{Name: ptr("Toko Baru")})
+	f.must(err)
+	if p.Name != "Toko Baru" || !slices.Equal(p.References, want) {
+		t.Errorf("after the new name: %+v", p)
+	}
+	if got := of(f.chat(g, "Toko", "Buat logout")); !slices.Equal(got, want) {
+		t.Errorf("references of another chat = %v", got)
+	}
+
+	for _, wrong := range []connection.Reference{{Name: "", URL: "https://a.test"}, {Name: "a\x00", URL: "https://a.test"}, {Name: strings.Repeat("a", 101), URL: "https://a.test"},
+		{Name: "a", URL: ""}, {Name: "a", URL: "git@github.com:a/b.git"}, {Name: "a", URL: "javascript:alert(1)"}, {Name: "a", URL: "https://"}, {Name: "a", URL: "https://a.test/b c"},
+		{Name: "a", URL: "https://a.test/b\nc"}, {Name: "a", URL: "https://user:rahasia@a.test"}, {Name: "a", URL: "https://a.test/" + strings.Repeat("a", 500)}} {
+		if err := set(wrong); core.ErrorCode(err) != "validation_error" {
+			t.Errorf("%q: %v", wrong, err)
+		}
+	}
+	if err := set(make([]connection.Reference, 21)...); core.ErrorCode(err) != "validation_error" {
+		t.Errorf("too many: %v", err)
+	}
+	if got := of(chat); !slices.Equal(got, want) {
+		t.Errorf("a refused change was stored: %v", got)
+	}
+	f.must(set())
+	if got := of(chat); len(got) != 0 {
+		t.Errorf("after removing all: %v", got)
+	}
+}
+
 func TestChats(t *testing.T) {
 	f := setup(t)
 	app := connection.App{Name: "Claude", Host: core.NewID().String()} // the projects of another test are not ours
@@ -101,7 +157,7 @@ func TestChats(t *testing.T) {
 	}
 
 	// What a user corrected stays when the chat registers again.
-	_, err := f.svc.RenameProject(f.ctx, *first.ProjectID, "Jentera BE")
+	_, err := f.svc.UpdateProject(f.ctx, *first.ProjectID, connection.ProjectChange{Name: ptr("Jentera BE")})
 	f.must(err)
 	_, err = f.svc.UpdateChat(f.ctx, first.ID, connection.ChatChange{Label: ptr("Login")})
 	f.must(err)
@@ -143,7 +199,7 @@ func TestChats(t *testing.T) {
 	if p.Name != "Jentera BE" || p.OriginalName != "Jentera" || len(p.Chats) != 2 {
 		t.Errorf("%+v", p)
 	}
-	if _, err := f.svc.RenameProject(f.ctx, core.NewID(), "x"); !errors.Is(err, core.ErrNotFound) {
+	if _, err := f.svc.UpdateProject(f.ctx, core.NewID(), connection.ProjectChange{Name: ptr("x")}); !errors.Is(err, core.ErrNotFound) {
 		t.Errorf("an unknown project: %v", err)
 	}
 	c, err := f.svc.Get(f.ctx, connection.Viewer{ID: f.user.ID}, g.Connection.ID)

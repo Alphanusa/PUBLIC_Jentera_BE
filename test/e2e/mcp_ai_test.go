@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -504,6 +505,17 @@ func TestMCPTasks(t *testing.T) {
 	if out, err := world.Machine("rm -rf /tmp/kerja; mkdir -p /tmp/kerja/a /tmp/kerja/b; chown -R jentera: /tmp/kerja"); err != nil {
 		t.Fatal(out)
 	}
+	// The references that a user writes reach the chat, and below also its agents.
+	for _, one := range admin.ok("GET", "/v1/projects", nil).list(t) {
+		if slices.ContainsFunc(one["chats"].([]any), func(c any) bool { return c.(object)["id"] == chat }) {
+			path := "/v1/projects/" + one["id"].(string)
+			admin.refused(400, "validation_error", "PATCH", path, object{"references": []object{{"name": "Repo", "url": "git@github.com:uji/toko.git"}}})
+			admin.ok("PATCH", path, object{"references": []object{{"name": "Repo toko", "url": "https://github.com/uji/toko"}}})
+		}
+	}
+	if got := fmt.Sprint(a.use("get_controller", object{"controller_id": chat})["project_references"]); got != "[map[name:Repo toko url:https://github.com/uji/toko]]" {
+		t.Errorf("references of the chat = %s", got)
+	}
 	one := func(title, account, folder, instructions, check string, after ...string) object {
 		model := map[string]string{claude: "sonnet", codex: "gpt-uji"}[account]
 		return object{"key": title, "title": title, "account_id": account, "model": model, "server_id": server, "working_directory": folder, "instructions": instructions, "check_command": check, "depends_on": after}
@@ -566,6 +578,11 @@ func TestMCPTasks(t *testing.T) {
 
 	if told := startOf(t, "TULIS web"); !strings.Contains(told, `'developer_instructions="Aturan orang\n\nYou are a worker`) {
 		t.Errorf("Codex was not told its role besides what the person wrote: %s", told)
+	}
+	for _, task := range []string{"TULIS api", "TULIS web"} { // Claude Code and Codex
+		if told := startOf(t, task); !strings.Contains(told, "- Repo toko: https://github.com/uji/toko") {
+			t.Errorf("the agent of %s was not told the references: %s", task, told)
+		}
 	}
 
 	// A failed check stops what waits for it. Without a command somebody has to look.

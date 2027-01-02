@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/alphanusa/public_jentera_be/core/connection"
 	"github.com/alphanusa/public_jentera_be/core/server"
 )
 
@@ -91,6 +92,16 @@ func TestMachine(t *testing.T) {
 				t.Errorf("%s: %q is in %s", test.name, text, got)
 			}
 		}
+	}
+}
+
+func TestReferenceGuide(t *testing.T) {
+	if none := referenceGuide(nil); none != "" {
+		t.Errorf("without references: %s", none)
+	}
+	got := referenceGuide([]connection.Reference{{Name: "Repo", URL: "https://github.com/a/b"}, {Name: "Spesifikasi", URL: "https://docs.test/x"}})
+	if !strings.HasPrefix(got, "\nReferences") || !strings.HasSuffix(got, ":\n- Repo: https://github.com/a/b\n- Spesifikasi: https://docs.test/x\n") {
+		t.Errorf("guide = %s", got)
 	}
 }
 

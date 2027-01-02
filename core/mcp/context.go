@@ -33,16 +33,19 @@ type chatView struct {
 	Summary        string    `json:"summary,omitempty"`
 	ActiveSessions int       `json:"active_sessions"`
 	LastActiveAt   time.Time `json:"last_active_at"`
+
+	References []connection.Reference `json:"project_references,omitempty"`
 }
 
 func viewChat(row *connection.ChatRecord) chatView {
-	return chatView{row.ID, row.Label, row.ProjectName, row.WorkFolder(), row.Summary, row.ActiveSessions, row.LastActiveAt}
+	return chatView{row.ID, row.Label, row.ProjectName, row.WorkFolder(), row.Summary, row.ActiveSessions, row.LastActiveAt, row.References}
 }
 
-// viewOther is viewChat for a list, with only the beginning of the summary.
+// viewOther is viewChat for a list: with only the beginning of the summary, and without the
+// references, which all chats of a project share.
 func viewOther(row *connection.ChatRecord, max int) chatView {
 	v := viewChat(row)
-	v.Summary = action.Cut(v.Summary, max)
+	v.Summary, v.References = action.Cut(v.Summary, max), nil
 	return v
 }
 

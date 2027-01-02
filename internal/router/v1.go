@@ -159,6 +159,7 @@ func registerConnections(router fiber.Router, deps Deps, setup setup, m *Modules
 		setup.notify(ctx, pushservice.Notification{UserID: ownerID, Permission: permission.MCPManage, Kind: pushservice.KindApproval, ID: r.ID,
 			Title: brief(who) + " mengusulkan skill", Body: "Skill " + r.Name + from + " menunggu persetujuanmu", Path: "/skill/" + r.ID.String()})
 	})
+	m.AI.References(connections.References)
 	m.AI.OnSkills(func(ctx context.Context, r *ai.RunRecord, got []string, wrote []ai.Skill) string {
 		g, err := connections.Look(ctx, *r.ConnectionID)
 		if err != nil {

@@ -43,7 +43,8 @@ type postApproveAccess struct {
 }
 
 type patchProject struct {
-	Name string `json:"name" validate:"required,max=100"`
+	Name       *string                 `json:"name" validate:"omitempty,min=1,max=100"`
+	References *[]connection.Reference `json:"references"`
 }
 
 type patchChat struct {
@@ -129,8 +130,8 @@ func Register(api fiber.Router, svc *connection.Service, auth *authmw.Auth) {
 		if err := c.Bind().Body(&body); err != nil {
 			return "", nil, err
 		}
-		project, err := svc.RenameProject(c.Context(), p.Id, body.Name)
-		return "Nama project diubah", project, err
+		project, err := svc.UpdateProject(c.Context(), p.Id, connection.ProjectChange{Name: body.Name, References: body.References})
+		return "Project diubah", project, err
 	}))
 	api.Patch("/chats/:id", control, types.WithID(func(c fiber.Ctx, p types.ParamId) (string, any, error) {
 		var body patchChat
