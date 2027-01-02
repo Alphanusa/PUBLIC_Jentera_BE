@@ -35,7 +35,7 @@ services:
       replicas: 1
 
   postgres:
-    image: postgres:17-alpine
+    image: postgres:19-alpine
     environment:
       # Postgres applies these only when it creates the volume.
       POSTGRES_USER: ${DB_USER:-postgres}
