@@ -37,7 +37,12 @@ func (s *Service) watch(serverID uuid.UUID) {
 
 func (s *Service) keepWatching(serverID uuid.UUID) {
 	var conn *server.Conn
+	var pc *pcEvents // of a Windows computer
 	drop := func() {
+		if pc != nil {
+			_ = pc.files.Close()
+			pc = nil
+		}
 		if conn != nil {
 			_ = conn.Close()
 			conn = nil
@@ -71,8 +76,18 @@ func (s *Service) keepWatching(serverID uuid.UUID) {
 			}
 		}
 		news := map[uuid.UUID][]byte{}
-		if conn != nil && conn.Platform == server.PlatformLinux {
-			if news, err = readEvents(s.ctx, conn, runs); err != nil {
+		if conn != nil {
+			if conn.Platform == server.PlatformWindows {
+				if pc == nil {
+					pc, err = openPC(s.ctx, conn)
+				}
+				if err == nil {
+					news, err = pc.read(runs)
+				}
+			} else {
+				news, err = readEvents(s.ctx, conn, runs)
+			}
+			if err != nil {
 				drop() // the link broke; the next look tries again
 			}
 		}
@@ -101,13 +116,18 @@ func readEvents(ctx context.Context, conn *server.Conn, runs []RunRecord) (map[u
 		if err != nil {
 			continue
 		}
-		end := strings.LastIndexByte(text, '\n') + 1
-		if end == 0 && len(text) >= readMax { // one line that never fits
-			end = len(text)
-		}
-		news[id] = []byte(text[:end])
+		news[id] = wholeLines([]byte(text))
 	}
 	return news, nil
+}
+
+// wholeLines leaves out the end of text that is still being written.
+func wholeLines(text []byte) []byte {
+	end := bytes.LastIndexByte(text, '\n') + 1
+	if end == 0 && len(text) >= readMax { // one line that never fits
+		end = len(text)
+	}
+	return text[:end]
 }
 
 // advance changes a run by its new events and by the state of its terminal.
@@ -161,7 +181,7 @@ func (s *Service) advance(r *RunRecord, news []byte, conn *server.Conn) {
 	if len(news) == 0 && r.State == was.State && !ended {
 		return
 	}
-	if turned && r.Problem == nil { // after a turn that was stopped, a skill may be half written
+	if turned && r.Problem == nil && conn.Platform != server.PlatformWindows { // after a turn that was stopped, a skill may be half written
 		s.takeSkills(conn, r)
 	}
 	if err := s.repo.UpdateRun(s.ctx, r, "state", "state_at", "model_used", "conversation", "message", "results", "problem", "turns", "input_tokens", "output_tokens", "cached_tokens",

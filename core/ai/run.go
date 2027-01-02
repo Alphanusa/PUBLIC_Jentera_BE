@@ -389,13 +389,7 @@ func (s *Service) run(ctx context.Context, v Viewer, in StartInput) (context.Con
 		return ctx, nil, err
 	}
 	run.SessionID = &session.ID
-	columns := []string{"session_id"}
-	if conn.Platform == server.PlatformWindows {
-		// shortcut: the hooks were not tried on Windows, so what the agent does there
-		// is not known. Add them when they were.
-		run.State, columns = Unknown, append(columns, "state")
-	}
-	if err := s.repo.UpdateRun(context.WithoutCancel(ctx), run, columns...); err != nil {
+	if err := s.repo.UpdateRun(context.WithoutCancel(ctx), run, "session_id"); err != nil {
 		return ctx, nil, err
 	}
 	if run.ActivityID != nil {
@@ -514,9 +508,13 @@ var hookEvents = map[string][]string{
 // settings of the person. Codex runs only hooks whose hash it was told to trust.
 func (p program) codexHooks(ctx context.Context, conn Runner, folder string) []string {
 	quote := func(v string) string { raw, _ := json.Marshal(v); return string(raw) } // also a string of TOML
+	hook, more := hook, map[string]string{}
+	if p.platform == server.PlatformWindows {
+		hook, more = codexHookPC, map[string]string{"Interrupt": ",timeout=3"} // the most that Codex allows; 1 is too short for PowerShell
+	}
 	options := []string{}
 	for _, event := range hookEvents[Codex] {
-		options = append(options, "-c", "hooks."+event+`=[{hooks=[{type="command",command=`+quote(hook)+`}]}]`)
+		options = append(options, "-c", "hooks."+event+`=[{hooks=[{type="command",command=`+quote(hook)+more[event]+`}]}]`)
 	}
 	results, err := p.ask(ctx, conn, options, request{"hooks/list", map[string]any{"cwds": []string{folder}}})
 	var answer struct {
@@ -551,7 +549,7 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 	}
 	guide += referenceGuide(in.references) + p.skillGuide(p.skillsAt(home, run.ID, gotSkills), in.Skills)
 	proposes := "" // where it writes skills
-	// shortcut: on Windows nothing tells when a turn ends (see run). Add this there when it does.
+	// shortcut: readNewSkills needs sh and tar. Add this on Windows when it reads over SFTP.
 	if run.ConnectionID != nil && !windows {
 		proposes = p.skillsAt(home, run.ID, newSkills)
 		guide += newSkillGuide(proposes, in.Skills)
@@ -567,9 +565,7 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 		if run.Effort != nil {
 			args = append(args, "-c", "model_reasoning_effort="+*run.Effort)
 		}
-		if !windows {
-			args = append(args, p.codexHooks(ctx, conn, in.Folder)...)
-		}
+		args = append(args, p.codexHooks(ctx, conn, in.Folder)...)
 		if run.ConnectionID != nil { // no apps of the ChatGPT account for what an AI starts
 			args = append(args, "-c", "features.apps=false")
 		}
@@ -612,7 +608,7 @@ func (p program) command(ctx context.Context, conn Runner, home string, key bool
 		if prompt != "" {
 			args = append(args, "--", prompt)
 		}
-		return append([]string{p.path}, args...), p.env(), nil
+		return p.onPC(ctx, conn, home+`\.jentera\runs\`+run.ID.String(), args)
 	}
 
 	dir := home + "/.jentera/runs/" + run.ID.String()
@@ -680,11 +676,7 @@ const tokenName = "JENTERA_MCP_TOKEN"
 // is asked in Jentera, so not here again.
 func (p program) settings(key bool, mcps []MCP) map[string]any {
 	command := map[string]any{"type": "command", "command": hook}
-	hooks := map[string]any{}
-	for _, event := range hookEvents[Claude] {
-		hooks[event] = []any{map[string]any{"hooks": []any{command}}}
-	}
-	settings := map[string]any{"hooks": hooks, "statusLine": command}
+	settings := claudeHooks(command, command)
 	if key {
 		settings["apiKeyHelper"] = "cat " + server.Quote(p.dir+"/key")
 	}
@@ -696,6 +688,16 @@ func (p program) settings(key bool, mcps []MCP) map[string]any {
 		settings["permissions"] = map[string]any{"allow": allow}
 	}
 	return settings
+}
+
+// claudeHooks are the settings of Claude Code that run one command for every event, and one
+// for its status line.
+func claudeHooks(hook, statusLine map[string]any) map[string]any {
+	hooks := map[string]any{}
+	for _, event := range hookEvents[Claude] {
+		hooks[event] = []any{map[string]any{"hooks": []any{hook}}}
+	}
+	return map[string]any{"hooks": hooks, "statusLine": statusLine}
 }
 
 // event is what the hooks and the status line of both programs write.
@@ -837,7 +839,11 @@ func (r *RunRecord) apply(e *event, f *follower, now time.Time) {
 			}
 			break
 		}
-		f.retrying, r.Problem = time.Time{}, nil
+		f.retrying = time.Time{}
+		if e.Status == "cancelled" { // Interrupt runs at the same time, and can be written first
+			break
+		}
+		r.Problem = nil
 		if r.State != WaitingInput {
 			state(Working)
 		}

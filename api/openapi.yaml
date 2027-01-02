@@ -4224,7 +4224,7 @@ components:
           description: |
             `starting` baru dimulai, `working` sedang bekerja, `waiting_input` bertanya atau meminta izin, `idle` gilirannya
             selesai, `logged_out` akun ter-logout, `limited` kena limit, `finished` program berakhir, `failed` program gagal,
-            `unknown` tidak bisa dipastikan. Di PC Windows statusnya selalu `unknown` sampai program berakhir.
+            `unknown` tidak bisa dipastikan, misalnya karena terminalnya dihentikan.
           enum: [starting, working, waiting_input, idle, logged_out, limited, finished, failed, unknown]
         chat: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }
         task: { oneOf: [{ $ref: "#/components/schemas/Ref" }, { type: "null" }] }

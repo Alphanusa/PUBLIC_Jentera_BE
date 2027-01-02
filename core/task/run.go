@@ -590,7 +590,8 @@ func (s *Service) follow(ctx context.Context, l *ListRecord, t *Record, g *conne
 	case r.State == ai.Idle && s.held(ctx, r):
 		wait("Kamu memegang kendali terminalnya. Lepas kendali supaya tugas ini dilanjutkan")
 	case r.State == ai.Idle, r.State == ai.Finished && r.Turns > 0, r.EndedAt != nil && r.Turns == 0 && r.ModelUsed == nil && r.Message == "" && r.Problem == nil && r.State == ai.Unknown:
-		// The last is a PC, which does not tell what an agent does, only that it ended.
+		// shortcut: the last is a run on a PC from before Jentera could read there what an
+		// agent does. Remove it when those have ended.
 		t.Summary = r.Message
 		s.close(ctx, t)
 		return s.check(ctx, t, g)

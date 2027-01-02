@@ -35,3 +35,14 @@ func TestResults(t *testing.T) {
 		t.Errorf("results of the runs = %q", got)
 	}
 }
+
+// TestInterrupted has the events of Codex in the order that a Windows computer once wrote them.
+func TestInterrupted(t *testing.T) {
+	r, now := &RunRecord{Provider: Codex, State: Working}, time.Now()
+	for _, e := range []event{{Name: "Interrupt"}, {Name: "PostModelRequest", Status: "cancelled"}} {
+		r.apply(&e, &follower{}, now)
+	}
+	if r.State != Idle || r.Turns != 1 || r.Problem == nil || *r.Problem != Interrupted {
+		t.Errorf("%s after %d turns, %v", r.State, r.Turns, r.Problem)
+	}
+}
