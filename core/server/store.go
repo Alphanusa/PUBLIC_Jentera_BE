@@ -21,6 +21,7 @@ type Record struct {
 	Tags            []string `gorm:"serializer:json"`
 	Description     string
 	ProjectFolder   string // as chosen, "" for the default; with Agent as the computer says
+	HeavyLimit      int    // how many heavy commands may run at once, 0 for any number
 	Enabled         bool
 	LoginKey        []byte
 	PermitKey       []byte

@@ -64,13 +64,14 @@ type Service struct {
 	// mu is held by whoever changes a list or task, so that nobody writes over the
 	// change of another.
 	mu       sync.Mutex
-	starting map[uuid.UUID]uuid.UUID // the account of tasks whose agent starts now
-	later    map[uuid.UUID]time.Time // when to try a task again that a server had no room for
-	changed  chan struct{}           // closed at every change
+	starting map[uuid.UUID]uuid.UUID   // the account of tasks whose agent starts now
+	later    map[uuid.UUID]time.Time   // when to try a task again that a server had no room for
+	checks   map[uuid.UUID]*action.Job // the commands that check tasks now
+	changed  chan struct{}             // closed at every change
 }
 
 func New(deps Deps) *Service {
-	return &Service{Deps: deps, ctx: context.Background(), kick: make(chan struct{}, 1), starting: map[uuid.UUID]uuid.UUID{}, later: map[uuid.UUID]time.Time{}, changed: make(chan struct{})}
+	return &Service{Deps: deps, ctx: context.Background(), kick: make(chan struct{}, 1), starting: map[uuid.UUID]uuid.UUID{}, later: map[uuid.UUID]time.Time{}, checks: map[uuid.UUID]*action.Job{}, changed: make(chan struct{})}
 }
 
 // Task is a task as the API shows it.
@@ -549,6 +550,9 @@ func person(ctx context.Context) bool { return core.ViaFrom(ctx).Connection.ID =
 func (s *Service) cancel(ctx context.Context, t *Record) error {
 	now := time.Now()
 	t.Status, t.WaitingFor, t.EndedAt = Cancelled, nil, &now
+	if job := s.checks[t.ID]; job != nil {
+		job.Stop()
+	}
 	if err := s.unask(ctx, t); err != nil {
 		return err
 	}

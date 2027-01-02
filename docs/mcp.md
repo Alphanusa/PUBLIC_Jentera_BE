@@ -131,6 +131,28 @@ Untuk mengaktifkan sudo yang off:
 
 Codex dan Claude Code yang dijalankan Jentera di server Linux menerima saran yang sama lewat hook, tepat setelah command-nya ditolak. Sarannya mengikuti keadaan server saat agent itu dimulai.
 
+### Batas pekerjaan berat
+
+Beberapa build atau tes penuh sekaligus bisa menghabiskan CPU dan memori satu server. Di halaman server, tombol Ubah, user mengisi **Batas pekerjaan berat**: berapa yang boleh berjalan bersamaan, 1 sampai 20, dihitung dari semua project, koneksi, dan agent. Sisanya antre, yang datang lebih dulu jalan lebih dulu. Bawaannya kosong, yaitu tanpa batas.
+
+| Yang menjalankan | Kapan ikut antre |
+|---|---|
+| `check_command` tugas | Selalu. Selama antre statusnya `checking` dengan `waiting_for` berisi `heavy` |
+| Leader, lewat `exec_command` | Kalau ia menyebut `heavy: true`. Selama antre statusnya `queued` |
+| Worker, dan agent lain yang dimulai lewat Jentera | Kalau ia menulis `~/.jentera/heavy` di depan command-nya. Agent diberi tahu saat dimulai |
+| Orang di terminal Jentera | Kalau ia menulis `~/.jentera/heavy` di depan command-nya |
+
+- Waktu antre tidak mengurangi `timeout_seconds` atau batas 30 menit `check_command`. Untuk worker, waktu antre ikut terhitung di `max_minutes` tugasnya.
+- Batas yang diganti langsung berlaku, juga untuk yang sedang antre. Yang sudah berjalan tidak dihentikan.
+- Giliran lepas sendiri saat command-nya berakhir, mati, atau koneksinya putus. Yang masih jalan di latar belakang setelah command-nya selesai tidak dihitung.
+- Kalau Jentera dimulai ulang, pemeriksaan tugas yang masih antre mengantre lagi.
+- Ini petunjuk untuk worker, bukan pagar: Jentera tidak mengenali build yang dijalankan tanpa `~/.jentera/heavy`.
+- Claude Code dengan aturan izin per command, misalnya `Bash(npm run build)`, akan bertanya lagi, karena command-nya sekarang diawali `~/.jentera/heavy`. Tambahkan aturan `Bash(~/.jentera/heavy npm run build)`.
+- Server butuh program `flock` dari paket `util-linux`, yang sudah ada di hampir semua Linux. Komputer Windows belum bisa.
+- Kalau satu server dipakai beberapa Jentera, semuanya memakai antrean yang sama, masing-masing dengan batasnya sendiri.
+
+Cara kerjanya ada di [`core/server/heavy.sh`](../core/server/heavy.sh): setiap giliran adalah kunci file di `~/.jentera/heavy.d`.
+
 ### Tempat AI menaruh pekerjaannya
 
 Setiap server dan komputer punya satu **folder project**, bawaannya `~/projects`. Untuk server, foldernya diatur di halaman server itu. Untuk komputer, di aplikasi Jentera di komputer itu.

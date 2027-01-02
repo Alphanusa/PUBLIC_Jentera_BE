@@ -75,7 +75,8 @@ func TestMachine(t *testing.T) {
 		on       server.Server
 		has, not []string
 	}{
-		{"sudo is active", server.Server{Sudo: "active", ProjectFolder: "/srv/projects"}, []string{"jentera-sudo COMMAND", "outside your own sandbox", "belong in /srv/projects,", "https://github.com/OWNER/REPO.git"}, []string{"Nothing can run as root"}},
+		{"sudo is active", server.Server{Sudo: "active", ProjectFolder: "/srv/projects"}, []string{"jentera-sudo COMMAND", "outside your own sandbox", "belong in /srv/projects,", "https://github.com/OWNER/REPO.git"}, []string{"Nothing can run as root", "jentera/heavy"}},
+		{"a limit for heavy commands", server.Server{HeavyLimit: 2}, []string{"at most 2 heavy commands", "~/.jentera/heavy COMMAND"}, nil},
 		{"sudo is off", server.Server{Sudo: "off"}, []string{"Nothing can run as root"}, []string{"jentera-sudo COMMAND", "outside your own sandbox"}},
 		{"sudo is held", server.Server{Sudo: "held"}, []string{"Nothing can run as root"}, []string{"jentera-sudo COMMAND"}},
 		{"a computer", server.Server{Agent: true, Platform: server.PlatformWindows, ProjectFolder: "/C:/Users/a/projects"}, []string{"jentera-admin COMMAND", "belong in C:/Users/a/projects,"}, []string{"jentera-sudo COMMAND"}},

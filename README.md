@@ -14,6 +14,7 @@ API Jentera, ditulis dengan Go, [Fiber](https://gofiber.io/) v3, dan PostgreSQL.
 - **MCP** untuk ChatGPT, Claude, Codex, dan Claude Code: server, terminal, command, file, dan tugas. Jentera mengurus sendiri login koneksinya, dan setiap koneksi punya izin sendiri. Panduannya di [`docs/mcp.md`](docs/mcp.md).
 - **Codex dan Claude Code** resmi di server, dengan beberapa akun, login lewat link, serta pemakaian dan limit per akun.
 - **Tugas**: AI yang memimpin membagi pekerjaan, memilih akun dan model, dan Jentera menjalankannya berurutan, juga setelah chat-nya ditutup.
+- **Batas pekerjaan berat** per server: berapa build dan tes penuh yang boleh berjalan bersamaan dari semua project. Sisanya antre.
 - **Audit** untuk semua tindakan di atas.
 
 ## Mencoba tanpa Logto dan tanpa server

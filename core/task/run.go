@@ -27,6 +27,8 @@ const (
 	keepOutput = 4000
 	// noRoom is how long a task waits after a server had too many sessions.
 	noRoom = time.Minute
+	// noTurn is after how long a check that has not begun is shown as waiting for its turn.
+	noTurn = 2 * time.Second
 	// settle is how long an agent may stay idle after its start, before its first turn.
 	settle = 20 * time.Second
 )
@@ -42,7 +44,9 @@ func (s *Service) Start(ctx context.Context) error {
 	for i := range lists {
 		err := s.change(ctx, lists[i].ID, func(_ *ListRecord, tasks []Record) error {
 			for j := range tasks {
-				if tasks[j].Status == Checking { // its command ended with the last process
+				// Its command ended with the last process. One that still waited for its turn
+				// had not begun, so follow starts it again.
+				if tasks[j].Status == Checking && tasks[j].WaitingFor == nil {
 					s.checked(&tasks[j], nil, "", "Jentera dimulai ulang saat pemeriksaan berjalan, jadi hasilnya tidak pasti")
 					if err := s.Repo.SaveTask(ctx, &tasks[j]); err != nil {
 						return err
@@ -154,11 +158,11 @@ func (s *Service) advance(ctx context.Context, l *ListRecord) error {
 	for i := range tasks {
 		t := &tasks[i]
 		if _, starts := s.starting[t.ID]; !starts && !stopped {
-			was, why := t.Status, t.Error
+			was, why, waits := t.Status, t.Error, t.WaitingFor
 			if err := s.follow(ctx, l, t, grant, ofTask(runs, t.ID)); err != nil {
 				return err
 			}
-			if t.Status != was || !same(t.Error, why) {
+			if t.Status != was || !same(t.Error, why) || !same(t.WaitingFor, waits) {
 				if err := store(t, was); err != nil {
 					return err
 				}
@@ -481,6 +485,12 @@ func (t *Record) fail(why string) {
 
 // follow sets a running task to what its agent does. The caller stores it.
 func (s *Service) follow(ctx context.Context, l *ListRecord, t *Record, g *connection.Grant, runs []ai.RunRecord) error {
+	if t.Status == Checking && s.checks[t.ID] == nil && s.Servers.Connected(t.ServerID) { // see Start
+		if g != nil {
+			ctx = acting(ctx, l, g)
+		}
+		return s.check(ctx, t, g)
+	}
 	if t.Status != Running && t.Status != WaitingInput && t.Status != WaitingLogin {
 		return nil
 	}
@@ -605,7 +615,7 @@ func (s *Service) end(ctx context.Context, session uuid.UUID) {
 // own work is no proof, so without a command somebody has to look. ctx is of acting.
 func (s *Service) check(ctx context.Context, t *Record, g *connection.Grant) error {
 	now := time.Now()
-	t.Error, t.Checked = nil, nil
+	t.WaitingFor, t.Error, t.Checked = nil, nil, nil
 	if t.CheckCommand == nil {
 		t.Status, t.EndedAt = Review, &now
 		return nil
@@ -615,7 +625,7 @@ func (s *Service) check(ctx context.Context, t *Record, g *connection.Grant) err
 		return nil
 	}
 	t.Status = Checking
-	job, err := s.Actions.Run(ctx, action.Command{ServerID: t.ServerID, Script: *t.CheckCommand, Cwd: t.WorkingDirectory, Timeout: checkFor, Purpose: "Memeriksa tugas: " + t.Title, Kind: action.KindCheck})
+	job, err := s.Actions.Run(ctx, action.Command{ServerID: t.ServerID, Script: *t.CheckCommand, Cwd: t.WorkingDirectory, Timeout: checkFor, Purpose: "Memeriksa tugas: " + t.Title, Kind: action.KindCheck, Heavy: true})
 	if err != nil {
 		var known *core.APIError
 		if !errors.As(err, &known) {
@@ -624,27 +634,55 @@ func (s *Service) check(ctx context.Context, t *Record, g *connection.Grant) err
 		s.checked(t, nil, "", "Pemeriksaan tidak bisa dijalankan: "+known.Message)
 		return nil
 	}
-	core.Background.Go("Waiting for the check of a task failed", func() {
-		select {
-		case <-job.Done:
-		case <-s.ctx.Done(): // the next start says that it is not certain
-			return
-		}
-		err := s.change(s.ctx, t.ListID, func(l *ListRecord, tasks []Record) error {
+	s.checks[t.ID] = job
+	id, listID := t.ID, t.ListID
+	core.Background.Go("Waiting for the check of a task failed", func() { s.await(id, listID, job) })
+	return nil
+}
+
+// await follows the command that checks a task, and stores what comes of it.
+func (s *Service) await(id, listID uuid.UUID, job *action.Job) {
+	change := func(f func(l *ListRecord, t *Record)) {
+		err := s.change(s.ctx, listID, func(l *ListRecord, tasks []Record) error {
 			for i := range tasks {
-				if now := &tasks[i]; now.ID == t.ID && now.Status == Checking {
-					s.result(now, job)
-					s.notify(s.ctx, l, now)
-					return s.Repo.SaveTask(s.ctx, now)
+				if t := &tasks[i]; t.ID == id && t.Status == Checking && s.checks[id] == job {
+					f(l, t)
+					return s.Repo.SaveTask(s.ctx, t)
 				}
 			}
 			return nil
 		})
 		if err != nil {
-			slog.Error("Storing the check of a task failed", "task_id", t.ID, "error", err)
+			slog.Error("Storing the check of a task failed", "task_id", id, "error", err)
 		}
+	}
+	select {
+	case <-job.Begun:
+	case <-job.Done:
+	case <-s.ctx.Done():
+	case <-time.After(noTurn):
+		change(func(_ *ListRecord, t *Record) { t.WaitingFor = text(ForHeavy) })
+		select {
+		case <-job.Begun:
+			change(func(_ *ListRecord, t *Record) { t.WaitingFor = nil })
+		case <-job.Done:
+		case <-s.ctx.Done():
+		}
+	}
+	select {
+	case <-job.Done:
+	case <-s.ctx.Done(): // the next start goes on, or says that it is not certain
+		return
+	}
+	change(func(l *ListRecord, t *Record) {
+		s.result(t, job)
+		s.notify(s.ctx, l, t)
 	})
-	return nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.checks[id] == job {
+		delete(s.checks, id)
+	}
 }
 
 func (s *Service) result(t *Record, job *action.Job) {
@@ -659,6 +697,8 @@ func (s *Service) result(t *Record, job *action.Job) {
 		s.checked(t, a.ExitCode, output, fmt.Sprintf("Pemeriksaan gagal dengan kode %d", *a.ExitCode))
 	case a.Status == action.StatusInterrupted:
 		s.checked(t, nil, output, "Pemeriksaan dihentikan")
+	case a.Status == action.StatusFailed: // without an exit code it did not begin
+		s.checked(t, nil, "", "Pemeriksaan tidak bisa dijalankan: "+output)
 	default:
 		s.checked(t, nil, output, "Hasil pemeriksaan tidak pasti")
 	}
@@ -667,7 +707,7 @@ func (s *Service) result(t *Record, job *action.Job) {
 // checked stores the result of a check: failed when why is set.
 func (s *Service) checked(t *Record, code *int, output, why string) {
 	now := time.Now()
-	t.Status, t.Error, t.EndedAt, t.Checked = Done, nil, &now, &Check{ExitCode: code, Output: output, At: now}
+	t.Status, t.WaitingFor, t.Error, t.EndedAt, t.Checked = Done, nil, nil, &now, &Check{ExitCode: code, Output: output, At: now}
 	if why != "" {
 		t.fail(why)
 	}

@@ -3127,6 +3127,14 @@ components:
             Folder home dan folder yang memuatnya ditolak dengan `400 bad_project_folder`. Dengan `agent` ditolak
             dengan `409 unsupported`, karena setelannya ada di komputer itu.
           examples: ["/srv/projects"]
+        heavy_limit:
+          type: integer
+          minimum: 0
+          maximum: 20
+          description: |
+            Lihat `heavy_limit` di `Server`. Kalau servernya terhubung, batasnya langsung dipasang, dan ditolak dengan
+            `409 flock_missing` kalau program `flock` tidak ada di sana, atau `409 heavy_limit_not_set` kalau gagal
+            karena hal lain. Untuk `windows` ditolak dengan `409 unsupported`.
         enabled: { type: boolean }
     HostKey:
       type: object
@@ -3163,7 +3171,7 @@ components:
       enum: [pending, connected, disconnected, host_key_changed, disabled]
     Server:
       type: object
-      required: [id, name, platform, agent, host, port, username, tags, description, project_folder, enabled, status, status_reason, host_key, enrollment, agent_version, latest_agent_version, sudo, sudo_held_reason, readiness, active_sessions, last_connected_at, created_at, updated_at]
+      required: [id, name, platform, agent, host, port, username, tags, description, project_folder, heavy_limit, enabled, status, status_reason, host_key, enrollment, agent_version, latest_agent_version, sudo, sudo_held_reason, readiness, active_sessions, last_connected_at, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -3185,6 +3193,11 @@ components:
             Path lengkap folder tempat AI menaruh pekerjaannya, satu folder per project. Diawali `~/` selama folder
             home-nya belum diketahui, yaitu sebelum terhubung pertama kali. Dengan `agent`, dipilih di komputer itu.
           examples: ["/home/jentera/projects"]
+        heavy_limit:
+          type: integer
+          description: |
+            Berapa pekerjaan berat, seperti build dan tes penuh, yang boleh berjalan bersamaan di server ini, untuk semua
+            project. Sisanya antre. 0 berarti tanpa batas, dan selalu 0 untuk `windows`.
         enabled: { type: boolean }
         status: { $ref: "#/components/schemas/ServerStatus" }
         status_reason:
@@ -3920,10 +3933,11 @@ components:
         waiting_for:
           type: [string, "null"]
           description: |
-            Hanya untuk `queued`: `tasks` menunggu tugas lain, `account` akun penuh, `parallel` batas paralel tercapai,
+            Untuk `checking`: `heavy` command pemeriksaan menunggu giliran, karena pekerjaan berat lain di server itu sudah
+            mencapai `heavy_limit`. Untuk `queued`: `tasks` menunggu tugas lain, `account` akun penuh, `parallel` batas paralel tercapai,
             `server` server terputus, `paused` daftar dijeda, `stopped` AI sedang dihentikan, `access` akses koneksi berubah,
             `approval` menunggu user mengizinkan akun yang harus ditanyakan dulu (lihat `ask_first` di `AIAccount`).
-          enum: [tasks, account, parallel, server, paused, stopped, access, approval, null]
+          enum: [tasks, account, parallel, server, paused, stopped, access, approval, heavy, null]
         attempt: { type: integer, description: "0 sebelum mulai, 1 untuk percobaan pertama" }
         session:
           description: Terminal percobaan terakhir. Ditutup sendiri setelah agent selesai.
