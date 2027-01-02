@@ -66,7 +66,7 @@ test-postgres: ## Run all tests against a throwaway PostgreSQL, e.g. make test-p
 	bash test/run-go-tests.sh $(ARGS)
 
 e2e: ## Test everything against a pretend login provider and a real sshd (needs Docker)
-	$(GO) test -tags e2e -count=1 ./test/e2e
+	$(GO) test -tags e2e -count=1 -timeout 20m ./test/e2e
 
 clean: ## Remove build artifacts
 	rm -rf $(BIN_DIR) agent
