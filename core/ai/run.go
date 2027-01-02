@@ -839,7 +839,11 @@ func (r *RunRecord) apply(e *event, f *follower, now time.Time) {
 			}
 			break
 		}
-		f.retrying, r.Problem = time.Time{}, nil
+		f.retrying = time.Time{}
+		if e.Status == "cancelled" { // Interrupt runs at the same time, and can be written first
+			break
+		}
+		r.Problem = nil
 		if r.State != WaitingInput {
 			state(Working)
 		}
