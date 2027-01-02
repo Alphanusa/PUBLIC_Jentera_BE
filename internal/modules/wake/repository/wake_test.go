@@ -367,12 +367,15 @@ func TestWebhook(t *testing.T) {
 	if _, m := a.next(t, soon, first); m["type"] != "verification" {
 		t.Errorf("the first request is %v", m)
 	}
-	// The same again needs no proof; a new secret does, and the old one signs for a while.
+	// A renewal needs no proof again, also not with a new secret: an app that is asked and
+	// does not answer would lose its subscription. The old secret signs for a while.
+	a.lies.Store(true)
 	if again := f.subscribe(a.URL, first); again.ID != sub.ID {
 		t.Errorf("the id changed to %s", again.ID)
 	}
 	f.subscribe(a.URL, second)
-	a.next(t, soon, second)
+	a.silent(t, 100*time.Millisecond)
+	a.lies.Store(false)
 
 	a.answer.Store(503)
 	session := core.NewID()
@@ -394,6 +397,42 @@ func TestWebhook(t *testing.T) {
 		t.Errorf("took %q", got)
 	}
 	a.silent(t, soon)
+}
+
+// TestSubscribeAgain has an app that stops its subscription and starts it again while a
+// notice waits, as ChatGPT does when a task is paused and resumed.
+func TestSubscribeAgain(t *testing.T) {
+	f, a := setup(t, true), newApp(t)
+	f.svc.Start(f.Context())
+	key := secret()
+	f.subscribe(a.URL, key)
+	a.next(t, soon, key)
+	lapsed := func(want bool) {
+		t.Helper()
+		if got, err := f.repo.Lapsed(t.Context(), f.chat, time.Now()); err != nil || got != want {
+			t.Errorf("lapsed = %v %v, want %v", got, err, want)
+		}
+	}
+	f.add(core.NewID(), "idle")
+	a.next(t, soon, key)
+	lapsed(false)
+	if err := f.svc.Unsubscribe(f.Context(), f.connection, f.chat, a.URL); err != nil {
+		t.Fatal(err)
+	}
+	lapsed(true)
+	f.take("a")
+	f.add(core.NewID(), "idle")
+	a.silent(t, soon)
+	f.subscribe(a.URL, key)
+	lapsed(false)
+	if _, m := a.next(t, soon, key); m["type"] != "verification" {
+		t.Errorf("the first request is %v", m)
+	}
+	// The app first has to get the answer to its subscription.
+	a.silent(t, 3*time.Second)
+	if _, m := a.next(t, soon, key); m["name"] != wake.Event {
+		t.Errorf("sent %v", m)
+	}
 }
 
 func TestWebhookEnds(t *testing.T) {

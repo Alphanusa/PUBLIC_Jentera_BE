@@ -304,6 +304,26 @@ Kabar mengikuti chat yang memimpin pekerjaannya sekarang, bukan chat yang memula
 2. Di chat yang memimpin, minta ChatGPT berlangganan event `work.ready` dari Jentera untuk chat itu, lalu setujui. Lakukan sebelum pekerjaan dimulai. Jentera juga menyuruh AI menawarkannya satu kali per chat.
 3. Beri pekerjaannya, lalu tinggalkan chat itu.
 
+#### Kalau ChatGPT menjeda langganannya sendiri
+
+Langganan di ChatGPT adalah sebuah tugas di halaman **Scheduled**. Status `is_enabled` dan `paused` adalah milik tugas itu. Jentera tidak bisa membaca atau mengubahnya: protokolnya tidak punya pesan untuk menjeda, dan ChatGPT tidak mendukung pesan `terminated`. [Menurut OpenAI](https://help.openai.com/en/articles/10291617), tugas bisa dijeda kalau tidak aktif, menunggu persetujuan, atau chat-nya diarsipkan atau dihapus. Ada laporan bahwa tugasnya dijeda 4 detik setelah kiriman diterima, tanpa riwayat run, di [server MCP lain](https://community.openai.com/t/mcp-events-dot-task-pauses-4-seconds-after-http-200-with-no-visible-run/1453061).
+
+Untuk tahu apa yang terjadi, cocokkan jam jeda di ChatGPT dengan:
+
+1. **Koneksi > Riwayat kabar** di Jentera: jam kabar dikirim, dan apakah ChatGPT menerimanya.
+2. Log server Jentera:
+
+| Baris di log | Artinya |
+|---|---|
+| `An app subscribed a chat` | ChatGPT berlangganan, atau memperpanjang (`renewed=true`) |
+| `An app ended the subscription of a chat` | ChatGPT yang menghentikan langganannya |
+| `A request of an app was refused` dengan `method=events/subscribe` | Jentera menolak langganan atau perpanjangannya, dengan sebabnya |
+| `An app did not take a notice` | ChatGPT menolak kiriman |
+
+Pada pemakaian nyata pertama, 2 Januari 2027, langganannya tiga kali berhenti setelah tepat satu kabar diterima ChatGPT. Karena itu `wait_for_work` memberi tahu chat kalau langganannya mati, dan menyuruhnya menyalakan lagi sebelum mengakhiri giliran.
+
+Kabar yang muncul selama langganan berhenti tidak hilang: Jentera mengirimnya saat chat berlangganan lagi, dan `wait_for_work` juga memberikannya.
+
 Jentera harus bisa dibuka dari internet, dan server Jentera harus bisa mengirim HTTPS ke internet. Workspace Lokal tidak punya alamat, jadi di sana event tidak tersedia.
 
 ### Menyalakannya di Claude
@@ -313,7 +333,8 @@ Claude Code 2.1.304 atau yang lebih baru memakai MCP Tasks tanpa pengaturan. Min
 ### Webhook
 
 - Alamatnya harus `https` di internet. Alamat di jaringan sendiri ditolak dan redirect tidak diikuti, jadi langganan tidak bisa dipakai untuk membuka layanan di dalam jaringan.
-- Alamat atau secret baru harus menjawab sebuah tantangan dulu. Setelah secret diganti, yang lama ikut menandatangani selama 10 menit.
+- Alamat baru harus menjawab sebuah tantangan dulu. Perpanjangan tidak ditantang lagi, juga kalau secret-nya diganti, karena perpanjangan yang gagal mematikan langganan di aplikasinya. Setelah secret diganti, yang lama ikut menandatangani selama 10 menit.
+- Kabar yang sudah menunggu saat chat berlangganan dikirim 5 detik kemudian, supaya aplikasinya menerima jawaban langganannya lebih dulu.
 - Isinya hanya jenis, judul, status, dan ID. Hasil pekerjaan dibaca chat itu sendiri dengan izin koneksinya. Tanda tangannya mengikuti Standard Webhooks, dan secret-nya disimpan terenkripsi dengan `SECRET_KEY`.
 - Kiriman yang gagal diulang dengan ID event yang sama setelah 5 detik, 30 detik, 2 menit, 10 menit, 1 jam, 3 jam, 8 jam, dan 12 jam. Setelah kegagalan kelima, yaitu sekitar 13 menit, user diberi tahu. Sesudah yang terakhir, kabarnya tetap menunggu di `wait_for_work`.
 - Langganan berlaku 24 jam kalau aplikasinya tidak meminta waktu lain, paling lama 30 hari, atau tanpa batas kalau diminta begitu. Aplikasi memperpanjangnya sendiri.
@@ -328,6 +349,6 @@ Codex 0.180.0 dan Claude Code 2.1.358 yang asli sudah login ke `/mcp` dan membac
 
 - Client ID Metadata Document sungguhan, yaitu cara utama Codex dan Claude Code. Server Jentera harus bisa membuka `https://chatgpt.com` dan `https://claude.ai` untuk membaca dokumen itu.
 - Koneksi dari ChatGPT dan Claude di web, karena butuh alamat yang terbuka di internet.
-- Chat yang lanjut sendiri di ChatGPT dan Claude Code sungguhan. Protokolnya diuji dengan aplikasi tiruan yang mengirim pesan yang sama. Kiriman yang diterima ChatGPT belum berarti jawabannya muncul di chat: ada laporan bahwa jawaban itu tidak tampil di chat asalnya ([openai/codex#70218](https://github.com/openai/codex/issues/70218)).
+- Chat yang lanjut sendiri di ChatGPT dan Claude Code sungguhan. ChatGPT sungguhan sudah bisa berlangganan, tetapi tugasnya dijeda beberapa menit kemudian (lihat di atas). Protokolnya diuji dengan aplikasi tiruan yang mengirim pesan yang sama. Kiriman yang diterima ChatGPT belum berarti jawabannya muncul di chat: ada laporan bahwa jawaban itu tidak tampil di chat asalnya ([openai/codex#70218](https://github.com/openai/codex/issues/70218)).
 - Akun langganan sungguhan. Alur login lewat link dan sisa limit langganan hanya diuji dengan CLI tiruan, yang dicocokkan dengan CLI asli tanpa akun.
 - Agent di PC Windows. Di sana Jentera tidak tahu apa yang sedang dikerjakan agent, jadi tugas baru dianggap selesai setelah programnya berakhir.

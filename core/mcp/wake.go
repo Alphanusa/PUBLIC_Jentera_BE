@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -202,6 +203,14 @@ func (s *Server) work(ctx context.Context, chat uuid.UUID, wait string) (*work, 
 	}
 	if again {
 		w.Next += " You got those with told_before once already, and did nothing after that, so the answer may have been lost. Leave out what you dealt with."
+	}
+	// ChatGPT pauses the subscription by itself, often after one event.
+	lapsed, err := s.Wake.Repo.Lapsed(ctx, chat, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	if lapsed {
+		w.Next += " The subscription of this chat to work.ready is off: your app ended it, or it expired. So nothing wakes this chat now. When work goes on after your turn, turn the subscription on again before you end your turn, and tell the user if you cannot."
 	}
 	return w, nil
 }
@@ -423,7 +432,7 @@ func done() sdk.Result { return &empty{ResultType: "complete"} }
 // workReady describes the event to apps and their models.
 const workReady = `{
 	"name": "` + wake.Event + `",
-	"description": "Work that one chat started in Jentera is ready for that chat: an agent ended its turn, failed, or asks something, a task needs a look or an answer, or a whole task list is over. Subscribe once per chat, best before the work starts, with the controller_id that register_controller returned in this chat. When the event arrives, call wait_for_work with the controller_id, do what each result asks, and go on with the work of the chat.",
+	"description": "Work that one chat started in Jentera is ready for that chat: an agent ended its turn, failed, or asks something, a task needs a look or an answer, or a whole task list is over. Subscribe once per chat, best before the work starts, with the controller_id that register_controller returned in this chat. When the event arrives, call wait_for_work with the controller_id, do what each result asks, and go on with the work of the chat. This is not for one event: more follow while the chat has work, so keep the subscription active after an event, and end or pause it only when the user asks.",
 	"delivery": ["webhook"],
 	"inputSchema": {
 		"type": "object",
@@ -468,11 +477,13 @@ func custom[T any, P interface {
 		if err == nil {
 			res, err = run(ctx, g, in)
 		}
+		if err == nil {
+			return res, nil
+		}
+		slog.Warn("A request of an app was refused", "method", method, "error", err)
 		var known *jsonrpc.Error
 		var refused *core.APIError
 		switch {
-		case err == nil:
-			return res, nil
 		case errors.As(err, &known):
 			return nil, known
 		case errors.As(err, &refused):

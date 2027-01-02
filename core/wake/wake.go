@@ -144,6 +144,9 @@ type Repository interface {
 	SaveSubscription(ctx context.Context, s *Subscription, isNew bool) error
 	// Sent stores how the last delivery went.
 	Sent(ctx context.Context, id string, problem *string, deliveredAt *time.Time) error
+	// Lapsed reports whether the app of a chat took events before, and has no subscription
+	// for it now.
+	Lapsed(ctx context.Context, chatID uuid.UUID, now time.Time) (bool, error)
 	// DeleteSubscription returns core.ErrNotFound when there is none.
 	DeleteSubscription(ctx context.Context, id string) error
 	DeleteOfConnection(ctx context.Context, connectionID uuid.UUID) error

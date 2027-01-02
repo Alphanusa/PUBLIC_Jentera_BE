@@ -91,8 +91,10 @@ func key(secret string) ([]byte, error) {
 	return raw, nil
 }
 
-// Subscribe sends the notices of a chat to address from now on, or changes the subscription
-// that is there. A new address or secret has to prove first that it wants them.
+// Subscribe sends the notices of a chat to address from now on, or renews the subscription
+// that is there. A new address has to prove first that it wants them. One that did is not
+// asked again, also not with a new secret: a renewal that fails ends the subscription in
+// the app.
 func (s *Service) Subscribe(ctx context.Context, connectionID, chatID uuid.UUID, address, secret string, ttl *time.Duration) (*Subscription, error) {
 	u, err := url.Parse(address)
 	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" || len(address) > 2000 || u.Scheme != "https" && (!s.Local || u.Scheme != "http") {
@@ -121,10 +123,12 @@ func (s *Service) Subscribe(ctx context.Context, connectionID, chatID uuid.UUID,
 		}
 		sub = old
 	}
-	if !known {
+	if isNew {
 		if err := s.verify(ctx, sub, raw); err != nil {
 			return nil, err
 		}
+	}
+	if !known {
 		sub.Secret = s.Vault.Seal(label(sub.ID), raw)
 	}
 	sub.ExpiresAt = nil
@@ -132,14 +136,20 @@ func (s *Service) Subscribe(ctx context.Context, connectionID, chatID uuid.UUID,
 		until := now.Add(*ttl)
 		sub.ExpiresAt = &until
 	}
-	err = s.Repo.SaveSubscription(ctx, sub, isNew)
+	if err := s.Repo.SaveSubscription(ctx, sub, isNew); err != nil {
+		return nil, err
+	}
+	slog.Info("An app subscribed a chat", "subscription_id", sub.ID, "chat_id", chatID, "renewed", !isNew, "new_secret", !known, "expires_at", sub.ExpiresAt)
 	s.news()
-	return sub, err
+	return sub, nil
 }
 
 // Unsubscribe ends a subscription, or returns core.ErrNotFound.
 func (s *Service) Unsubscribe(ctx context.Context, connectionID, chatID uuid.UUID, address string) error {
-	return s.Repo.DeleteSubscription(ctx, SubscriptionID(connectionID, chatID, address))
+	id := SubscriptionID(connectionID, chatID, address)
+	err := s.Repo.DeleteSubscription(ctx, id)
+	slog.Info("An app ended the subscription of a chat", "subscription_id", id, "chat_id", chatID, "was_there", err == nil)
+	return err
 }
 
 // verify asks the address to repeat a random text, so that nobody can make Jentera send
@@ -310,7 +320,7 @@ func (s *Service) attempt(ctx context.Context, d *Delivery) error {
 		id += "_" + strconv.Itoa(d.Accepted+1)
 	}
 	body, err := json.Marshal(map[string]any{"eventId": id, "name": Event, "timestamp": n.CreatedAt.UTC().Format(time.RFC3339Nano), "cursor": nil,
-		"data": n.Data("Call wait_for_work with this controller_id. It returns everything that is ready and says what each asks of you.")})
+		"data": n.Data("Call wait_for_work with this controller_id. It returns everything that is ready and says what each asks of you. Keep this subscription active: more events may follow.")})
 	if err != nil {
 		return err
 	}
