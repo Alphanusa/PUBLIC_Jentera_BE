@@ -46,6 +46,7 @@ turn() {
 	status_line
 	event "{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"Selesai: $(printf %s "$1" | tr -d '"\\\n')\"}"
 	echo "Selesai: $1"
+	case $1 in *STATUS*) sleep 3; status_line ;; esac # as when a person looks at a finished session
 }
 
 case "$1 $2" in

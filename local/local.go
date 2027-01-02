@@ -63,8 +63,8 @@ type Options struct {
 	// Asked hears of the page of the web app that asks the user about a new AI app.
 	Asked func(path string)
 	// Notify tells the user something that they may want to look at, on a page of the web
-	// app. Requests for sudo are events only.
-	Notify func(title, body, path string)
+	// app. kind is a PushKind of the API. Requests for sudo are events only.
+	Notify func(kind, title, body, path string)
 }
 
 // Jentera is a running Local workspace.
@@ -83,7 +83,7 @@ func Start(options Options) (*Jentera, error) {
 		options.Asked = func(string) {}
 	}
 	if options.Notify == nil {
-		options.Notify = func(string, string, string) {}
+		options.Notify = func(string, string, string, string) {}
 	}
 	agent, err := server.LoadAgentFiles(options.Agent)
 	if err != nil {

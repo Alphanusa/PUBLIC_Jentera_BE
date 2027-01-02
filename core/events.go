@@ -1,13 +1,18 @@
 package core
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/google/uuid"
+)
 
 // Event is one change for the browsers that listen on /v1/events. Permission is
-// what a user needs to receive it.
+// what a user needs to receive it. With a UserID only that user does.
 type Event struct {
-	Type       string `json:"type"`
-	Data       any    `json:"data,omitempty"`
-	Permission string `json:"-"`
+	Type       string    `json:"type"`
+	Data       any       `json:"data,omitempty"`
+	Permission string    `json:"-"`
+	UserID     uuid.UUID `json:"-"`
 }
 
 // Events hands every published event to every subscriber.
