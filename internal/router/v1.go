@@ -1,6 +1,7 @@
 package router
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -95,8 +96,13 @@ func RouterV1(app *fiber.App, deps Deps) *Modules {
 	pushes := pushservice.New(pushrepo.New(deps.DB), deps.Vault, env.PUBLIC_URL, common.IsDevelopment())
 	pushcontroller.Register(router, pushes, auth)
 
-	setup := setup{name: env.JENTERA_NAME, publicURL: env.PUBLIC_URL, maxSessions: env.SESSION_MAX_PER_SERVER, notify: pushes.Send}
-	modules := register(router, deps, setup, auditLog, auth, logins)
+	var modules *Modules
+	setup := setup{name: env.JENTERA_NAME, publicURL: env.PUBLIC_URL, maxSessions: env.SESSION_MAX_PER_SERVER, notify: func(ctx context.Context, n pushservice.Notification) {
+		pushes.Send(ctx, n)
+		// The desktop app has no push service. It shows what arrives here.
+		modules.hub.Publish(core.Event{Type: "notification", Data: n.Message(), UserID: n.UserID, Permission: cmp.Or(n.Permission, permission.SessionRead)})
+	}}
+	modules = register(router, deps, setup, auditLog, auth, logins)
 	modules.Logins, modules.Push = logins, pushes
 	servercontroller.RegisterInstall(app, modules.Servers)
 	servercontroller.RegisterAgent(deps.Lifetime, router, modules.Servers, deps.Cache)
@@ -305,9 +311,9 @@ func notifyRun(ctx context.Context, setup setup, r *ai.RunRecord) {
 		n.Kind, n.Title = pushservice.KindAgentWaiting, "Agent menunggu jawaban"
 	case r.State == ai.Limited:
 		n.Kind, n.Title = pushservice.KindAgentWaiting, "Agent kena limit akun"
-	case r.State == ai.Idle && r.Turns > 0:
+	case r.State == ai.Idle && r.Turns > 0 && r.Problem == nil:
 		n.Kind, n.Title = pushservice.KindAgentDone, "Agent selesai"
-	case r.State == ai.Failed:
+	case r.State == ai.Failed, r.State == ai.Idle && r.Turns > 0 && *r.Problem != ai.Interrupted: // who stopped it knows
 		n.Kind, n.Title = pushservice.KindAgentFailed, "Agent berhenti karena gagal"
 	default:
 		return

@@ -94,6 +94,32 @@ func told(t *testing.T, events chan object) object {
 	return nil
 }
 
+// notices returns the notifications that the desktop app of b would show.
+func (b *browser) notices() chan object {
+	conn, _, err := b.dial("/v1/events")
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.t.Cleanup(func() { _ = conn.Close() })
+	notices, listening := make(chan object, 100), make(chan struct{})
+	go func() {
+		for {
+			var e object
+			if conn.ReadJSON(&e) != nil {
+				return
+			}
+			switch e["type"] {
+			case "ready":
+				close(listening)
+			case "notification":
+				notices <- e
+			}
+		}
+	}()
+	<-listening
+	return notices
+}
+
 // TestMCPWake has a chat of ChatGPT and one of Claude that go on when their work is ready.
 func TestMCPWake(t *testing.T) {
 	admin, server := open(t, "admin"), aiMachine(t)
@@ -151,7 +177,8 @@ func TestMCPWake(t *testing.T) {
 		t.Errorf("without an end: %v %v", again, failure)
 	}
 
-	session := start(chat, claude, "satu", "/tmp/bangun/a")
+	hears, viewerHears := admin.notices(), open(t, "pengamat").notices()
+	session := start(chat, claude, "satu STATUS", "/tmp/bangun/a")
 	if d := told(t, events); d["controller_id"] != chat || d["about"] != "agent" || d["session_id"] != session || d["status"] != "idle" {
 		t.Errorf("the event says %v", d)
 	}
@@ -162,7 +189,18 @@ func TestMCPWake(t *testing.T) {
 	if again := a.use("wait_for_work", object{"controller_id": chat}); len(again["ready"].([]any)) != 0 {
 		t.Errorf("told twice: %v", again)
 	}
+	// The person hears of it once in the desktop app too, and nobody else does.
+	if n := told(t, hears); n["type"] != "agent_done" || n["title"] != "Agent selesai" || n["path"] != "/sesi/"+session {
+		t.Errorf("the notification is %v", n)
+	}
+	time.Sleep(6 * time.Second) // the status line came again meanwhile
 	a.use("send_agent_prompt", object{"controller_id": chat, "session_id": session, "prompt": "TANYA", "purpose": "uji"})
+	if n := told(t, hears); n["type"] != "agent_waiting" {
+		t.Errorf("after the end of a turn came %v", n)
+	}
+	if len(viewerHears) != 0 {
+		t.Errorf("another user heard %v", <-viewerHears)
+	}
 	if d := told(t, events); d["status"] != "waiting_input" || d["session_id"] != session {
 		t.Errorf("a question is told as %v", d)
 	}

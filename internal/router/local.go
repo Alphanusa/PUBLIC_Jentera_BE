@@ -54,7 +54,7 @@ type Local struct {
 	// page that asks the user about a new one.
 	AppCommand string
 	Asked      func(path string)
-	Notify     func(title, body, path string)
+	Notify     func(kind, title, body, path string)
 }
 
 // RouterLocal registers the routes of the Local workspace: those of RouterV1 without
@@ -74,7 +74,7 @@ func RouterLocal(app *fiber.App, deps Deps, local Local) (*Modules, *mcp.Server)
 	})
 	setup := setup{name: local.Name, maxSessions: local.MaxSessions, notify: func(_ context.Context, n pushservice.Notification) {
 		if n.Permission != permission.SudoApprove { // the desktop app asks about sudo itself
-			local.Notify(n.Title, n.Body, n.Path)
+			local.Notify(n.Kind, n.Title, n.Body, n.Path)
 		}
 	}}
 	modules := register(router, deps, setup, audit.New(auditrepo.New(deps.DB)), auth, user)

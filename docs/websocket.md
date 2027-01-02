@@ -33,6 +33,7 @@ Pesan text JSON, hanya dari server. User butuh salah satu dari `server:read` ata
 { "type": "git.updated", "data": { "id": "..." } }
 { "type": "skill.updated", "data": { "id": "..." } }
 { "type": "emergency.updated", "data": { "...": "Emergency" } }
+{ "type": "notification", "data": { "type": "agent_done", "id": "...", "title": "Agent selesai", "body": "...", "path": "/sesi/..." } }
 ```
 
 - `data` berisi objek utuh, sama dengan skema di `api/openapi.yaml`. Event yang sama dipakai saat objek baru dibuat.
@@ -42,6 +43,7 @@ Pesan text JSON, hanya dari server. User butuh salah satu dari `server:read` ata
 - `project.updated`, `connection.*`, `access_request.updated`, `mcp.updated`, `git.updated`, dan `skill.updated` (juga saat dihapus) hanya berisi `id`, karena isi lengkapnya berbeda untuk setiap user. Ambil ulang datanya lewat HTTP.
 - `ai_account.updated` tidak berisi `can_manage` dan `can_use`; pertahankan nilai yang lama.
 - Setiap perubahan satu tugas mengirim `task_list.updated` untuk seluruh daftarnya.
+- `notification` berisi hal yang sama dengan [notifikasi di HP dan browser](aplikasi.md#notifikasi), untuk aplikasi desktop yang tidak punya layanan push. Hanya sampai ke user yang dituju, dan semua jenisnya dikirim. Aplikasi yang memilih mana yang ditampilkan. Notifikasi yang terlewat saat koneksi putus tidak dikirim ulang.
 - Login akun AI tidak punya event. Panggil `GET /v1/ai/logins/{id}` setiap 2 detik selama layarnya terbuka.
 
 ## `GET /v1/sessions/{id}/terminal`

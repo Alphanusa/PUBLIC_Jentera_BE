@@ -6,6 +6,7 @@ import (
 
 	"github.com/gofiber/contrib/v3/websocket"
 	"github.com/gofiber/fiber/v3"
+	"github.com/google/uuid"
 
 	"github.com/alphanusa/public_jentera_be/core"
 	"github.com/alphanusa/public_jentera_be/core/permission"
@@ -24,7 +25,11 @@ func Register(ctx context.Context, api fiber.Router, hub *core.Events, auth *aut
 				return
 			}
 			for event := range events {
-				if s.Identity().Permissions.Has(event.Permission) && s.SendJSON(event) != nil {
+				me := s.Identity()
+				if event.UserID != uuid.Nil && event.UserID != me.User.ID || !me.Permissions.Has(event.Permission) {
+					continue
+				}
+				if s.SendJSON(event) != nil {
 					return
 				}
 			}

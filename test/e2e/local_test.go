@@ -28,7 +28,7 @@ func TestLocal(t *testing.T) {
 	asked, told := make(chan string, 10), make(chan string, 100)
 	jentera, err := local.Start(local.Options{Dir: dir, Key: "hanya-untuk-uji", Agent: os.DirFS(filepath.Join(os.TempDir(), "jentera-e2e", "agent")),
 		Name: "Laptop Déwi", User: "Dewi",
-		AppCommand: "jentera mcp", Asked: func(path string) { asked <- path }, Notify: func(title, body, path string) { told <- title + ": " + body + " " + path }})
+		AppCommand: "jentera mcp", Asked: func(path string) { asked <- path }, Notify: func(kind, title, body, path string) { told <- kind + " " + title + ": " + body + " " + path }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func testLocalApps(t *testing.T, me *browser, jentera *local.Jentera, asked, tol
 	a.use("request_access", object{"controller_id": chat, "kind": "session", "id": mine, "reason": "membaca hasil"})
 	select {
 	case text := <-told:
-		if text != "Claude Code meminta akses: Sesi punyaku, diminta dari chat Lokal /izin" {
+		if text != "approval Claude Code meminta akses: Sesi punyaku, diminta dari chat Lokal /izin" {
 			t.Errorf("told %q", text)
 		}
 	case <-time.After(5 * time.Second):
